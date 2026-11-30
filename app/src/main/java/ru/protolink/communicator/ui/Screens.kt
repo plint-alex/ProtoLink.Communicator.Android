@@ -79,6 +79,9 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -2662,7 +2665,9 @@ private fun MessageBubble(
     val imageOnly = (hasServerAttachments || hasLocalPreview) && m.text.isBlank()
     val bubblePadding = if (imageOnly) Modifier.padding(2.dp) else Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
     val bubbleAlpha = if (failed) 0.7f else 1f
+    val context = LocalContext.current
     var menuOpen by remember(m.id) { mutableStateOf(false) }
+    val canCopyText = ShareAccountStrings.canCopyMessageText(m.text)
     val canCopyId = ShareAccountStrings.canCopyMessageEntityId(m.id)
     Box(Modifier.fillMaxWidth(), contentAlignment = align) {
         Column(
@@ -2776,6 +2781,17 @@ private fun MessageBubble(
                         }
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(ShareAccountStrings.copyTextLabel(lang)) },
+                            onClick = {
+                                menuOpen = false
+                                val body = ShareAccountStrings.tryGetMessageTextForClipboard(m.text)
+                                    ?: return@DropdownMenuItem
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("ProtoLink", body))
+                            },
+                            enabled = canCopyText
+                        )
                         DropdownMenuItem(
                             text = { Text(ShareAccountStrings.copyIdLabel(lang)) },
                             onClick = {

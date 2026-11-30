@@ -28,6 +28,10 @@ object ShareAccountStrings {
     fun copyIdLabel(lang: String?): String =
         if (ShareSheetCloudStrings.isRussian(lang)) "Копировать id" else "Copy id"
 
+    /** Messenger M14: copy lasting-message bubble body text (not Guid / Copy id). */
+    fun copyTextLabel(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Копировать текст" else "Copy text"
+
     /** D-format Guid for Add contact / Share paste / Cloud Copy id; null when unresolved. */
     fun formatUserIdForClipboard(userId: String?): String? {
         val raw = userId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -49,4 +53,17 @@ object ShareAccountStrings {
      */
     fun canCopyMessageEntityId(messageId: String?): Boolean =
         formatEntityIdForClipboard(messageId) != null
+
+    /**
+     * Messenger M14: plain bubble body for clipboard; null when gated
+     * (null / empty / whitespace-only — attachment-only or empty chrome).
+     */
+    fun tryGetMessageTextForClipboard(body: String?): String? {
+        val text = body ?: return null
+        return if (text.isBlank()) null else text
+    }
+
+    /** True when bubble has non-whitespace body text (enable Copy text). */
+    fun canCopyMessageText(body: String?): Boolean =
+        tryGetMessageTextForClipboard(body) != null
 }
