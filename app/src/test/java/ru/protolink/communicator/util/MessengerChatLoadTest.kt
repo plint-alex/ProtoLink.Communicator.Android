@@ -44,5 +44,22 @@ class MessengerChatLoadTest {
         assertThat(MessengerChatLoad.LoadingStatus).isEqualTo("Loading…")
         assertThat(MessengerChatLoad.LoadFailedSoft).isNotEmpty()
         assertThat(MessengerChatLoad.EmptyHint).isNotEmpty()
+        assertThat(MessengerChatLoad.SelfEmptyHint).isNotEmpty()
+        assertThat(MessengerChatLoad.SelfEmptyHint).isNotEqualTo(MessengerChatLoad.EmptyHint)
+    }
+
+    @Test
+    fun emptyHint_selfDistinctFromPeer() {
+        assertThat(MessengerChatLoad.emptyHint(true)).isEqualTo(MessengerChatLoad.SelfEmptyHint)
+        assertThat(MessengerChatLoad.emptyHint(false)).isEqualTo(MessengerChatLoad.EmptyHint)
+    }
+
+    @Test
+    fun shouldKeepPaintedOnEmptyOnline_keepsDiskWhenGeRawZero() {
+        assertThat(MessengerChatLoad.shouldKeepPaintedOnEmptyOnline(4, 0)).isTrue()
+        assertThat(MessengerChatLoad.shouldKeepPaintedOnEmptyOnline(1, 0)).isTrue()
+        assertThat(MessengerChatLoad.shouldKeepPaintedOnEmptyOnline(0, 0)).isFalse()
+        assertThat(MessengerChatLoad.shouldKeepPaintedOnEmptyOnline(4, 2)).isFalse()
+        assertThat(MessengerChatLoad.shouldKeepPaintedOnEmptyOnline(0, 3)).isFalse()
     }
 }

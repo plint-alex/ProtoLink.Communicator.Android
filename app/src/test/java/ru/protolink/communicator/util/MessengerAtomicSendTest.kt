@@ -53,4 +53,37 @@ class MessengerAtomicSendTest {
         assertThat(prepared[1].cloudFileEntityId).isEqualTo(pickId)
         assertThat(prepared[1].uploadCompleted).isTrue()
     }
+
+    @Test
+    fun textOnly_usesSameEndpoint_noChatFolder() {
+        // LEGACY_SENT_PATH fix: empty drafts still POST sendWithAttachments (cube parents), not AddEntity Message/Sent.
+        val drafts = emptyList<PendingAttachmentDraft>()
+        assertThat(MessengerAtomicSend.ENDPOINT_PATH).isEqualTo("api/Messenger/sendWithAttachments")
+        assertThat(MessengerAtomicSend.collectNewUploads(drafts)).isEmpty()
+        assertThat(MessengerAtomicSend.collectExistingIds(drafts)).isEmpty()
+        assertThat(MessengerAtomicSend.needsChatFolder(drafts)).isFalse()
+    }
+
+    @Test
+    fun newUpload_needsChatFolder_cloudPickDoesNot() {
+        val upload = PendingAttachmentDraft(
+            localUri = "file:///a.png",
+            fileName = "a.png",
+            mimeType = "image/png",
+            byteLength = 10,
+            isCloudPick = false
+        )
+        val pick = PendingAttachmentDraft(
+            localUri = "",
+            fileName = "cloud.bin",
+            mimeType = "application/octet-stream",
+            byteLength = 0,
+            cloudFileEntityId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            uploadCompleted = true,
+            isCloudPick = true
+        )
+        assertThat(MessengerAtomicSend.needsChatFolder(listOf(upload))).isTrue()
+        assertThat(MessengerAtomicSend.needsChatFolder(listOf(pick))).isFalse()
+        assertThat(MessengerAtomicSend.needsChatFolder(listOf(upload, pick))).isTrue()
+    }
 }

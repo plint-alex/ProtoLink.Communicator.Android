@@ -84,4 +84,79 @@ class MessengerConversationMergeTest {
         assertThat(merged[0].pendingLocalAttachments!!.map { it.fileName })
             .containsExactly("waveb-messenger-test.pdf")
     }
+
+    @Test
+    fun mergeServerAndPending_keepsDiskPaintWhenOnlineEmpty() {
+        val disk = listOf(
+            MessageItem(
+                id = "11111111-1111-1111-1111-111111111111",
+                text = "Hello Tina!",
+                mine = true,
+                timestampMillis = 1_000L,
+                deliveryStatus = DeliveryStatus.Sent
+            ),
+            MessageItem(
+                id = "22222222-2222-2222-2222-222222222222",
+                text = "test 7",
+                mine = false,
+                timestampMillis = 2_000L,
+                deliveryStatus = DeliveryStatus.Sent
+            )
+        )
+        val merged = MessengerConversationMerge.mergeServerAndPending(disk, emptyList(), emptyList())
+        assertThat(merged).hasSize(2)
+        assertThat(merged.map { it.text }).containsExactly("Hello Tina!", "test 7").inOrder()
+    }
+
+    @Test
+    fun mergeServerAndPending_emptyOnlineWithEmptyPaint_staysEmpty() {
+        val merged = MessengerConversationMerge.mergeServerAndPending(emptyList(), emptyList(), emptyList())
+        assertThat(merged).isEmpty()
+    }
+
+    @Test
+    fun mergeRecentWindow_keepsOlderIdsAcrossRefresh() {
+        val older = MessageItem(
+            id = "11111111-1111-1111-1111-111111111111",
+            text = "old",
+            mine = true,
+            timestampMillis = 1_000L,
+            deliveryStatus = DeliveryStatus.Sent
+        )
+        val recent = MessageItem(
+            id = "22222222-2222-2222-2222-222222222222",
+            text = "new",
+            mine = false,
+            timestampMillis = 2_000L,
+            deliveryStatus = DeliveryStatus.Sent
+        )
+        val merged = MessengerConversationMerge.mergeRecentWindow(
+            previous = listOf(older, recent.copy(text = "stale")),
+            recentServer = listOf(recent),
+            pendingForChat = emptyList()
+        )
+        assertThat(merged).hasSize(2)
+        assertThat(merged.map { it.text }).containsExactly("old", "new").inOrder()
+    }
+
+    @Test
+    fun mergeOlderWindow_appendsWithoutClobber() {
+        val existing = MessageItem(
+            id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            text = "kept",
+            mine = true,
+            timestampMillis = 2_000L,
+            deliveryStatus = DeliveryStatus.Sent
+        )
+        val older = MessageItem(
+            id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            text = "older",
+            mine = false,
+            timestampMillis = 1_000L,
+            deliveryStatus = DeliveryStatus.Sent
+        )
+        val merged = MessengerConversationMerge.mergeOlderWindow(listOf(existing), listOf(older, existing.copy(text = "stale")))
+        assertThat(merged).hasSize(2)
+        assertThat(merged.map { it.text }).containsExactly("older", "kept").inOrder()
+    }
 }

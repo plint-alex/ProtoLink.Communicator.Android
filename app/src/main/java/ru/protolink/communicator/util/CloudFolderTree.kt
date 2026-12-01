@@ -66,6 +66,29 @@ object CloudFolderTree {
         return null
     }
 
+    /**
+     * E9g durable Folders root: while the breadcrumb still contains canonical My Cloud and the
+     * trail is not Photos chrome, keep the tree rooted at My Cloud so open-child / Up cannot
+     * flip [omitBrowseParentWrapper] false via a drifted [pickTreeRootId] result.
+     */
+    fun resolveFoldersTreeRootId(
+        crumbs: List<Pair<String, String?>>,
+        photosLibraryId: String?,
+        myCloudRootId: String?,
+        isVirtual: (String) -> Boolean
+    ): String? {
+        val my = myCloudRootId?.takeIf { it.isNotBlank() }
+        val lib = photosLibraryId?.takeIf { it.isNotBlank() }
+        val onPhotos = lib != null && crumbs.any { it.first.equals(lib, ignoreCase = true) }
+        if (my != null
+            && !onPhotos
+            && crumbs.any { it.first.equals(my, ignoreCase = true) }
+        ) {
+            return my
+        }
+        return pickTreeRootId(crumbs, photosLibraryId, isVirtual)
+    }
+
     /** Highlight id: file mode uses containing folder; folder uses open entity. */
     fun selectedFolderId(
         isFileOpen: Boolean,
@@ -161,7 +184,8 @@ object CloudFolderTree {
 
         val out = ArrayList<VisibleRow>()
         for (stacked in stackedRoots) {
-            if (stacked.id.isBlank()) continue
+            // Never paint the browse parent as a stacked root (self-child / API echo).
+            if (stacked.id.isBlank() || stacked.id.equals(browseParentId, ignoreCase = true)) continue
             out.addAll(
                 projectVisible(
                     root = stacked,
@@ -177,10 +201,23 @@ object CloudFolderTree {
         return out
     }
 
-    /** E9g: Folders left panel omits the My Cloud CloudRoot wrapper when it is the tree root. */
-    fun omitBrowseParentWrapper(treeRootId: String?, myCloudRootId: String?): Boolean {
-        if (treeRootId.isNullOrBlank() || myCloudRootId.isNullOrBlank()) return false
-        return treeRootId.equals(myCloudRootId, ignoreCase = true)
+    /**
+     * E9g: Folders left panel omits the My Cloud / CloudRoot wrapper when it is the tree root.
+     * [treeRootIsCloudRoot] / [knownCloudRootIds] keep omit true when crumb CloudRoot id drifts
+     * from in-memory [myCloudRootId] after open-child / Up (AT-CE21 FAIL class).
+     */
+    fun omitBrowseParentWrapper(
+        treeRootId: String?,
+        myCloudRootId: String?,
+        treeRootIsCloudRoot: Boolean = false,
+        knownCloudRootIds: Collection<String> = emptyList()
+    ): Boolean {
+        if (treeRootId.isNullOrBlank()) return false
+        if (!myCloudRootId.isNullOrBlank() && treeRootId.equals(myCloudRootId, ignoreCase = true)) {
+            return true
+        }
+        if (treeRootIsCloudRoot) return true
+        return knownCloudRootIds.any { it.equals(treeRootId, ignoreCase = true) }
     }
 
     /** Remove [folderId] and all known descendants from the expanded set. */

@@ -56,4 +56,10 @@ object MessengerAtomicSend {
 
     fun collectNewUploads(drafts: List<PendingAttachmentDraft>): List<PendingAttachmentDraft> =
         drafts.filter { !it.isCloudPick }
+
+    /**
+     * Text-only (or cloud-pick-only) sends need no chat folder — Api creates cube message without uploads.
+     */
+    fun needsChatFolder(drafts: List<PendingAttachmentDraft>): Boolean =
+        collectNewUploads(drafts).isNotEmpty()
 }

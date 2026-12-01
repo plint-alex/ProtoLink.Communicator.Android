@@ -228,6 +228,99 @@ class CloudFolderTreeTest {
         assertThat(CloudFolderTree.omitBrowseParentWrapper(myCloud, null)).isFalse()
         assertThat(CloudFolderTree.omitBrowseParentWrapper(null, myCloud)).isFalse()
         assertThat(CloudFolderTree.omitBrowseParentWrapper("", myCloud)).isFalse()
+        // Durable after nav: crumb CloudRoot id may drift from in-memory myCloudRootId.
+        assertThat(
+            CloudFolderTree.omitBrowseParentWrapper(
+                other,
+                myCloud,
+                treeRootIsCloudRoot = true
+            )
+        ).isTrue()
+        assertThat(
+            CloudFolderTree.omitBrowseParentWrapper(
+                other,
+                myCloudRootId = null,
+                knownCloudRootIds = listOf(other)
+            )
+        ).isTrue()
+    }
+
+    @Test
+    fun resolveFoldersTreeRootId_pinsMyCloudAfterChildSelectAndUp() {
+        // AT-CE21…CE23 regression: omit must stay true when browse parent remains My Cloud.
+        val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val child = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val afterChild = listOf(
+            myCloud to CloudCodes.CLOUD_ROOT,
+            child to CloudCodes.CLOUD_FOLDER
+        )
+        val afterUp = listOf(myCloud to CloudCodes.CLOUD_ROOT)
+
+        val rootAfterChild = CloudFolderTree.resolveFoldersTreeRootId(
+            afterChild,
+            photosLibraryId = null,
+            myCloudRootId = myCloud,
+            isVirtual = CloudVirtualNodes::isVirtual
+        )
+        val rootAfterUp = CloudFolderTree.resolveFoldersTreeRootId(
+            afterUp,
+            photosLibraryId = null,
+            myCloudRootId = myCloud,
+            isVirtual = CloudVirtualNodes::isVirtual
+        )
+        assertThat(rootAfterChild).isEqualTo(myCloud)
+        assertThat(rootAfterUp).isEqualTo(myCloud)
+        assertThat(CloudFolderTree.omitBrowseParentWrapper(rootAfterChild, myCloud)).isTrue()
+        assertThat(CloudFolderTree.omitBrowseParentWrapper(rootAfterUp, myCloud)).isTrue()
+    }
+
+    @Test
+    fun resolveFoldersTreeRootId_photosTrailStaysClassicPick() {
+        val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val lib = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val day = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        val crumbs = listOf(
+            myCloud to CloudCodes.CLOUD_ROOT,
+            lib to CloudCodes.CLOUD_FOLDER,
+            day to CloudCodes.CLOUD_FOLDER
+        )
+        assertThat(
+            CloudFolderTree.resolveFoldersTreeRootId(
+                crumbs,
+                photosLibraryId = lib,
+                myCloudRootId = myCloud,
+                isVirtual = CloudVirtualNodes::isVirtual
+            )
+        ).isEqualTo(lib)
+        assertThat(CloudFolderTree.omitBrowseParentWrapper(lib, myCloud)).isFalse()
+    }
+
+    @Test
+    fun projectVisibleStackedChildren_afterNav_omitsWrapperEvenIfSelfChildEcho() {
+        val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val a = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val b = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val map = mapOf(
+            myCloud to listOf(
+                CloudFolderTree.Node(myCloud, "Моё облако"),
+                CloudFolderTree.Node(a, "A"),
+                CloudFolderTree.Node(b, "B")
+            ),
+            a to emptyList(),
+            b to emptyList()
+        )
+        val rows = CloudFolderTree.projectVisibleStackedChildren(
+            browseParentId = myCloud,
+            childrenByParent = map,
+            expandedIds = setOf(myCloud),
+            loadedParentIds = setOf(myCloud, a, b),
+            selectedId = a
+        )
+        assertThat(rows.none { it.id.equals(myCloud, ignoreCase = true) }).isTrue()
+        assertThat(rows).hasSize(2)
+        assertThat(rows[0].depth).isEqualTo(0)
+        assertThat(rows[1].depth).isEqualTo(0)
+        assertThat(rows[0].selected).isTrue()
     }
 
     @Test

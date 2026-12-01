@@ -36,6 +36,7 @@ import ru.protolink.communicator.data.api.GetEntitiesRequest
 import ru.protolink.communicator.data.api.ProtoLinkApi
 import ru.protolink.communicator.data.api.SearchEntitiesRequest
 import ru.protolink.communicator.data.api.SendCommandRequest
+import ru.protolink.communicator.data.api.UpdateEntityRequest
 import ru.protolink.communicator.sync.engine.ContentHashUtil
 import ru.protolink.communicator.sync.engine.SyncEngine
 import ru.protolink.communicator.sync.model.SyncMapping
@@ -74,7 +75,10 @@ import ru.protolink.communicator.util.MessengerChatLoad
 import ru.protolink.communicator.util.MessengerContactsLoad
 import ru.protolink.communicator.util.MessengerImageDownscale
 import ru.protolink.communicator.util.MessengerMediaLimits
+import ru.protolink.communicator.util.MessengerMessageHistoryPage
+import ru.protolink.communicator.util.MessengerReadReceiptPersist
 import ru.protolink.communicator.util.MessengerSendStateMachine
+import ru.protolink.communicator.util.NotesBlurLeaveSave
 import ru.protolink.communicator.util.PreferOnlineUiCache
 import ru.protolink.communicator.util.UserContactsBagClient
 import androidx.core.content.FileProvider
@@ -308,6 +312,10 @@ data class UiState(
     /** Soft fail chrome when cold open settles empty (never silent blank). */
     val chatLoadError: String? = null,
     val messages: List<MessageItem> = emptyList(),
+    /** True when open chat may have older rows beyond the loaded newest-first window. */
+    val hasMoreOlderHistory: Boolean = false,
+    /** True while an older-history page request is in flight. */
+    val isLoadingOlderHistory: Boolean = false,
     val notesTreeRows: List<NoteTreeRow> = emptyList(),
     val notesExpandedIds: Set<String> = emptySet(),
     val notesContent: String = "",
@@ -367,8 +375,12 @@ class MainViewModel @Inject constructor(
     private var autoSyncJob: Job? = null
     private var chatPollJob: Job? = null
     private var loadMessagesJob: Job? = null
+    private var loadOlderHistoryJob: Job? = null
     /** Coalesce overlapping loadMessages for the same chat (avoid cancel → Socket closed). */
     @Volatile private var loadMessagesQueuedContactId: String? = null
+    /** Newest-first high-water mark per contact (lowercase) for Skip paging. */
+    private val fetchedNewestFirstCount = ConcurrentHashMap<String, Int>()
+    private val hasMoreOlderByContact = ConcurrentHashMap<String, Boolean>()
     private val readReceiptNotified = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val chatFolderResolver by lazy { MessengerChatFolderResolver(api, settingsStore) }
     /** Last-good Messenger contacts + chat pages (#comm-win-sick-connection Android parity). */
@@ -647,16 +659,7 @@ class MainViewModel @Inject constructor(
         }
         if (ids.isEmpty()) return
         for (id in ids) {
-            runCatching {
-                api.addValue(
-                    id,
-                    AddValueRequest(
-                        type = AddValueRequest.TYPE_STRING,
-                        value = "status:read",
-                        parentIds = listOf(SystemEntities.MESSAGE)
-                    )
-                )
-            }
+            runCatching { persistStatusRead(id) }
         }
         _state.update { s ->
             s.copy(
@@ -669,17 +672,54 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Durable mark-read: UpdateEntity with full current values + status:read.
+     * Never AddValue(status:read) alone — that wipes body/sender/receiver on the new version.
+     */
+    private suspend fun persistStatusRead(messageId: String) {
+        val rows = api.getEntities(
+            GetEntitiesRequest(
+                ids = listOf(messageId),
+                includeValues = true,
+                take = 1
+            )
+        )
+        val entity = rows.firstOrNull { it.id.equals(messageId, true) } ?: rows.firstOrNull() ?: return
+        val current = entity.values ?: return
+        if (current.isEmpty()) return
+        if (MessengerReadReceiptPersist.hasStatusRead(current)) return
+
+        val values = MessengerReadReceiptPersist.buildFullRewriteValues(current)
+        api.updateEntity(
+            UpdateEntityRequest(
+                id = messageId,
+                code = entity.code?.takeIf { it.isNotBlank() } ?: "Message",
+                mainParentId = entity.mainParentId,
+                values = values
+            )
+        )
+    }
+
     private suspend fun markOpenChatRead(contactId: String, messages: List<MessageItem>) {
         messengerReadStore.markOpened(contactId)
         messengerNotifier.cancelForContact(contactId)
         val me = auth.current()?.userId ?: return
         val incomingIds = messages
-            .filter { !it.mine && !it.id.startsWith("local-") }
+            .filter {
+                MessengerReadReceiptPersist.isIncomingEligibleForReaderPersist(
+                    isFromMe = it.mine,
+                    messageId = it.id
+                )
+            }
             .map { it.id }
             .filter { readReceiptNotified.add(it.lowercase()) }
         if (incomingIds.isEmpty()) {
             refreshUnreadBadges()
             return
+        }
+        // Durable mark on the reader tip — do not wait for sender handleMessageRead Persist.
+        for (id in incomingIds) {
+            runCatching { persistStatusRead(id) }
         }
         runCatching {
             api.sendCommand(
@@ -1793,7 +1833,11 @@ class MainViewModel @Inject constructor(
         // E9g: stacked rows omit My Cloud — prepend browse parent so crumbs/Up stay correct.
         val myCloud = cloudRootId
         if (trail.isNotEmpty()
-            && CloudFolderTree.omitBrowseParentWrapper(folderTreeRootId, myCloud)
+            && CloudFolderTree.omitBrowseParentWrapper(
+                folderTreeRootId,
+                myCloud,
+                knownCloudRootIds = knownCloudRootIds
+            )
             && myCloud != null
             && !trail[0].first.equals(myCloud, ignoreCase = true)
         ) {
@@ -2123,9 +2167,12 @@ class MainViewModel @Inject constructor(
                 }
                 id to code
             }
-            val rootId = CloudFolderTree.pickTreeRootId(
+            // E9g: pin Folders root to canonical My Cloud while it remains on the crumb trail
+            // so open-child / Up cannot flip omitBrowseParentWrapper via a drifted pick.
+            val rootId = CloudFolderTree.resolveFoldersTreeRootId(
                 crumbMeta,
                 photosLibraryId,
+                cloudRootId,
                 CloudVirtualNodes::isVirtual
             )
             if (rootId.isNullOrBlank()) {
@@ -2146,6 +2193,12 @@ class MainViewModel @Inject constructor(
                     } else {
                         "Cloud"
                     }
+                // Keep CloudRoot stamp across resetFolderTreeCache so E9g omit stays durable.
+                if (rootId.equals(cloudRootId, ignoreCase = true)
+                    || knownCloudRootIds.any { it.equals(rootId, ignoreCase = true) }
+                ) {
+                    folderTreeCodes[rootId.lowercase()] = CloudCodes.CLOUD_ROOT
+                }
                 ensureFolderTreeChildrenLoaded(rootId)
                 val still = currentFolderId
                 if (still == null || CloudVirtualNodes.isVirtual(still)) {
@@ -2206,7 +2259,17 @@ class MainViewModel @Inject constructor(
             openEntityId = if (openFile != null) openFile.id else currentFolderId,
             parentFolderId = openFile?.parentFolderId ?: currentFolderId
         )
-        val visible = if (CloudFolderTree.omitBrowseParentWrapper(treeRoot, cloudRootId)) {
+        val treeRootCode = folderTreeCodes.entries
+            .firstOrNull { it.key.equals(treeRoot, ignoreCase = true) }
+            ?.value
+        val omitWrapper = CloudFolderTree.omitBrowseParentWrapper(
+            treeRootId = treeRoot,
+            myCloudRootId = cloudRootId,
+            treeRootIsCloudRoot = CloudEntityClassify.isCloudRootCode(treeRootCode)
+                || treeRoot.equals(cloudRootId, ignoreCase = true),
+            knownCloudRootIds = knownCloudRootIds
+        )
+        val visible = if (omitWrapper) {
             // E9g: My Cloud children as sequential depth-0 stacked trees (no wrapper row).
             CloudFolderTree.projectVisibleStackedChildren(
                 browseParentId = treeRoot,
@@ -4867,6 +4930,7 @@ class MainViewModel @Inject constructor(
 
         // Win SuspendMappedRootWatchers — AutoPush must not recreate soft-hidden tree from local.
         SyncFlight.suspendCloudMutation()
+        var backgroundStarted = false
         try {
             // Known local subtree (folder tree / sync-meta / listing) — purge after single-root
             // DeleteEntity; do not N+1 GetEntities+DeleteEntity (Api cascade owns Cloud subtree).
@@ -4915,26 +4979,54 @@ class MainViewModel @Inject constructor(
                     }
                 }
             }
+            val goneKeys = deletedIds.map { CloudFolderDelete.normalizeRemoteId(it) }.toHashSet()
             for (gone in deletedIds) {
                 deletedRemoteIds.add(CloudFolderDelete.normalizeRemoteId(gone))
             }
-
-            // NFR-SYNC-1: mirror IO soft-fails; Cloud tree already deleted.
-            CloudFolderDelete.softDeleteLocalMirror(localFs, mirror, isFolder)
+            // Drop known ids from folder-tree cache so Soft Ready seed cannot resurrect rows.
+            val treeKeys = folderTreeChildren.keys.toList()
+            for (key in treeKeys) {
+                if (goneKeys.contains(CloudFolderDelete.normalizeRemoteId(key))) {
+                    folderTreeChildren.remove(key)
+                    continue
+                }
+                folderTreeChildren[key] = folderTreeChildren[key].orEmpty().filter { n ->
+                    !goneKeys.contains(CloudFolderDelete.normalizeRemoteId(n.id))
+                }
+            }
 
             val openFile = _state.value.cloudOpenFile
             if (openFile?.id.equals(id, ignoreCase = true)) {
                 clearCloudFileOpen()
             }
 
-            val listed = currentFolderId
+            // Chrome Done = Api + local purge (Win optimistic). Soft Ready / loadCloudFolder background.
             val statusOk = CloudFolderDelete.deletedStatus(uiLang(), name)
-            if (listed != null) {
-                loadCloudFolder(listed, statusAfterLoad = statusOk)
-            } else {
-                _state.update { it.copy(status = statusOk) }
+            _state.update { st ->
+                st.copy(
+                    status = statusOk,
+                    cloudItems = st.cloudItems.filter { row ->
+                        !goneKeys.contains(CloudFolderDelete.normalizeRemoteId(row.id))
+                    }
+                )
             }
-            refreshFolderTree()
+
+            // Background: mirror IO + quiet reload (must not gate UI Done).
+            val listed = currentFolderId
+            backgroundStarted = true
+            viewModelScope.launch {
+                try {
+                    CloudFolderDelete.softDeleteLocalMirror(localFs, mirror, isFolder)
+                    if (listed != null) {
+                        loadCloudFolder(listed, statusAfterLoad = statusOk)
+                    }
+                    refreshFolderTree()
+                } catch (bg: Exception) {
+                    showError("Delete cleanup", httpDetail(bg), bg)
+                } finally {
+                    SyncFlight.resumeCloudMutation()
+                }
+            }
         } catch (e: Exception) {
             val http = e as? retrofit2.HttpException
             if (http?.code() == 403) {
@@ -4943,7 +5035,9 @@ class MainViewModel @Inject constructor(
                 showError("Delete failed", httpDetail(e), e)
             }
         } finally {
-            SyncFlight.resumeCloudMutation()
+            if (!backgroundStarted) {
+                SyncFlight.resumeCloudMutation()
+            }
         }
     }
 
@@ -5136,9 +5230,12 @@ class MainViewModel @Inject constructor(
                     selfUserId = userId,
                     selfLogin = meLogin
                 ) ?: continue
-                val provisional =
-                    if (uid.equals(userId, ignoreCase = true) && meLogin != null) meLogin else uid
-                items.add(ContactItem(uid, provisional))
+                items.add(
+                    ContactItem(
+                        uid,
+                        MessengerContactsLoad.displayNameForContact(uid, userId, uid)
+                    )
+                )
             }
 
             val ready = items.distinctBy { c -> c.userId.lowercase() }
@@ -5194,7 +5291,16 @@ class MainViewModel @Inject constructor(
         _state.update { cur ->
             if (cur.contacts.isNotEmpty()) cur
             else cur.copy(
-                contacts = cached.map { ContactItem(it.id, it.name) }
+                contacts = cached.map { row ->
+                    ContactItem(
+                        row.id,
+                        MessengerContactsLoad.displayNameForContact(
+                            contactUserId = row.id,
+                            selfUserId = ownerUserId,
+                            peerProvisional = row.name
+                        )
+                    )
+                }
             )
         }
         Log.i("ProtoLinkContacts", "disk paint contacts count=${cached.size}")
@@ -5387,9 +5493,12 @@ class MainViewModel @Inject constructor(
                 selfUserId = userId,
                 selfLogin = meLogin
             ) ?: continue
-            val provisional =
-                if (uid.equals(userId, ignoreCase = true) && meLogin != null) meLogin else uid
-            items.add(ContactItem(uid, provisional))
+            items.add(
+                ContactItem(
+                    uid,
+                    MessengerContactsLoad.displayNameForContact(uid, userId, uid)
+                )
+            )
         }
         val ready = items.distinctBy { c -> c.userId.lowercase() }
         lastAuthoritativeOnlineContactIds = ready.map { it.userId }
@@ -5443,14 +5552,12 @@ class MainViewModel @Inject constructor(
     }
 
     private suspend fun enrichContactDisplayNames(userId: String, gen: Int) {
-        val meLogin = auth.current()?.login?.takeIf { it.isNotBlank() }
         val current = _state.value.contacts
         val forceRefresh = PreferOnlineUiCache.ShouldForceLoginRefreshAfterCachePaint
         val enriched = current.mapNotNull { c ->
             when {
-                c.userId.equals(userId, true) && meLogin != null ->
-                    c.copy(displayName = meLogin)
-                c.userId.equals(userId, true) -> c
+                c.userId.equals(userId, true) ->
+                    c.copy(displayName = MessengerContactsLoad.SelfDisplayName)
                 else -> {
                     val lookup = runCatching { api.getUserById(c.userId) }
                     val u = lookup.getOrNull()
@@ -5513,15 +5620,32 @@ class MainViewModel @Inject constructor(
         }.getOrNull()
         if (gen != contactsLoadGeneration.get()) return
         val hasSelf = _state.value.contacts.any { it.userId.equals(userId, true) }
-        if (hasSelf) return
-        val name = auth.current()?.login?.takeIf { it.isNotBlank() }
+        if (hasSelf) {
+            // Disk/online may still paint login email for self — normalize label.
+            _state.update { cur ->
+                var changed = false
+                val next = cur.contacts.map { c ->
+                    if (c.userId.equals(userId, true) &&
+                        c.displayName != MessengerContactsLoad.SelfDisplayName
+                    ) {
+                        changed = true
+                        c.copy(displayName = MessengerContactsLoad.SelfDisplayName)
+                    } else {
+                        c
+                    }
+                }
+                if (!changed) cur else cur.copy(contacts = next)
+            }
+            return
+        }
+        val bagCode = auth.current()?.login?.takeIf { it.isNotBlank() }
             ?: selfHit?.code?.takeIf { it.isNotBlank() }
-            ?: "Me"
+            ?: MessengerContactsLoad.SelfDisplayName
         if (selfHit == null) {
             runCatching {
                 api.addEntity(
                     AddEntityRequest(
-                        code = name,
+                        code = bagCode,
                         parentIds = listOf(bagId, userId),
                         values = listOf(
                             AddValueRequest(value = "userid:$userId", parentIds = emptyList())
@@ -5533,19 +5657,28 @@ class MainViewModel @Inject constructor(
         if (gen != contactsLoadGeneration.get()) return
         _state.update { cur ->
             if (cur.contacts.any { it.userId.equals(userId, true) }) cur
-            else cur.copy(contacts = listOf(ContactItem(userId, name)) + cur.contacts)
+            else {
+                cur.copy(
+                    contacts = listOf(
+                        ContactItem(userId, MessengerContactsLoad.SelfDisplayName)
+                    ) + cur.contacts
+                )
+            }
         }
     }
 
     fun selectContact(c: ContactItem) {
         val me = auth.current()?.userId
         val gen = chatSelectGeneration.incrementAndGet()
+        val moreOlder = hasMoreOlderByContact[c.userId.lowercase()] == true
         _state.update {
             it.copy(
                 selectedContact = c,
                 messages = emptyList(),
                 isChatLoading = false,
-                chatLoadError = null
+                chatLoadError = null,
+                hasMoreOlderHistory = moreOlder,
+                isLoadingOlderHistory = false
             )
         }
         if (me != null) tryPaintMessagesFromDisk(me, c.userId)
@@ -5623,13 +5756,16 @@ class MainViewModel @Inject constructor(
         chatPollJob = null
         loadMessagesQueuedContactId = null
         loadMessagesJob?.cancel()
+        loadOlderHistoryJob?.cancel()
         chatSelectGeneration.incrementAndGet()
         _state.update {
             it.copy(
                 selectedContact = null,
                 messages = emptyList(),
                 isChatLoading = false,
-                chatLoadError = null
+                chatLoadError = null,
+                hasMoreOlderHistory = false,
+                isLoadingOlderHistory = false
             )
         }
     }
@@ -5663,7 +5799,12 @@ class MainViewModel @Inject constructor(
                     Log.w("ProtoLinkChat", "loadMessages skip stale contact=$targetContactId selected=${open?.userId}")
                     return@launch
                 }
-                Log.i("ProtoLinkChat", "loadMessages start contact=$targetContactId")
+                val convIds = MessengerConversationScope.conversationUserIds(me, targetContactId)
+                val selfChat = MessengerConversationScope.isSelfChat(me, targetContactId)
+                Log.i(
+                    "ProtoLinkChat",
+                    "loadMessages start contact=$targetContactId selfChat=$selfChat convIds=${convIds.size}"
+                )
                 try {
                     // Sick/cold: paint last-good disk page before online prefer (always refresh after).
                     if (_state.value.messages.isEmpty()) {
@@ -5679,7 +5820,7 @@ class MainViewModel @Inject constructor(
                             includeValues = true,
                             skip = 0,
                             take = MessengerConversationScope.MESSAGE_PAGE_SIZE,
-                            conversationUserIds = MessengerConversationScope.conversationUserIds(me, targetContactId)
+                            conversationUserIds = convIds
                         )
                     )
                     val selectedId = _state.value.selectedContact?.userId
@@ -5745,8 +5886,35 @@ class MainViewModel @Inject constructor(
                         if (pc.equals(contactKey, ignoreCase = true)) msg else null
                     }
                     val prev = _state.value.messages
+                    val keepPainted = MessengerChatLoad.shouldKeepPaintedOnEmptyOnline(prev.size, msgs.size)
                     val merged = MessengerConversationMerge.mergeServerAndPending(prev, msgs, pendingForChat)
-                    Log.i("ProtoLinkChat", "loadMessages done raw=${all.size} matched=${msgs.size} pending=${pendingForChat.size} merged=${merged.size}")
+                    if (keepPainted) {
+                        Log.w(
+                            "ProtoLinkChat",
+                            "loadMessages empty online keep paint raw=${all.size} matched=${msgs.size} painted=${prev.size} merged=${merged.size}"
+                        )
+                    } else {
+                        Log.i(
+                            "ProtoLinkChat",
+                            "loadMessages done raw=${all.size} matched=${msgs.size} pending=${pendingForChat.size} merged=${merged.size}"
+                        )
+                    }
+                    // Empty GE over last-good paint: keep rows (never silent EmptyHint wipe).
+                    // Soft LoadFailedSoft only if somehow still empty after keep.
+                    val nextError =
+                        if (keepPainted && merged.isEmpty()) MessengerChatLoad.LoadFailedSoft
+                        else null
+                    val fetchedKey = targetContactId.lowercase()
+                    if (!keepPainted) {
+                        val priorFetched = fetchedNewestFirstCount[fetchedKey] ?: 0
+                        fetchedNewestFirstCount[fetchedKey] =
+                            MessengerMessageHistoryPage.afterRecentFetch(priorFetched, all.size)
+                        if (!hasMoreOlderByContact.containsKey(fetchedKey)) {
+                            hasMoreOlderByContact[fetchedKey] =
+                                MessengerMessageHistoryPage.hasMoreOlder(all.size)
+                        }
+                    }
+                    val moreOlder = hasMoreOlderByContact[fetchedKey] == true
                     if (prev.size == merged.size &&
                         prev.zip(merged).all { (a, b) ->
                             a.id == b.id && a.text == b.text && a.mine == b.mine &&
@@ -5755,8 +5923,14 @@ class MainViewModel @Inject constructor(
                                 a.pendingLocalAttachments == b.pendingLocalAttachments
                         }
                     ) {
-                        _state.update { it.copy(isChatLoading = false, chatLoadError = null) }
-                        markOpenChatRead(targetContactId, merged)
+                        _state.update {
+                            it.copy(
+                                isChatLoading = false,
+                                chatLoadError = nextError,
+                                hasMoreOlderHistory = moreOlder
+                            )
+                        }
+                        if (!keepPainted) markOpenChatRead(targetContactId, merged)
                     } else {
                         _state.update { cur ->
                             val proposed = "Messages: ${merged.size}"
@@ -5770,12 +5944,13 @@ class MainViewModel @Inject constructor(
                                 messages = merged,
                                 status = status,
                                 isChatLoading = false,
-                                chatLoadError = null
+                                chatLoadError = nextError,
+                                hasMoreOlderHistory = moreOlder
                             )
                         }
-                        markOpenChatRead(targetContactId, merged)
+                        if (!keepPainted) markOpenChatRead(targetContactId, merged)
                     }
-                    persistMessagesDiskAsap(me, targetContactId, msgs)
+                    if (!keepPainted) persistMessagesDiskAsap(me, targetContactId, merged)
                 } catch (ex: Exception) {
                     if (ex is kotlinx.coroutines.CancellationException) throw ex
                     // Always drop Loading on fault so cold open cannot stick blank forever
@@ -5825,6 +6000,84 @@ class MainViewModel @Inject constructor(
                 val stillOpen = _state.value.selectedContact ?: break
                 if (!stillOpen.userId.equals(queued, ignoreCase = true)) break
                 targetContactId = queued
+            }
+        }
+    }
+
+    /**
+     * Fetch the next older newest-first page (Skip = already fetched). No-op when exhausted/busy.
+     */
+    fun loadOlderHistory() {
+        val open = _state.value.selectedContact ?: return
+        val contactId = open.userId
+        val key = contactId.lowercase()
+        if (_state.value.isLoadingOlderHistory) return
+        if (hasMoreOlderByContact[key] != true) return
+        val fetched = fetchedNewestFirstCount[key] ?: return
+        if (loadOlderHistoryJob?.isActive == true) return
+
+        loadOlderHistoryJob = viewModelScope.launch {
+            val me = auth.current()?.userId ?: return@launch
+            _state.update { it.copy(isLoadingOlderHistory = true) }
+            try {
+                val skip = MessengerMessageHistoryPage.nextOlderSkip(fetched)
+                val convIds = MessengerConversationScope.conversationUserIds(me, contactId)
+                val all = api.getEntities(
+                    GetEntitiesRequest(
+                        parentIds = listOf(SystemEntities.MESSAGE),
+                        includeValues = true,
+                        skip = skip,
+                        take = MessengerConversationScope.MESSAGE_PAGE_SIZE,
+                        conversationUserIds = convIds
+                    )
+                )
+                val selectedId = _state.value.selectedContact?.userId
+                if (selectedId == null || !selectedId.equals(contactId, ignoreCase = true)) return@launch
+
+                val page = all.mapNotNull { e ->
+                    val vals = e.values ?: return@mapNotNull null
+                    val texts = vals.mapNotNull { JsonValues.asText(it.value)?.trim()?.takeIf { t -> t.isNotEmpty() } }
+                    val sender = texts.firstOrNull { it.startsWith("sender:", true) }?.substringAfter(":")
+                    if (sender.isNullOrBlank()) return@mapNotNull null
+                    val valueDateRaw = texts.firstOrNull { ChatTime.looksLikeIsoDate(it) }
+                    val forBodyParse = texts.filter { !ChatTime.looksLikeIsoDate(it) }
+                    val parsed = MessageStringValues.parse(forBodyParse)
+                    if (parsed.bodyText.isBlank() && parsed.attachmentIds.isEmpty()) return@mapNotNull null
+                    val millis = ChatTime.resolveMessageMillis(e.creationTime, e.updateTime, valueDateRaw)
+                    val isMine = sender.equals(me, ignoreCase = true)
+                    val isRead = isMine && texts.any { it.equals("status:read", true) }
+                    MessageItem(
+                        id = e.id,
+                        text = parsed.bodyText,
+                        mine = isMine,
+                        timestampMillis = millis,
+                        deliveryStatus = when {
+                            !isMine -> DeliveryStatus.Sent
+                            isRead -> DeliveryStatus.Read
+                            else -> DeliveryStatus.Sent
+                        },
+                        attachmentIds = parsed.attachmentIds
+                    )
+                }
+
+                val prev = _state.value.messages
+                val merged = MessengerConversationMerge.mergeOlderWindow(prev, page)
+                fetchedNewestFirstCount[key] =
+                    MessengerMessageHistoryPage.afterOlderFetch(fetched, all.size)
+                val more = MessengerMessageHistoryPage.hasMoreOlder(all.size)
+                hasMoreOlderByContact[key] = more
+                _state.update {
+                    it.copy(
+                        messages = merged,
+                        hasMoreOlderHistory = more,
+                        isLoadingOlderHistory = false
+                    )
+                }
+                if (page.isNotEmpty()) persistMessagesDiskAsap(me, contactId, merged)
+            } catch (ex: Exception) {
+                if (ex is kotlinx.coroutines.CancellationException) throw ex
+                Log.w("ProtoLinkChat", "loadOlderHistory failed", ex)
+                _state.update { it.copy(isLoadingOlderHistory = false) }
             }
         }
     }
@@ -6122,138 +6375,21 @@ class MainViewModel @Inject constructor(
         drafts: MutableList<PendingAttachmentDraft>,
         allowFolderReresolve: Boolean
     ) {
-        try {
-            if (drafts.isNotEmpty()) {
-                executeAtomicMediaSend(
-                    optimisticId = optimisticId,
-                    me = me,
-                    peer = peer,
-                    partnerName = partnerName,
-                    text = text,
-                    drafts = drafts,
-                    allowFolderReresolve = allowFolderReresolve
-                )
-                return
-            }
-
-            // Text-only: cycle-1 AddEntity Message + message_sent.
-            updatePendingMessage(optimisticId) {
-                it.copy(deliveryStatus = DeliveryStatus.Sending)
-            }
-
-            ensureMessengerContainer(SystemEntities.SENT, me, "Sent", grantWrite = false)
-            ensureMessengerContainer(SystemEntities.RECEIVED, peer, "Received", grantWrite = true)
-
-            val values = mutableListOf<AddValueRequest>()
-            if (text.isNotBlank()) {
-                values.add(
-                    AddValueRequest(
-                        type = AddValueRequest.TYPE_STRING,
-                        value = text,
-                        parentIds = listOf(SystemEntities.MESSAGE)
-                    )
-                )
-            }
-            values.add(
-                AddValueRequest(
-                    type = AddValueRequest.TYPE_STRING,
-                    value = "sender:$me",
-                    parentIds = listOf(SystemEntities.SENT)
-                )
-            )
-            values.add(
-                AddValueRequest(
-                    type = AddValueRequest.TYPE_STRING,
-                    value = "receiver:$peer",
-                    parentIds = listOf(SystemEntities.RECEIVED)
-                )
-            )
-
-            val created = api.addEntity(
-                AddEntityRequest(
-                    code = "Message",
-                    parentIds = listOf(SystemEntities.MESSAGE),
-                    values = values,
-                    permissions = if (peer != me) {
-                        listOf(AddPermissionRequest(permissionForId = peer, canWrite = false))
-                    } else {
-                        null
-                    }
-                )
-            )
-            val id = created.id
-            Log.i("ProtoLinkChat", "sendMessage AddEntity ok id=$id")
-            if (id.isNullOrBlank()) error("AddEntity returned empty id")
-
-            val optimistic = pendingChatSends[optimisticId] ?: _state.value.messages.firstOrNull { it.id == optimisticId }
-            val sentAtMillis = optimistic?.timestampMillis ?: System.currentTimeMillis()
-            val sentAt = Instant.ofEpochMilli(sentAtMillis)
-                .truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()
-            runCatching {
-                api.sendCommand(
-                    SendCommandRequest(
-                        commandType = "message_sent",
-                        targetUserId = peer,
-                        parameters = mapOf(
-                            "senderId" to me,
-                            "messageText" to text,
-                            "timestamp" to sentAt
-                        )
-                    )
-                )
-            }
-            if (peer != me) {
-                runCatching {
-                    api.sendCommand(
-                        SendCommandRequest(
-                            commandType = "message_sent",
-                            targetUserId = me,
-                            parameters = mapOf(
-                                "senderId" to me,
-                                "messageText" to text,
-                                "timestamp" to sentAt
-                            )
-                        )
-                    )
-                }
-            }
-
-            val sentMsg = MessageItem(
-                id = id,
-                text = text,
-                mine = true,
-                timestampMillis = sentAtMillis,
-                deliveryStatus = MessengerSendStateMachine.onMessageCommitted(),
-                attachmentIds = emptyList(),
-                partnerUserId = peer
-            )
-            pendingChatSends.remove(optimisticId)
-            pendingChatSendContact.remove(optimisticId)
-            _state.update { s ->
-                s.copy(
-                    messages = s.messages.map { if (it.id == optimisticId) sentMsg else it },
-                    status = "Sent $id"
-                )
-            }
-            _state.value.selectedContact?.let { loadMessages(it) }
-        } catch (ex: Exception) {
-            Log.e("ProtoLinkChat", "send pipeline failed", ex)
-            markFailed(optimisticId, MessengerMediaLimits.UploadFailedEn)
-            if (drafts.isEmpty()) {
-                pendingChatSends.remove(optimisticId)
-                pendingChatSendContact.remove(optimisticId)
-                _state.update { s ->
-                    s.copy(
-                        messages = s.messages.filterNot { it.id == optimisticId },
-                        composerDraftRestore = text
-                    )
-                }
-                showError("Send failed", httpDetail(ex), ex)
-            }
-        }
+        // Text-only and media: one cube create via sendWithAttachments (MessagesFromMe+MessagesToMe).
+        // Do not AddEntity under legacy SystemEntities.MESSAGE / Sent / Received — that path never
+        // lands in CONV1 dual-AND listing (LEGACY_SENT_PATH / send disappears).
+        executeAtomicMediaSend(
+            optimisticId = optimisticId,
+            me = me,
+            peer = peer,
+            partnerName = partnerName,
+            text = text,
+            drafts = drafts,
+            allowFolderReresolve = allowFolderReresolve
+        )
     }
 
-    /** Cycle-2: one `POST api/Messenger/sendWithAttachments` for new uploads and/or M3 picks. */
+    /** One `POST api/Messenger/sendWithAttachments` for text-only, new uploads, and/or M3 picks. */
     private suspend fun executeAtomicMediaSend(
         optimisticId: String,
         me: String,
@@ -6277,7 +6413,7 @@ class MainViewModel @Inject constructor(
             }
         }
 
-        val needsUpload = newUploads.isNotEmpty()
+        val needsUpload = MessengerAtomicSend.needsChatFolder(drafts)
         updatePendingMessage(optimisticId) {
             it.copy(
                 deliveryStatus = if (needsUpload) DeliveryStatus.Uploading else DeliveryStatus.Sending,
@@ -6308,7 +6444,7 @@ class MainViewModel @Inject constructor(
                 }
             }
         } catch (ex: Exception) {
-            Log.e("ProtoLinkChat", "atomic media send failed", ex)
+            Log.e("ProtoLinkChat", "atomic send failed", ex)
             val line = if (MessengerAtomicSend.looksLikeFileTooLarge(ex.message)) {
                 _state.update { it.copy(attachStatusMessage = MessengerMediaLimits.OversizeMessageEn) }
                 MessengerMediaLimits.OversizeMessageEn
@@ -6472,33 +6608,12 @@ class MainViewModel @Inject constructor(
 
     fun setAppForeground(foreground: Boolean) {
         appInForeground = foreground
-    }
-
-    private suspend fun ensureMessengerContainer(
-        systemParentId: String,
-        userId: String,
-        code: String,
-        grantWrite: Boolean
-    ): Boolean {
-        return try {
-            val existing = api.getEntities(
-                GetEntitiesRequest(parentIds = listOf(systemParentId, userId), includeValues = false, take = 10)
-            ).firstOrNull()
-            val containerId = existing?.id ?: api.addEntity(
-                AddEntityRequest(code = code, parentIds = listOf(systemParentId, userId))
-            ).id
-            if (containerId.isNullOrBlank()) return false
-            if (grantWrite) {
-                runCatching {
-                    api.addPermission(AddPermissionRequest(permissionForId = userId, canWrite = true, id = containerId))
-                }
-            }
-            true
-        } catch (ex: Exception) {
-            Log.e("ProtoLinkChat", "ensureMessengerContainer($code) failed", ex)
-            false
+        // NBS1 AT-NBS-3: background / ON_PAUSE while Notes has unsaved/pending → flush.
+        if (!foreground && hasNotesUnsavedWork()) {
+            flushNotesUnsavedWork()
         }
     }
+
     /** E11: add SAF tree to ordered roots (dedupe) and select it. Legacy [setNotesRoot] alias. */
     fun setNotesRoot(uri: String) = addNotesRoot(uri)
 
@@ -6514,7 +6629,7 @@ class MainViewModel @Inject constructor(
         refreshNotesTree()
     }
 
-    fun selectNotesRoot(uri: String) {
+    fun selectNotesRoot(uri: String, editorHtml: String? = null) {
         val norm = NotesRootSettings.tryNormalize(uri) ?: return
         val cur = settingsStore.load()
         val roots = NotesRootSettings.resolveRoots(cur)
@@ -6524,11 +6639,14 @@ class MainViewModel @Inject constructor(
             return
         }
         val s = NotesRootSettings.write(cur, roots, norm)
-        applyNotesRootSettings(s, clearSelection = true)
-        refreshNotesTree()
+        viewModelScope.launch {
+            flushNotesUnsavedWorkSuspend(editorHtml)
+            applyNotesRootSettings(s, clearSelection = true)
+            refreshNotesTreeSuspend()
+        }
     }
 
-    fun removeNotesRoot(uri: String) {
+    fun removeNotesRoot(uri: String, editorHtml: String? = null) {
         val norm = NotesRootSettings.tryNormalize(uri) ?: return
         val cur = settingsStore.load()
         val roots = NotesRootSettings.resolveRoots(cur).toMutableList()
@@ -6537,8 +6655,11 @@ class MainViewModel @Inject constructor(
         val next = NotesRootSettings.preferNeighborAfterRemove(roots, idx)
         roots.removeAt(idx)
         val s = NotesRootSettings.write(cur, roots, next)
-        applyNotesRootSettings(s, clearSelection = true)
-        refreshNotesTree()
+        viewModelScope.launch {
+            flushNotesUnsavedWorkSuspend(editorHtml)
+            applyNotesRootSettings(s, clearSelection = true)
+            refreshNotesTreeSuspend()
+        }
     }
 
     private fun applyNotesRootSettings(s: AppSettings, clearSelection: Boolean) {
@@ -7134,8 +7255,21 @@ class MainViewModel @Inject constructor(
         _state.update { it.copy(notesExpandedIds = expanded) }
     }
 
-    /** Windows parity: selecting a folder node opens/edits that folder's index.html. */
-    fun selectNotesNode(row: NoteTreeRow) = viewModelScope.launch {
+    /**
+     * Windows parity: selecting a folder node opens/edits that folder's index.html.
+     * NBS1: flush dirty/pending HTML for the *previous* note before switching (never cancel-only).
+     * Pass [editorHtml] from the live WebView when available.
+     */
+    fun selectNotesNode(row: NoteTreeRow, editorHtml: String? = null) = viewModelScope.launch {
+        val prevId = _state.value.selectedNoteDocumentId
+        if (prevId != null && prevId == row.documentId) {
+            // Same-page calm: do not remount / jump viewport.
+            return@launch
+        }
+        if (prevId != null) {
+            // Always flush-then-cancel when leaving a note; no-op when nothing unsaved.
+            flushNotesUnsavedWorkSuspend(editorHtml)
+        }
         openNotesNode(row)
     }
 
@@ -7366,14 +7500,67 @@ class MainViewModel @Inject constructor(
         pendingNotesSaveHtml = null
     }
 
-    /** Immediate save (e.g. leave note). */
+    fun hasNotesPendingDebouncedSave(): Boolean =
+        pendingNotesSaveHtml != null || (notesSaveJob?.isActive == true)
+
+    fun hasNotesUnsavedWork(): Boolean =
+        NotesBlurLeaveSave.hasUnsavedWork(
+            notesDirty = _state.value.notesDirty,
+            hasPendingDebouncedSave = hasNotesPendingDebouncedSave()
+        )
+
+    /**
+     * NBS1: flush dirty/pending note HTML to the *current* index URI, then clear the debounce job.
+     * Same-page flush does not remount the editor (no notesContent echo).
+     * Returns a [Job] so callers (tab leave) can [Job.join] before disposing the WebView.
+     */
+    fun flushNotesUnsavedWork(editorHtml: String? = null): Job =
+        viewModelScope.launch { flushNotesUnsavedWorkSuspend(editorHtml) }
+
+    /**
+     * Immediate save (e.g. compact Back leave). Flush then optionally clear selection.
+     */
     fun saveSelectedNoteNow(html: String, clearAfter: Boolean = false) {
-        notesSaveJob?.cancel()
-        notesSaveJob = null
         viewModelScope.launch {
-            persistSelectedNote(healJsEscapedHtml(html))
+            flushNotesUnsavedWorkSuspend(html)
             if (clearAfter) clearSelectedNote()
         }
+    }
+
+    private suspend fun flushNotesUnsavedWorkSuspend(editorHtml: String?) {
+        val indexUri = _state.value.selectedNoteIndexUri
+        if (indexUri.isNullOrBlank()) {
+            cancelNotesPendingSave()
+            return
+        }
+
+        val hasPending = hasNotesPendingDebouncedSave()
+        val raw = when {
+            editorHtml != null -> editorHtml
+            pendingNotesSaveHtml != null -> pendingNotesSaveHtml
+            else -> _state.value.notesContent
+        }
+        val html = NotesBlurLeaveSave.normalizeHtmlForFlush(healJsEscapedHtml(raw.orEmpty()))
+        // Live editor HTML may differ from disk before the 300ms JS → scheduleSave marks dirty.
+        val htmlFp = ContentHashUtil.sha256Hex(html.toByteArray(Charsets.UTF_8))
+        val differsFromDisk = notesDiskFingerprint == null || htmlFp != notesDiskFingerprint
+        val unsaved = when {
+            editorHtml != null ->
+                differsFromDisk || NotesBlurLeaveSave.hasUnsavedWork(_state.value.notesDirty, hasPending)
+            else ->
+                NotesBlurLeaveSave.hasUnsavedWork(_state.value.notesDirty, hasPending)
+        }
+
+        if (!NotesBlurLeaveSave.mustFlushBeforeCancel(unsaved)) {
+            cancelNotesPendingSave()
+            return
+        }
+
+        // Cancel debounce first so a racing idle save cannot write into a newly selected URI.
+        check(NotesBlurLeaveSave.pendingJobMustTargetPreviousUriOnly())
+        cancelNotesPendingSave()
+        // Always persist after must-flush: leaving path must land on disk (AT-NBS-4).
+        persistSelectedNote(html)
     }
 
     fun confirmNotesReloadFromDisk() = viewModelScope.launch {

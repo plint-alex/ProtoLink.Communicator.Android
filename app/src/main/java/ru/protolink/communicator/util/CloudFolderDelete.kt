@@ -161,6 +161,22 @@ object CloudFolderDelete {
     }
 
     /**
+     * UI treats delete complete when Api succeeded and known local ids are purged.
+     * Soft Ready / full folder reload must not gate Done (Win optimistic purge parity).
+     */
+    fun isUiComplete(apiSucceeded: Boolean, localKnownIdsPurged: Boolean): Boolean =
+        apiSucceeded && localKnownIdsPurged
+
+    /** Work that may run after chrome Done — must not be awaited on the delete UI path. */
+    fun isBackgroundAfterUiComplete(work: String): Boolean =
+        work == "CancelAndWaitIdle" ||
+            work == "DeleteLocalMirror" ||
+            work == "LoadCurrent" ||
+            work == "RefreshFolderTree" ||
+            work == "SoftReady" ||
+            work == "HydrateListingValues"
+
+    /**
      * Resolve SAF tree URI + relative path for a listed Cloud item under the current breadcrumb.
      * Null when the listing is not under a mapped folder.
      */

@@ -121,7 +121,9 @@ data class GetEntityCardDto(
 
 data class EntityValueDto(
     val value: JsonElement?,
-    val parents: List<String>? = null
+    val parents: List<String>? = null,
+    /** API type name: StringValue / DateTimeValue / … — needed for full-rewrite UpdateEntity. */
+    val type: String? = null
 )
 
 data class AddEntityRequest(
@@ -184,6 +186,23 @@ data class AddValueRequest(
         const val TYPE_DATETIME = 3
     }
 }
+
+/**
+ * Body for POST api/Entities/UpdateEntity.
+ * [values] must list every field for the new version — the API does not merge prior values.
+ */
+data class UpdateEntityRequest(
+    val id: String,
+    val code: String = "",
+    val name: String = "",
+    val description: String = "",
+    val codeIsUnique: Boolean = false,
+    val viewIds: List<String> = emptyList(),
+    val mainParentId: String? = null,
+    val order: Int = 0,
+    val hidden: Boolean = false,
+    val values: List<AddValueRequest> = emptyList()
+)
 
 data class DeleteEntityRequest(val id: String)
 data class AddParentRequest(val id: String, val parentId: String)
@@ -265,6 +284,9 @@ interface ProtoLinkApi {
 
     @POST("api/Entities/AddValue/{entityId}")
     suspend fun addValue(@Path("entityId") entityId: String, @Body body: AddValueRequest): ResponseBody
+
+    @POST("api/Entities/UpdateEntity")
+    suspend fun updateEntity(@Body body: UpdateEntityRequest): ResponseBody
 
     @POST("api/Entities/DeleteEntity")
     suspend fun deleteEntity(@Body body: DeleteEntityRequest): ResponseBody

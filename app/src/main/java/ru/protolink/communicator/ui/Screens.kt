@@ -168,6 +168,12 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     val hideTopBar = compactWidth && (messengerInChat || notesEditing)
     val context = LocalContext.current
     val activity = context as? androidx.activity.ComponentActivity
+    val appScope = rememberCoroutineScope()
+    // Hoisted so tab leave / ON_PAUSE can flush before NotesScreen disposes the WebView (NBS1).
+    var notesWebView by remember { mutableStateOf<WebView?>(null) }
+    val currentTab by rememberUpdatedState(tab)
+    val currentNotesWebView by rememberUpdatedState(notesWebView)
+    val currentNotesSelected by rememberUpdatedState(state.selectedNotePath)
 
     val notifPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -228,7 +234,13 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> vm.setAppForeground(true)
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> vm.setAppForeground(false)
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    // Capture live HTML before background; VM also flushes pending on setAppForeground(false).
+                    if (currentTab == AuthShellGate.NOTES_TAB && currentNotesSelected != null) {
+                        flushNotesUnsaved(currentNotesWebView, appScope, vm)
+                    }
+                    vm.setAppForeground(false)
+                }
                 else -> Unit
             }
         }
@@ -462,7 +474,14 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                                     if (tab != AuthShellGate.MESSENGER_TAB && compactWidth) {
                                         vm.clearSelectedContact()
                                     }
-                                    tab = AuthShellGate.MESSENGER_TAB
+                                    // NBS1 AT-NBS-2: leave Notes surface → flush before tab change.
+                                    switchTabFlushingNotes(
+                                        target = AuthShellGate.MESSENGER_TAB,
+                                        currentTab = tab,
+                                        web = notesWebView,
+                                        scope = appScope,
+                                        vm = vm
+                                    ) { tab = it }
                                 },
                                 icon = { Icon(Icons.Default.Message, null) }, label = { Text("Messenger") })
                             NavigationBarItem(
@@ -479,7 +498,13 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                                         promptLogin()
                                         return@NavigationBarItem
                                     }
-                                    tab = AuthShellGate.CLOUD_TAB
+                                    switchTabFlushingNotes(
+                                        target = AuthShellGate.CLOUD_TAB,
+                                        currentTab = tab,
+                                        web = notesWebView,
+                                        scope = appScope,
+                                        vm = vm
+                                    ) { tab = it }
                                 },
                                 icon = { Icon(Icons.Default.Cloud, null) }, label = { Text("Cloud") })
                         }
@@ -510,7 +535,12 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
         ) {
             when (tab) {
                 AuthShellGate.MESSENGER_TAB -> MessengerScreen(vm, state, compactWidth = compactWidth)
-                AuthShellGate.NOTES_TAB -> NotesScreen(vm, state, compactWidth = compactWidth)
+                AuthShellGate.NOTES_TAB -> NotesScreen(
+                    vm,
+                    state,
+                    compactWidth = compactWidth,
+                    onWebViewChanged = { notesWebView = it }
+                )
                 AuthShellGate.CLOUD_TAB -> CloudScreen(vm, state)
             }
         }
@@ -1859,6 +1889,7 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
     }
     var stickyDate by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    var stickChatToBottom by remember(state.selectedContact?.userId) { mutableStateOf(true) }
     if (!state.authenticated) {
         Text("Please log in in Settings.", modifier = Modifier.padding(16.dp))
         return
@@ -1893,8 +1924,33 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
         }
     }
 
-    LaunchedEffect(chatRows.size, state.selectedContact?.userId) {
+    LaunchedEffect(listState, state.hasMoreOlderHistory, state.isLoadingOlderHistory) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull()?.index ?: 0
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val lastIndex = (info.totalItemsCount - 1).coerceAtLeast(0)
+            Triple(first, last, lastIndex)
+        }.collect { (first, last, lastIndex) ->
+            stickChatToBottom = lastIndex <= 0 || last >= lastIndex - 1
+            if (first <= 1 &&
+                state.hasMoreOlderHistory &&
+                !state.isLoadingOlderHistory
+            ) {
+                vm.loadOlderHistory()
+            }
+        }
+    }
+
+    // Contact open / new tail messages: stick to bottom. Older-page prepend must not jump.
+    LaunchedEffect(state.selectedContact?.userId) {
         if (chatRows.isNotEmpty()) {
+            listState.scrollToItem(chatRows.lastIndex)
+            stickChatToBottom = true
+        }
+    }
+    LaunchedEffect(chatRows.size) {
+        if (chatRows.isNotEmpty() && stickChatToBottom && !state.isLoadingOlderHistory) {
             listState.scrollToItem(chatRows.lastIndex)
         }
     }
@@ -2644,6 +2700,7 @@ private fun MessageBubble(
     onRetry: () -> Unit = {},
     onCancelFailed: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val bubbleColor = if (m.mine) TgMineBubble else TgPeerBubble
     val failed = m.deliveryStatus == DeliveryStatus.Failed
     val uploading = m.deliveryStatus == DeliveryStatus.Uploading
@@ -2665,7 +2722,6 @@ private fun MessageBubble(
     val imageOnly = (hasServerAttachments || hasLocalPreview) && m.text.isBlank()
     val bubblePadding = if (imageOnly) Modifier.padding(2.dp) else Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
     val bubbleAlpha = if (failed) 0.7f else 1f
-    val context = LocalContext.current
     var menuOpen by remember(m.id) { mutableStateOf(false) }
     val canCopyText = ShareAccountStrings.canCopyMessageText(m.text)
     val canCopyId = ShareAccountStrings.canCopyMessageEntityId(m.id)
@@ -2833,11 +2889,20 @@ private fun UploadProgressOverlay(progress: Float?) {
 }
 
 @Composable
-fun NotesScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = true) {
+fun NotesScreen(
+    vm: MainViewModel,
+    state: UiState,
+    compactWidth: Boolean = true,
+    onWebViewChanged: (WebView?) -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val editing = state.selectedNotePath != null
+    fun bindWebView(web: WebView?) {
+        webViewRef = web
+        onWebViewChanged(web)
+    }
     val pickTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             context.contentResolver.takePersistableUriPermission(
@@ -2954,12 +3019,19 @@ fun NotesScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = true)
                 onShare = { vm.openShareForNotesRow(it) },
                 onPrefetchShare = { vm.prefetchNotesShareAffordance(it) },
                 onAddRoot = { pickTree.launch(null) },
-                onRemoveRoot = { uri -> vm.removeNotesRoot(uri) },
-                onSelectRoot = { uri -> vm.selectNotesRoot(uri) },
+                onRemoveRoot = { uri ->
+                    captureNotesHtmlThen(webViewRef, scope) { html -> vm.removeNotesRoot(uri, html) }
+                },
+                onSelectRoot = { uri ->
+                    captureNotesHtmlThen(webViewRef, scope) { html -> vm.selectNotesRoot(uri, html) }
+                },
                 onMapRoot = { uri -> vm.requestAddLocalFolderWizard(uri) },
                 onRefresh = { vm.refreshNotesTree() },
                 onToggleExpand = { vm.toggleNotesExpand(it) },
-                onOpen = { vm.selectNotesNode(it) },
+                onOpen = { row ->
+                    // NBS1 AT-NBS-1: capture editor HTML → flush previous → open next.
+                    captureNotesHtmlThen(webViewRef, scope) { html -> vm.selectNotesNode(row, html) }
+                },
                 onCreateNote = { vm.requestCreateNote() },
                 onCreateNoteHere = { vm.requestCreateNoteHere(it) },
                 onDeleteNote = { vm.requestDeleteNote(it) },
@@ -2978,7 +3050,7 @@ fun NotesScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = true)
                 onDeleteNote = { vm.requestDeleteCurrentNote() },
                 onOpenSibling = { vm.openNotesSiblingFile(it) },
                 onRefreshSiblings = { vm.refreshNotesSiblingFiles() },
-                webViewRef = { webViewRef = it },
+                webViewRef = { bindWebView(it) },
                 getWebView = { webViewRef },
                 scope = scope,
                 modifier = Modifier.fillMaxSize()
@@ -3003,12 +3075,18 @@ fun NotesScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = true)
                 onShare = { vm.openShareForNotesRow(it) },
                 onPrefetchShare = { vm.prefetchNotesShareAffordance(it) },
                 onAddRoot = { pickTree.launch(null) },
-                onRemoveRoot = { uri -> vm.removeNotesRoot(uri) },
-                onSelectRoot = { uri -> vm.selectNotesRoot(uri) },
+                onRemoveRoot = { uri ->
+                    captureNotesHtmlThen(webViewRef, scope) { html -> vm.removeNotesRoot(uri, html) }
+                },
+                onSelectRoot = { uri ->
+                    captureNotesHtmlThen(webViewRef, scope) { html -> vm.selectNotesRoot(uri, html) }
+                },
                 onMapRoot = { uri -> vm.requestAddLocalFolderWizard(uri) },
                 onRefresh = { vm.refreshNotesTree() },
                 onToggleExpand = { vm.toggleNotesExpand(it) },
-                onOpen = { vm.selectNotesNode(it) },
+                onOpen = { row ->
+                    captureNotesHtmlThen(webViewRef, scope) { html -> vm.selectNotesNode(row, html) }
+                },
                 onCreateNote = { vm.requestCreateNote() },
                 onCreateNoteHere = { vm.requestCreateNoteHere(it) },
                 onDeleteNote = { vm.requestDeleteNote(it) },
@@ -3027,7 +3105,7 @@ fun NotesScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = true)
                     onDeleteNote = { vm.requestDeleteCurrentNote() },
                     onOpenSibling = { vm.openNotesSiblingFile(it) },
                     onRefreshSiblings = { vm.refreshNotesSiblingFiles() },
-                    webViewRef = { webViewRef = it },
+                    webViewRef = { bindWebView(it) },
                     getWebView = { webViewRef },
                     scope = scope,
                     modifier = Modifier.weight(0.62f)
@@ -3803,18 +3881,71 @@ private fun flushNoteAndLeave(
     vm: MainViewModel
 ) {
     if (web == null) {
+        vm.flushNotesUnsavedWork()
         vm.clearSelectedNote()
         return
     }
     scope.launch {
-        val html = suspendCancellableCoroutine { cont ->
-            web.evaluateJavascript(NOTES_GET_HTML_JS) { value ->
-                cont.resume(decodeEvaluateJavascriptString(value))
-            }
-        }
+        val html = captureNotesEditorHtml(web)
         vm.saveSelectedNoteNow(html.ifBlank { vm.state.value.notesContent }, clearAfter = true)
     }
 }
+
+/** NBS1: capture live editor HTML (when present) then run [block] with that buffer. */
+private fun captureNotesHtmlThen(
+    web: WebView?,
+    scope: kotlinx.coroutines.CoroutineScope,
+    block: (editorHtml: String?) -> Unit
+) {
+    if (web == null) {
+        block(null)
+        return
+    }
+    scope.launch {
+        val html = captureNotesEditorHtml(web)
+        block(html.ifBlank { null })
+    }
+}
+
+/** NBS1 AT-NBS-2/3: flush dirty/pending before leaving Notes tab or pausing. */
+private fun flushNotesUnsaved(
+    web: WebView?,
+    scope: kotlinx.coroutines.CoroutineScope,
+    vm: MainViewModel,
+    then: (() -> Unit)? = null
+) {
+    if (!vm.hasNotesUnsavedWork() && web == null) {
+        then?.invoke()
+        return
+    }
+    scope.launch {
+        val html = if (web != null) captureNotesEditorHtml(web) else null
+        vm.flushNotesUnsavedWork(html).join()
+        then?.invoke()
+    }
+}
+
+private fun switchTabFlushingNotes(
+    target: Int,
+    currentTab: Int,
+    web: WebView?,
+    scope: kotlinx.coroutines.CoroutineScope,
+    vm: MainViewModel,
+    setTab: (Int) -> Unit
+) {
+    if (currentTab != AuthShellGate.NOTES_TAB || currentTab == target) {
+        setTab(target)
+        return
+    }
+    flushNotesUnsaved(web, scope, vm) { setTab(target) }
+}
+
+private suspend fun captureNotesEditorHtml(web: WebView): String =
+    suspendCancellableCoroutine { cont ->
+        web.evaluateJavascript(NOTES_GET_HTML_JS) { value ->
+            cont.resume(decodeEvaluateJavascriptString(value))
+        }
+    }
 
 private fun loadNotesEditorDocument(web: WebView, context: android.content.Context, content: String) {
     val editable = NotesEditorHtml.wrap(context, content)

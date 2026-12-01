@@ -1,6 +1,7 @@
 package ru.protolink.communicator.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +20,7 @@ class MessengerConversationScopeTest {
         assertEquals(2, ids.size)
         assertTrue(ids.contains(me))
         assertTrue(ids.contains(partner))
+        assertFalse(MessengerConversationScope.isSelfChat(me, partner))
     }
 
     @Test
@@ -26,6 +28,7 @@ class MessengerConversationScopeTest {
         val me = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         val ids = MessengerConversationScope.conversationUserIds(me, me)
         assertEquals(listOf(me), ids)
+        assertTrue(MessengerConversationScope.isSelfChat(me, me))
     }
 
     @Test
@@ -33,5 +36,6 @@ class MessengerConversationScopeTest {
         val me = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
         val ids = MessengerConversationScope.conversationUserIds(me, me.lowercase())
         assertEquals(1, ids.size)
+        assertTrue(MessengerConversationScope.isSelfChat(me, me.lowercase()))
     }
 }

@@ -195,6 +195,20 @@ class CloudFolderDeleteTest {
     }
 
     @Test
+    fun isUiComplete_requiresApiAndLocalPurge_notSoftReady() {
+        assertThat(CloudFolderDelete.isUiComplete(apiSucceeded = false, localKnownIdsPurged = true))
+            .isFalse()
+        assertThat(CloudFolderDelete.isUiComplete(apiSucceeded = true, localKnownIdsPurged = false))
+            .isFalse()
+        assertThat(CloudFolderDelete.isUiComplete(apiSucceeded = true, localKnownIdsPurged = true))
+            .isTrue()
+        assertThat(CloudFolderDelete.isBackgroundAfterUiComplete("CancelAndWaitIdle")).isTrue()
+        assertThat(CloudFolderDelete.isBackgroundAfterUiComplete("LoadCurrent")).isTrue()
+        assertThat(CloudFolderDelete.isBackgroundAfterUiComplete("SoftReady")).isTrue()
+        assertThat(CloudFolderDelete.isBackgroundAfterUiComplete("DeleteEntity")).isFalse()
+    }
+
+    @Test
     fun deleteSingleRoot_callsDeleteEntityOnce() = runBlocking {
         val order = mutableListOf<String>()
         val deleted = linkedSetOf<String>()
