@@ -10,6 +10,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Multipart
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Part
 import retrofit2.http.Path
 import retrofit2.http.Query
@@ -61,6 +62,8 @@ data class GetEntitiesRequest(
     val parentIdsMatchAny: Boolean = false,
     /** 1 id = self-chat; 2 ids = pair. Server filters sender:/receiver:, newest-first. */
     val conversationUserIds: List<String>? = null,
+    /** MGC1 group history — XOR with conversationUserIds (NFR-GRAPH-MGC1 / CHATS1). */
+    val conversationGroupId: String? = null,
     /** S6 Shared with me: list caller's direct share roots (no parentIds). */
     val sharedWithMe: Boolean = false
 )
@@ -323,16 +326,69 @@ interface ProtoLinkApi {
         @Part file: MultipartBody.Part
     ): ResponseBody
 
-    /** Cycle-2 atomic messenger media send (client-contract §9). */
+    /** Prefer Api Chats-union (NFR-GRAPH-CHATS1 PeerRows ∪ GroupRows). */
+    @GET("api/Messenger/chats")
+    suspend fun getMessengerChats(): ResponseBody
+
+    /** NDC1 Prefer Api CreateGroup — no FE invent ParentIds. */
+    @POST("api/Messenger/groups")
+    suspend fun createMessengerGroup(
+        @Body body: CreateMessengerGroupRequest
+    ): Response<CreateMessengerGroupResponse>
+
+    /** NFR-API-MGC-LEAVE1 Prefer Api self-leave — no SoftHide-as-leave. */
+    @POST("api/Messenger/groups/{groupId}/leave")
+    suspend fun leaveMessengerGroup(
+        @Path("groupId") groupId: String
+    ): Response<LeaveMessengerGroupResponse>
+
+    /** NFR-API-MGC-RR1 Prefer Api Soft receipts batch mark-read — no FE invent ParentIds. */
+    @POST("api/Messenger/groups/{groupId}/messages/read")
+    suspend fun markMessengerGroupMessagesRead(
+        @Path("groupId") groupId: String,
+        @Body body: MarkMessengerGroupMessagesReadRequest
+    ): Response<ResponseBody>
+
+    /** NFR-API-MGC-RR1 Prefer Api Soft receipts single-message mark-read. */
+    @POST("api/Messenger/messages/{messageId}/read")
+    suspend fun markMessengerMessageRead(
+        @Path("messageId") messageId: String,
+        @Body body: MarkMessengerMessageReadRequest
+    ): Response<ResponseBody>
+
+    /** Prefer Api group unread count (RR1 derivation; no dual ledger). */
+    @GET("api/Messenger/groups/{groupId}/unread")
+    suspend fun getMessengerGroupUnread(
+        @Path("groupId") groupId: String
+    ): Response<MessengerGroupUnreadResponse>
+
+    /**
+     * Cycle-2 atomic messenger media send (client-contract §9).
+     * Exactly one of partnerUserId / conversationGroupId (MGC1 XOR).
+     */
     @Multipart
     @POST("api/Messenger/sendWithAttachments")
     suspend fun sendWithAttachments(
-        @Part("partnerUserId") partnerUserId: RequestBody,
+        @Part("partnerUserId") partnerUserId: RequestBody?,
+        @Part("conversationGroupId") conversationGroupId: RequestBody?,
         @Part("chatFolderId") chatFolderId: RequestBody?,
         @Part("bodyText") bodyText: RequestBody?,
         @Part("existingAttachmentIds") existingAttachmentIds: RequestBody,
         @Part files: List<MultipartBody.Part>
     ): SendWithAttachmentsResponse
+
+    /** NFR-API-MSG-MED1 / M15 Prefer Api edit — sender-only body rewrite + edited: marker. */
+    @PUT("api/Messenger/messages/{messageId}")
+    suspend fun editMessengerMessage(
+        @Path("messageId") messageId: String,
+        @Body body: EditMessengerMessageRequest
+    ): Response<EditMessengerMessageResponse>
+
+    /** NFR-API-MSG-MED1 / M15 Prefer Api soft delete — status:deleted tombstone (M5 Cloud intact). */
+    @POST("api/Messenger/messages/{messageId}/delete")
+    suspend fun deleteMessengerMessage(
+        @Path("messageId") messageId: String
+    ): Response<DeleteMessengerMessageResponse>
 
     @POST("api/commands/send")
     suspend fun sendCommand(@Body body: SendCommandRequest): ResponseBody
@@ -379,6 +435,55 @@ interface ProtoLinkApi {
 data class SendWithAttachmentsResponse(
     @SerializedName("messageId") val messageId: String?,
     @SerializedName("attachmentIds") val attachmentIds: List<String>? = null
+)
+
+data class EditMessengerMessageRequest(
+    val bodyText: String = ""
+)
+
+data class EditMessengerMessageResponse(
+    @SerializedName("messageId") val messageId: String? = null,
+    @SerializedName("editedAt") val editedAt: String? = null
+)
+
+data class DeleteMessengerMessageResponse(
+    @SerializedName("messageId") val messageId: String? = null,
+    @SerializedName("deleted") val deleted: Boolean? = null
+)
+
+data class CreateMessengerGroupRequest(
+    val title: String,
+    val memberUserIds: List<String>
+)
+
+data class CreateMessengerGroupResponse(
+    @SerializedName("groupId") val groupId: String? = null,
+    @SerializedName("title") val title: String? = null,
+    @SerializedName("memberUserIds") val memberUserIds: List<String>? = null,
+    @SerializedName("messagesToGroupBagId") val messagesToGroupBagId: String? = null,
+    @SerializedName("reused") val reused: Boolean? = null,
+    @SerializedName("conversationGroupId") val conversationGroupId: String? = null
+)
+
+data class LeaveMessengerGroupResponse(
+    @SerializedName("conversationGroupId") val conversationGroupId: String? = null,
+    @SerializedName("detachedUserId") val detachedUserId: String? = null,
+    @SerializedName("reason") val reason: String? = null,
+    @SerializedName("leftAt") val leftAt: String? = null,
+    @SerializedName("remainingMemberCount") val remainingMemberCount: Int? = null
+)
+
+data class MarkMessengerGroupMessagesReadRequest(
+    val messageIds: List<String>
+)
+
+data class MarkMessengerMessageReadRequest(
+    val conversationGroupId: String
+)
+
+data class MessengerGroupUnreadResponse(
+    @SerializedName("conversationGroupId") val conversationGroupId: String? = null,
+    @SerializedName("unreadCount") val unreadCount: Int? = null
 )
 
 data class CreateShareLinkRequest(

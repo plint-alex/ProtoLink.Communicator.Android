@@ -62,4 +62,18 @@ class MessageStringValuesParseTest {
         assertThat(parsed.bodyText).isEmpty()
         assertThat(parsed.attachmentIds).containsExactly(attachmentId)
     }
+
+    @Test
+    fun editedPrefix_isSkippedNotBody() {
+        val parsed = MessageStringValues.parse(
+            listOf(
+                "edited:2026-12-02T04:18:00.0000000Z",
+                "hello",
+                "status:deleted"
+            )
+        )
+        assertThat(parsed.bodyText).isEqualTo("hello")
+        assertThat(MessageStringValues.isEdited(listOf("edited:2026-12-02T04:18:00.0000000Z"))).isTrue()
+        assertThat(MessageStringValues.isDeleted(listOf("status:deleted"))).isTrue()
+    }
 }

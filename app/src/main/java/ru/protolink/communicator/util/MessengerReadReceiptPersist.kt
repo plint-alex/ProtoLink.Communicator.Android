@@ -32,6 +32,21 @@ object MessengerReadReceiptPersist {
     }
 
     /**
+     * NFR-GRAPH-MGC-RR1: group Soft receipts are reader-scoped — `status:read` with the
+     * reader User id as a value parent. Bare unscoped `status:read` does not clear group unread.
+     */
+    fun hasReaderScopedStatusRead(values: List<EntityValueDto>?, readerUserId: String): Boolean {
+        if (values == null || readerUserId.isBlank()) return false
+        for (ev in values) {
+            val s = JsonValues.asText(ev.value) ?: continue
+            if (!s.equals(STATUS_READ, ignoreCase = true)) continue
+            val parents = ev.parents ?: continue
+            if (parents.any { it.equals(readerUserId, ignoreCase = true) }) return true
+        }
+        return false
+    }
+
+    /**
      * Build the complete [AddValueRequest] list for UpdateEntity, preserving prior rows
      * and ensuring exactly one `status:read` string value.
      */

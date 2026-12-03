@@ -75,19 +75,44 @@ class MessengerContactsLoadTest {
     }
 
     @Test
-    fun displayNameForContact_selfNeverUsesLoginEmail() {
+    fun displayNameForContact_selfUsesLoginLikePeers() {
         val selfId = "a52b6095-7952-4535-90a1-ce8bdaf7f9c7"
         val login = "alex.plint@gmail.com"
         assertThat(
-            MessengerContactsLoad.displayNameForContact(selfId, selfId, login)
-        ).isEqualTo(MessengerContactsLoad.SelfDisplayName)
-        assertThat(MessengerContactsLoad.SelfDisplayName).doesNotContain("@")
+            MessengerContactsLoad.displayNameForContact(
+                contactUserId = selfId,
+                selfUserId = selfId,
+                peerProvisional = selfId,
+                selfLogin = login
+            )
+        ).isEqualTo(login)
         assertThat(
             MessengerContactsLoad.displayNameForContact(
-                "0498f653-bf8f-4fbf-9bca-984df9fe5d46",
-                selfId,
-                "agentteam@protolink.fake"
+                contactUserId = selfId,
+                selfUserId = selfId,
+                peerProvisional = MessengerContactsLoad.LegacySelfBrandLabel,
+                selfLogin = login
+            )
+        ).isEqualTo(login)
+        assertThat(
+            MessengerContactsLoad.displayNameForContact(
+                contactUserId = "0498f653-bf8f-4fbf-9bca-984df9fe5d46",
+                selfUserId = selfId,
+                peerProvisional = "agentteam@protolink.fake"
             )
         ).isEqualTo("agentteam@protolink.fake")
+    }
+
+    @Test
+    fun displayNameForContact_selfKeepsNonWeakProvisional() {
+        val selfId = "a52b6095-7952-4535-90a1-ce8bdaf7f9c7"
+        assertThat(
+            MessengerContactsLoad.displayNameForContact(
+                contactUserId = selfId,
+                selfUserId = selfId,
+                peerProvisional = "Aleksei",
+                selfLogin = "alex.plint@gmail.com"
+            )
+        ).isEqualTo("Aleksei")
     }
 }

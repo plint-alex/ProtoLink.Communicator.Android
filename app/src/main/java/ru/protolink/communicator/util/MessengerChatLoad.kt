@@ -18,8 +18,6 @@ object MessengerChatLoad {
 
     const val LoadingStatus = "Loading…"
     const val EmptyHint = "No messages yet."
-    /** Self-chat empty copy — distinct from peer EmptyHint (ANDROID_MSG_LIST_BLANK mis-open). */
-    const val SelfEmptyHint = "No notes yet."
     const val LoadFailedSoft = "Couldn't load messages."
 
     fun shouldShowLoading(isLoading: Boolean): Boolean = isLoading
@@ -28,9 +26,9 @@ object MessengerChatLoad {
     fun shouldShowEmpty(isLoading: Boolean, messageCount: Int): Boolean =
         !isLoading && messageCount <= 0
 
-    /** Empty chrome text: self-chat vs peer. */
-    fun emptyHint(isSelfChat: Boolean): String =
-        if (isSelfChat) SelfEmptyHint else EmptyHint
+    /** Empty chrome text — same for self and peer (#messenger-self-as-contact). */
+    @Suppress("UNUSED_PARAMETER")
+    fun emptyHint(isSelfChat: Boolean): String = EmptyHint
 
     /** Fire-and-forget loadMessages must clear loading for any fault. */
     fun shouldClearLoadingOnFault(ex: Throwable?): Boolean = ex != null

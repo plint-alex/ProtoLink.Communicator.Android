@@ -44,13 +44,11 @@ class MessengerChatLoadTest {
         assertThat(MessengerChatLoad.LoadingStatus).isEqualTo("Loading…")
         assertThat(MessengerChatLoad.LoadFailedSoft).isNotEmpty()
         assertThat(MessengerChatLoad.EmptyHint).isNotEmpty()
-        assertThat(MessengerChatLoad.SelfEmptyHint).isNotEmpty()
-        assertThat(MessengerChatLoad.SelfEmptyHint).isNotEqualTo(MessengerChatLoad.EmptyHint)
     }
 
     @Test
-    fun emptyHint_selfDistinctFromPeer() {
-        assertThat(MessengerChatLoad.emptyHint(true)).isEqualTo(MessengerChatLoad.SelfEmptyHint)
+    fun emptyHint_selfSameAsPeer() {
+        assertThat(MessengerChatLoad.emptyHint(true)).isEqualTo(MessengerChatLoad.EmptyHint)
         assertThat(MessengerChatLoad.emptyHint(false)).isEqualTo(MessengerChatLoad.EmptyHint)
     }
 

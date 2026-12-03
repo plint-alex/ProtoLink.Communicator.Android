@@ -122,6 +122,138 @@ class MessengerDiskCacheTest {
         assertThat(loaded[0].entityId).isEqualTo(msgId)
         assertThat(loaded[0].text).isEqualTo("hello")
         assertThat(loaded[0].attachmentIds).containsExactly(att)
+        assertThat(loaded[0].isDeleted).isFalse()
+        assertThat(loaded[0].isEdited).isFalse()
         assertThat(cache.tryLoadMessages(owner, UUID.randomUUID().toString())).isEmpty()
+    }
+
+    @Test
+    fun messages_saveAsap_roundTripsDeletedAndEditedFlags() {
+        val owner = UUID.randomUUID().toString()
+        val partner = UUID.randomUUID().toString()
+        val editedId = UUID.randomUUID().toString()
+        val deletedId = UUID.randomUUID().toString()
+        cache.saveMessagesAsap(
+            owner,
+            partner,
+            listOf(
+                MessengerDiskCache.CachedMessage(
+                    entityId = editedId,
+                    text = "typo fixed",
+                    senderName = "Me",
+                    timestampUtcMillis = 2L,
+                    isFromMe = true,
+                    isEdited = true
+                ),
+                MessengerDiskCache.CachedMessage(
+                    entityId = deletedId,
+                    text = "",
+                    senderName = "Me",
+                    timestampUtcMillis = 3L,
+                    isFromMe = true,
+                    isDeleted = true,
+                    isEdited = true // should clear on load when deleted
+                )
+            )
+        )
+        val loaded = cache.tryLoadMessages(owner, partner)
+        assertThat(loaded).hasSize(2)
+        val edited = loaded.first { it.entityId == editedId }
+        val deleted = loaded.first { it.entityId == deletedId }
+        assertThat(edited.isEdited).isTrue()
+        assertThat(edited.isDeleted).isFalse()
+        assertThat(deleted.isDeleted).isTrue()
+        assertThat(deleted.isEdited).isFalse()
+    }
+
+    @Test
+    fun contacts_roundTrip_preservesIsGroup() {
+        val owner = UUID.randomUUID().toString()
+        val peer = UUID.randomUUID().toString()
+        val group = "0506d4b3-3a74-4a84-9c8b-4687b6ca7ba9"
+        cache.saveContactsAsap(
+            owner,
+            listOf(
+                MessengerDiskCache.CachedContact(peer, "Tina", isGroup = false),
+                MessengerDiskCache.CachedContact(group, "alex+owner+Tina", isGroup = true)
+            )
+        )
+        val loaded = cache.tryLoadContacts(owner)
+        assertThat(loaded.any { it.id == peer && !it.isGroup }).isTrue()
+        assertThat(
+            loaded.any { it.id == group && it.isGroup && it.name == "alex+owner+Tina" }
+        ).isTrue()
+    }
+
+    @Test
+    fun hiddenPeers_roundTrip_andGroupMessagesDelete() {
+        val owner = UUID.randomUUID().toString()
+        val peer = UUID.randomUUID().toString()
+        val group = "0506d4b3-3a74-4a84-9c8b-4687b6ca7ba9"
+        cache.saveHiddenPeerIdsAsap(owner, listOf(peer))
+        assertThat(cache.tryLoadHiddenPeerIds(owner)).containsExactly(peer)
+
+        cache.saveMessagesAsap(
+            owner,
+            group,
+            listOf(
+                MessengerDiskCache.CachedMessage(
+                    entityId = UUID.randomUUID().toString(),
+                    text = "ghost",
+                    senderName = "A",
+                    timestampUtcMillis = 1L,
+                    isFromMe = false
+                )
+            ),
+            isGroup = true
+        )
+        assertThat(cache.tryLoadMessages(owner, group, isGroup = true)).hasSize(1)
+        cache.deleteGroupMessagesAsap(owner, group)
+        assertThat(cache.tryLoadMessages(owner, group, isGroup = true)).isEmpty()
+    }
+
+    @Test
+    fun messages_groupNamespace_doesNotCollideWithPeer() {
+        val owner = UUID.randomUUID().toString()
+        val id = UUID.randomUUID().toString()
+        val groupMsg = UUID.randomUUID().toString()
+        val peerMsg = UUID.randomUUID().toString()
+        cache.saveMessagesAsap(
+            owner,
+            id,
+            listOf(
+                MessengerDiskCache.CachedMessage(
+                    entityId = peerMsg,
+                    text = "peer",
+                    senderName = "A",
+                    timestampUtcMillis = 1L,
+                    isFromMe = true
+                )
+            ),
+            isGroup = false
+        )
+        cache.saveMessagesAsap(
+            owner,
+            id,
+            listOf(
+                MessengerDiskCache.CachedMessage(
+                    entityId = groupMsg,
+                    text = "group",
+                    senderName = "B",
+                    timestampUtcMillis = 2L,
+                    isFromMe = false
+                )
+            ),
+            isGroup = true
+        )
+
+        val peerLoaded = cache.tryLoadMessages(owner, id, isGroup = false)
+        val groupLoaded = cache.tryLoadMessages(owner, id, isGroup = true)
+        assertThat(peerLoaded).hasSize(1)
+        assertThat(peerLoaded[0].entityId).isEqualTo(peerMsg)
+        assertThat(groupLoaded).hasSize(1)
+        assertThat(groupLoaded[0].entityId).isEqualTo(groupMsg)
+        assertThat(cache.tryLoadMessages(owner, id, isGroup = true).map { it.text })
+            .containsExactly("group")
     }
 }

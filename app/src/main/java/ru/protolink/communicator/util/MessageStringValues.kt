@@ -14,7 +14,7 @@ object MessageStringValues {
 
     /**
      * Parse message string values into body text and ordered attachment entity ids.
-     * Skip list (case-sensitive, prefix-only): sender:, receiver:, status:, attachment:.
+     * Skip list (case-sensitive, prefix-only): sender:, receiver:, status:, attachment:, edited:.
      * Malformed `attachment:` values (non-GUID) are skipped, never treated as body text.
      */
     fun parse(stringValues: Iterable<String?>): Parsed {
@@ -26,7 +26,8 @@ object MessageStringValues {
 
             if (raw.startsWith("sender:") ||
                 raw.startsWith("receiver:") ||
-                raw.startsWith("status:")
+                raw.startsWith("status:") ||
+                raw.startsWith(MessengerEditDeletePreferApi.EDITED_PREFIX)
             ) {
                 continue
             }
@@ -44,6 +45,22 @@ object MessageStringValues {
         }
 
         return Parsed(bodyText = body.orEmpty(), attachmentIds = attachmentIds)
+    }
+
+    /** M15 soft tombstone under existing `status:` skip prefix. */
+    fun isDeleted(stringValues: Iterable<String?>): Boolean {
+        for (raw in stringValues) {
+            if (MessengerEditDeletePreferApi.isStatusDeleted(raw)) return true
+        }
+        return false
+    }
+
+    /** True when any `edited:{utc:o}` marker is present. */
+    fun isEdited(stringValues: Iterable<String?>): Boolean {
+        for (raw in stringValues) {
+            if (MessengerEditDeletePreferApi.isEditedMarker(raw)) return true
+        }
+        return false
     }
 
     /** Guid "D" format: 8-4-4-4-12 hex with hyphens. */

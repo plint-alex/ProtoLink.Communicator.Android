@@ -32,6 +32,38 @@ object ShareAccountStrings {
     fun copyTextLabel(lang: String?): String =
         if (ShareSheetCloudStrings.isRussian(lang)) "Копировать текст" else "Copy text"
 
+    /** M15 lasting-message menu — Edit (sender). */
+    fun editMessageLabel(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Редактировать" else "Edit"
+
+    /** M15 lasting-message menu — Delete (sender). */
+    fun deleteMessageLabel(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Удалить" else "Delete"
+
+    /** M15 muted bubble marker near time/ticks. */
+    fun editedMarkerLabel(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "изменено" else "edited"
+
+    /** M15 soft tombstone (≠ File removed). */
+    fun messageDeletedTombstone(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Сообщение удалено" else "Message deleted"
+
+    /** M15 confirm before Prefer Api soft delete. */
+    fun deleteMessageConfirm(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang))
+            "Удалить это сообщение у всех?"
+        else
+            "Delete this message for everyone?"
+
+    fun editingBannerText(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Редактирование сообщения" else "Editing message"
+
+    fun cancelEditLabel(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Отмена" else "Cancel"
+
+    fun saveEditLabel(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Сохранить" else "Save"
+
     /** D-format Guid for Add contact / Share paste / Cloud Copy id; null when unresolved. */
     fun formatUserIdForClipboard(userId: String?): String? {
         val raw = userId?.trim()?.takeIf { it.isNotEmpty() } ?: return null

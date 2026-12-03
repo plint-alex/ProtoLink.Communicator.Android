@@ -68,19 +68,31 @@ import ru.protolink.communicator.util.MapLocalFolderStrings
 import ru.protolink.communicator.util.SameNamedCloudFolderHeal
 import ru.protolink.communicator.util.MessageStringValues
 import ru.protolink.communicator.util.MessengerAttachmentRender
+import ru.protolink.communicator.util.MessengerChatsUnion
 import ru.protolink.communicator.util.MessengerConversationMerge
 import ru.protolink.communicator.util.MessengerConversationScope
 import ru.protolink.communicator.util.MessengerAtomicSend
 import ru.protolink.communicator.util.MessengerChatLoad
 import ru.protolink.communicator.util.MessengerContactsLoad
+import ru.protolink.communicator.util.MessengerEditDeletePreferApi
+import ru.protolink.communicator.util.MessengerGroupCreatePreferApi
+import ru.protolink.communicator.util.MessengerGroupLeavePreferApi
+import ru.protolink.communicator.util.MessengerGroupMarkReadPreferApi
 import ru.protolink.communicator.util.MessengerImageDownscale
 import ru.protolink.communicator.util.MessengerMediaLimits
 import ru.protolink.communicator.util.MessengerMessageHistoryPage
+import ru.protolink.communicator.util.MessengerNdcGhostDrop
+import ru.protolink.communicator.util.MessengerPeerHideForMe
+import ru.protolink.communicator.util.MessengerPeerUnread
 import ru.protolink.communicator.util.MessengerReadReceiptPersist
 import ru.protolink.communicator.util.MessengerSendStateMachine
+import ru.protolink.communicator.util.MessengerUnreadNotifyGate
+import ru.protolink.communicator.data.api.MarkMessengerGroupMessagesReadRequest
 import ru.protolink.communicator.util.NotesBlurLeaveSave
 import ru.protolink.communicator.util.PreferOnlineUiCache
 import ru.protolink.communicator.util.UserContactsBagClient
+import ru.protolink.communicator.data.api.CreateMessengerGroupRequest
+import ru.protolink.communicator.data.api.EditMessengerMessageRequest
 import androidx.core.content.FileProvider
 import ru.protolink.communicator.util.NoteRemoteIdResolver
 import ru.protolink.communicator.util.NotesDeleteNavigate
@@ -119,6 +131,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -177,9 +192,12 @@ data class CloudOpenFile(
     val parentFolderId: String?
 )
 data class ContactItem(
+    /** Peer user id or ConversationGroupId (CHATS1 XOR — see [isGroup]). */
     val userId: String,
     val displayName: String,
-    val unreadCount: Int = 0
+    val unreadCount: Int = 0,
+    /** True when [userId] is a ConversationGroupId (MGC1), not a partner user. */
+    val isGroup: Boolean = false
 ) {
     val hasUnread: Boolean get() = unreadCount > 0
     val unreadLabel: String get() = if (unreadCount > 99) "99+" else unreadCount.toString()
@@ -198,10 +216,16 @@ data class MessageItem(
     val uploadProgress: Float? = null,
     /** Failed footer / oversize / offline copy (UX §7). */
     val statusLine: String? = null,
-    /** Partner for Retry when chat selection may have changed. */
+    /** Partner for Retry when chat selection may have changed (1:1). */
     val partnerUserId: String? = null,
+    /** Group conversation id for Retry (MGC1 XOR with [partnerUserId]). */
+    val conversationGroupId: String? = null,
     /** In-flight local drafts so Retry reuses CloudFile ids (AT-M26). */
-    val pendingLocalAttachments: List<ru.protolink.communicator.data.messenger.PendingAttachmentDraft>? = null
+    val pendingLocalAttachments: List<ru.protolink.communicator.data.messenger.PendingAttachmentDraft>? = null,
+    /** M15 soft tombstone (`status:deleted`). */
+    val isDeleted: Boolean = false,
+    /** M15 durable `edited:` marker (false when deleted). */
+    val isEdited: Boolean = false
 ) {
     val timeLabel: String get() = ru.protolink.communicator.util.ChatTime.formatTime(timestampMillis)
     val dayLabel: String get() = ru.protolink.communicator.util.ChatTime.formatDayLabel(timestampMillis)
@@ -286,6 +310,8 @@ data class UiState(
     val composerClearNonce: Int = 0,
     /** When set, MessengerScreen puts this text back into the draft field. */
     val composerDraftRestore: String? = null,
+    /** M15: lasting Message id currently being edited in the composer (null = send mode). */
+    val editingMessageId: String? = null,
     /** Pending camera/gallery chips before Send. */
     val pendingAttachments: List<ru.protolink.communicator.data.messenger.PendingAttachmentDraft> = emptyList(),
     /** Oversize / cap / camera-permission toast under composer. */
@@ -611,6 +637,15 @@ class MainViewModel @Inject constructor(
                 handleIncomingMessageSent(parameters)
                 return@launch
             }
+            // M15 Prefer Api realtime — peer-visible edit/delete without full contacts refresh.
+            if (commandType.equals("message_edited", ignoreCase = true)
+                || commandType.equals("message_deleted", ignoreCase = true)
+            ) {
+                val openChat = _state.value.selectedContact
+                if (openChat != null) loadMessages(openChat)
+                setStatusUnlessForce("Live update ($commandType)")
+                return@launch
+            }
             val openChat = _state.value.selectedContact
             if (openChat != null) loadMessages(openChat)
             loadContacts()
@@ -632,25 +667,45 @@ class MainViewModel @Inject constructor(
     private suspend fun handleIncomingMessageSent(parameters: Map<String, Any?>?) {
         val senderId = parameters?.get("senderId")?.toString()
             ?: parameters?.get("SenderId")?.toString()
+        val groupId = parameters?.get("conversationGroupId")?.toString()
+            ?: parameters?.get("ConversationGroupId")?.toString()
         val text = parameters?.get("messageText")?.toString()
             ?: parameters?.get("MessageText")?.toString()
             ?: "New message"
         val me = auth.current()?.userId
         val fromOther = !senderId.isNullOrBlank() && me != null && !senderId.equals(me, true)
-        val openId = _state.value.selectedContact?.userId
-        val chatOpen = fromOther && openId != null && senderId.equals(openId, true)
-        if (fromOther && (!chatOpen || !appInForeground)) {
-            val title = _state.value.contacts.firstOrNull { it.userId.equals(senderId, true) }?.displayName
-                ?: senderId!!
-            messengerNotifier.notifyMessage(senderId!!, title, text)
+        val open = _state.value.selectedContact
+        // CHATS1 XOR: group open keyed by ConversationGroupId; 1:1 by partner/sender id.
+        val chatOpen = when {
+            open?.isGroup == true && !groupId.isNullOrBlank() ->
+                open.userId.equals(groupId, true)
+            open?.isGroup != true && fromOther && open != null ->
+                senderId.equals(open.userId, true)
+            else -> false
+        }
+        if (MessengerUnreadNotifyGate.shouldShowOsNotification(fromOther, chatOpen, appInForeground)) {
+            val notifyKey = groupId?.takeIf { it.isNotBlank() } ?: senderId!!
+            val title = _state.value.contacts.firstOrNull { it.userId.equals(notifyKey, true) }?.displayName
+                ?: notifyKey
+            messengerNotifier.notifyMessage(notifyKey, title, text)
         }
         val openChat = _state.value.selectedContact
         if (openChat != null) loadMessages(openChat)
-        refreshUnreadBadges()
+        else refreshUnreadBadges()
+        if (fromOther && !chatOpen) refreshUnreadBadges()
         setStatusUnlessForce("Live update (message_sent)")
     }
 
     private suspend fun handleMessageRead(parameters: Map<String, Any?>?) {
+        // Group Soft receipts: Prefer Api auto-emits message_read with conversationGroupId —
+        // refresh badges; do not invent pairwise Persist fan-out for groups.
+        val groupId = parameters?.get("conversationGroupId")?.toString()
+            ?: parameters?.get("ConversationGroupId")?.toString()
+        if (!groupId.isNullOrBlank() && groupId.length >= 32) {
+            refreshUnreadBadges()
+            return
+        }
+
         val rawIds = parameters?.get("messageIds") ?: parameters?.get("MessageIds")
         val ids = when (rawIds) {
             is Collection<*> -> rawIds.mapNotNull { it?.toString() }.filter { it.isNotBlank() }
@@ -703,7 +758,9 @@ class MainViewModel @Inject constructor(
     private suspend fun markOpenChatRead(contactId: String, messages: List<MessageItem>) {
         messengerReadStore.markOpened(contactId)
         messengerNotifier.cancelForContact(contactId)
-        val me = auth.current()?.userId ?: return
+        val isGroup = _state.value.selectedContact?.let {
+            it.isGroup && it.userId.equals(contactId, true)
+        } == true
         val incomingIds = messages
             .filter {
                 MessengerReadReceiptPersist.isIncomingEligibleForReaderPersist(
@@ -713,10 +770,21 @@ class MainViewModel @Inject constructor(
             }
             .map { it.id }
             .filter { readReceiptNotified.add(it.lowercase()) }
+
+        // Groups: Prefer Api Soft receipts (NFR-API-MGC-RR1). Prefer Api auto-emits message_read.
+        if (isGroup) {
+            if (incomingIds.isNotEmpty()) {
+                preferApiMarkGroupRead(contactId, incomingIds)
+            }
+            refreshUnreadBadges()
+            return
+        }
+
         if (incomingIds.isEmpty()) {
             refreshUnreadBadges()
             return
         }
+        val me = auth.current()?.userId ?: return
         // Durable mark on the reader tip — do not wait for sender handleMessageRead Persist.
         for (id in incomingIds) {
             runCatching { persistStatusRead(id) }
@@ -736,28 +804,61 @@ class MainViewModel @Inject constructor(
         refreshUnreadBadges()
     }
 
+    private suspend fun preferApiMarkGroupRead(conversationGroupId: String, messageIds: List<String>) {
+        // Prefer Api Soft receipts — never invent ParentIds / pairwise fan-out.
+        check(!MessengerGroupMarkReadPreferApi.isClientParentIdsMarkReadAllowed())
+        val ids = MessengerGroupMarkReadPreferApi.buildBatchBody(messageIds)["messageIds"].orEmpty()
+        if (ids.isEmpty()) return
+        runCatching {
+            api.markMessengerGroupMessagesRead(
+                conversationGroupId,
+                MarkMessengerGroupMessagesReadRequest(messageIds = ids)
+            )
+        }
+    }
+
     private suspend fun refreshUnreadBadges() {
         val me = auth.current()?.userId ?: return
         val contacts = _state.value.contacts
         if (contacts.isEmpty()) return
-        val all = runCatching {
-            api.getEntities(
-                GetEntitiesRequest(parentIds = listOf(SystemEntities.MESSAGE), includeValues = true, take = 5000)
-            )
-        }.getOrElse { return }
+        // Prod GetEntities parentIds:[MESSAGE] alone → []/miss (AT-UN-1/2).
+        // 1:1: per-peer conversationUserIds; groups: Prefer Api GET …/unread.
         val counts = contacts.associate { it.userId.lowercase() to 0 }.toMutableMap()
-        for (e in all) {
-            val vals = e.values ?: continue
-            val texts = vals.mapNotNull { JsonValues.asText(it.value)?.trim()?.takeIf { t -> t.isNotEmpty() } }
-            val sender = texts.firstOrNull { it.startsWith("sender:", true) }?.substringAfter(":") ?: continue
-            val receiver = texts.firstOrNull { it.startsWith("receiver:", true) }?.substringAfter(":") ?: continue
-            if (!receiver.equals(me, true)) continue
-            if (sender.equals(me, true)) continue
-            val key = sender.lowercase()
-            if (!counts.containsKey(key)) continue
-            val millis = ChatTime.resolveMessageMillis(e.creationTime, e.updateTime, null)
-            val opened = messengerReadStore.getOpenedUtcMillis(sender)
-            if (millis > opened) counts[key] = (counts[key] ?: 0) + 1
+        coroutineScope {
+            val jobs = contacts.map { contact ->
+                async {
+                    val id = contact.userId
+                    val n = if (contact.isGroup) {
+                        runCatching {
+                            val body = api.getMessengerGroupUnread(id).body()
+                            (body?.unreadCount ?: 0).coerceAtLeast(0)
+                        }.getOrElse { 0 }
+                    } else {
+                        val rows = runCatching {
+                            api.getEntities(
+                                GetEntitiesRequest(
+                                    parentIds = listOf(SystemEntities.MESSAGE),
+                                    includeValues = true,
+                                    skip = 0,
+                                    take = MessengerPeerUnread.BADGE_PAGE_TAKE,
+                                    conversationUserIds =
+                                        MessengerConversationScope.conversationUserIds(me, id)
+                                )
+                            )
+                        }.getOrElse { emptyList() }
+                        MessengerPeerUnread.countUnreadInPeerConversation(
+                            rows,
+                            me,
+                            id,
+                            messengerReadStore.getOpenedUtcMillis(id)
+                        )
+                    }
+                    id.lowercase() to n
+                }
+            }
+            for ((key, n) in jobs.awaitAll()) {
+                counts[key] = n
+            }
         }
         _state.update { s ->
             s.copy(
@@ -5233,7 +5334,12 @@ class MainViewModel @Inject constructor(
                 items.add(
                     ContactItem(
                         uid,
-                        MessengerContactsLoad.displayNameForContact(uid, userId, uid)
+                        MessengerContactsLoad.displayNameForContact(
+                            contactUserId = uid,
+                            selfUserId = userId,
+                            peerProvisional = uid,
+                            selfLogin = meLogin
+                        )
                     )
                 )
             }
@@ -5241,6 +5347,7 @@ class MainViewModel @Inject constructor(
             val ready = items.distinctBy { c -> c.userId.lowercase() }
             lastAuthoritativeOnlineContactIds = ready.map { it.userId }
             applyOnlineContactsToState(ready)
+            mergeGroupChatsFromApi(gen)
             persistContactsDiskAsap(userId)
             // Stay on chat list until the user opens a conversation (phones show list first).
             refreshUnreadBadges()
@@ -5288,22 +5395,33 @@ class MainViewModel @Inject constructor(
     private fun tryPaintContactsFromDisk(ownerUserId: String) {
         val cached = messengerDiskCache.tryLoadContacts(ownerUserId)
         if (!PreferOnlineUiCache.shouldPaintCacheBeforeOnline(cached.isNotEmpty())) return
-        _state.update { cur ->
-            if (cur.contacts.isNotEmpty()) cur
-            else cur.copy(
-                contacts = cached.map { row ->
-                    ContactItem(
-                        row.id,
+        val hidden = messengerDiskCache.tryLoadHiddenPeerIds(ownerUserId)
+        val painted = MessengerPeerHideForMe.omitHiddenPeers(
+            contacts = cached.map { row ->
+                ContactItem(
+                    userId = row.id,
+                    displayName = if (row.isGroup) {
+                        row.name.ifBlank { row.id }
+                    } else {
                         MessengerContactsLoad.displayNameForContact(
                             contactUserId = row.id,
                             selfUserId = ownerUserId,
-                            peerProvisional = row.name
+                            peerProvisional = row.name,
+                            selfLogin = auth.current()?.login
                         )
-                    )
-                }
-            )
+                    },
+                    isGroup = row.isGroup
+                )
+            },
+            hiddenPartnerIds = hidden,
+            isGroup = { it.isGroup },
+            idOf = { it.userId }
+        )
+        _state.update { cur ->
+            if (cur.contacts.isNotEmpty()) cur
+            else cur.copy(contacts = painted)
         }
-        Log.i("ProtoLinkContacts", "disk paint contacts count=${cached.size}")
+        Log.i("ProtoLinkContacts", "disk paint contacts count=${painted.size}")
     }
 
     private fun persistContactsDiskAsap(ownerUserId: String) {
@@ -5338,7 +5456,9 @@ class MainViewModel @Inject constructor(
                     if (existing.isNotEmpty()) {
                         existing
                     } else {
-                        contacts.map { MessengerDiskCache.CachedContact(it.userId, it.displayName) }
+                        contacts.map {
+                            MessengerDiskCache.CachedContact(it.userId, it.displayName, it.isGroup)
+                        }
                     },
                     bagToPersist
                 )
@@ -5347,7 +5467,9 @@ class MainViewModel @Inject constructor(
         }
         messengerDiskCache.saveContactsAsap(
             ownerUserId,
-            contacts.map { MessengerDiskCache.CachedContact(it.userId, it.displayName) },
+            contacts.map {
+                MessengerDiskCache.CachedContact(it.userId, it.displayName, it.isGroup)
+            },
             bagToPersist
         )
     }
@@ -5358,16 +5480,18 @@ class MainViewModel @Inject constructor(
      */
     private fun stripThinUntrustedContactsOnInteractiveAbandon(userId: String) {
         val painted = _state.value.contacts
-        if (!PreferOnlineUiCache.shouldStripThinPaintOnInteractiveAbandon(painted.size)) return
+        val peerCount = painted.count { !it.isGroup }
+        if (!PreferOnlineUiCache.shouldStripThinPaintOnInteractiveAbandon(peerCount)) return
         val meLogin = auth.current()?.login?.takeIf { it.isNotBlank() }
+        val keptGroups = painted.filter { it.isGroup }
         val selfOnly =
-            if (meLogin != null) listOf(ContactItem(userId, meLogin)) else emptyList()
+            (if (meLogin != null) listOf(ContactItem(userId, meLogin)) else emptyList()) + keptGroups
         _state.update { cur ->
             cur.copy(contacts = selfOnly, isContactsLoading = false)
         }
         messengerDiskCache.saveContactsAsap(
             userId,
-            selfOnly.map { MessengerDiskCache.CachedContact(it.userId, it.displayName) },
+            selfOnly.map { MessengerDiskCache.CachedContact(it.userId, it.displayName, it.isGroup) },
             userContactsBagId = null
         )
         Log.i(
@@ -5378,12 +5502,36 @@ class MainViewModel @Inject constructor(
 
     /** Apply online bag kids with prefer-online reconcile (subset-aware replace + name upsert). */
     private fun applyOnlineContactsToState(ready: List<ContactItem>) {
+        val me = auth.current()?.userId.orEmpty()
+        val hidden = if (me.isNotBlank()) {
+            messengerDiskCache.tryLoadHiddenPeerIds(me)
+        } else {
+            emptySet()
+        }
         val painted = _state.value.contacts
-        val reconciled = PreferOnlineUiCache.reconcileContactsAfterOnline(
-            painted = painted,
-            online = ready,
+        val keptGroups = painted.filter { it.isGroup }
+        val peerPainted = painted.filter { !it.isGroup }
+        val onlineVisible = MessengerPeerHideForMe.omitHiddenPeers(
+            contacts = ready,
+            hiddenPartnerIds = hidden,
+            isGroup = { it.isGroup },
             idOf = { it.userId }
         )
+        val reconciledPeers = PreferOnlineUiCache.reconcileContactsAfterOnline(
+            painted = peerPainted,
+            online = onlineVisible,
+            idOf = { it.userId }
+        ).let { peers ->
+            MessengerPeerHideForMe.omitHiddenPeers(
+                contacts = peers,
+                hiddenPartnerIds = hidden,
+                isGroup = { it.isGroup },
+                idOf = { it.userId }
+            )
+        }
+        val reconciled = reconciledPeers + keptGroups.filter { g ->
+            reconciledPeers.none { it.userId.equals(g.userId, ignoreCase = true) }
+        }
         Log.i("ProtoLinkContacts", "online replace contacts count=${reconciled.size}")
         _state.update { cur ->
             val proposed = "Contacts: ${reconciled.size}"
@@ -5394,6 +5542,77 @@ class MainViewModel @Inject constructor(
                 syncing = cur.syncing
             ) ?: cur.status
             cur.copy(contacts = reconciled, status = status, isContactsLoading = false)
+        }
+    }
+
+    /**
+     * Prefer Api Chats-union groups into the same Contacts list (CHATS1).
+     * Peers stay on UserContacts bag.
+     * NDC1: after successful Prefer Api chats, drop local groups omitted by Api (ghost seed).
+     */
+    private suspend fun mergeGroupChatsFromApi(generation: Int) {
+        try {
+            val body = withTimeoutOrNull(MessengerContactsLoad.InteractiveHttpTimeoutMs) {
+                api.getMessengerChats().string()
+            } ?: return
+            if (generation != contactsLoadGeneration.get()) return
+            val groups = MessengerChatsUnion.groupRowsOnly(MessengerChatsUnion.parseRows(body))
+            val apiGroupIds = groups.mapNotNull { it.conversationGroupId }
+            val ownerId = auth.current()?.userId.orEmpty()
+            val omitted = MessengerNdcGhostDrop.omittedGroupIds(
+                contacts = _state.value.contacts,
+                apiGroupIds = apiGroupIds,
+                isGroup = { it.isGroup },
+                idOf = { it.userId }
+            )
+            if (ownerId.isNotBlank()) {
+                for (ghostId in omitted) {
+                    messengerDiskCache.deleteGroupMessagesAsap(ownerId, ghostId)
+                }
+            }
+            _state.update { cur ->
+                var next = MessengerNdcGhostDrop.dropOmittedGroups(
+                    contacts = cur.contacts,
+                    apiGroupIds = apiGroupIds,
+                    isGroup = { it.isGroup },
+                    idOf = { it.userId }
+                )
+                for (row in groups) {
+                    val groupId = row.conversationGroupId ?: continue
+                    val title = row.title.ifBlank { groupId }
+                    val existing = next.firstOrNull { it.isGroup && it.userId.equals(groupId, true) }
+                    next = if (existing != null) {
+                        if (existing.displayName == title) next
+                        else next.map {
+                            if (it.isGroup && it.userId.equals(groupId, true)) {
+                                it.copy(displayName = title)
+                            } else it
+                        }
+                    } else {
+                        next + ContactItem(
+                            userId = groupId,
+                            displayName = title,
+                            isGroup = true
+                        )
+                    }
+                }
+                val selected = cur.selectedContact
+                val clearSelected = MessengerNdcGhostDrop.isSelectedGroupDropped(
+                    selectedId = selected?.userId,
+                    selectedIsGroup = selected?.isGroup == true,
+                    apiGroupIds = apiGroupIds
+                )
+                cur.copy(
+                    contacts = next,
+                    selectedContact = if (clearSelected) null else selected,
+                    messages = if (clearSelected) emptyList() else cur.messages,
+                    isChatLoading = if (clearSelected) false else cur.isChatLoading
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ProtoLinkContacts", "mergeGroupChatsFromApi soft-fail", e)
         }
     }
 
@@ -5426,13 +5645,15 @@ class MainViewModel @Inject constructor(
                 if (activeBag.isNotBlank()) {
                     val partnerBearingBefore =
                         PreferOnlineUiCache.shouldKeepPaintedOnAuthoritativeEmptyOnline(
-                            _state.value.contacts.size
+                            _state.value.contacts.count { !it.isGroup }
                         )
                     ensureSelfContactRow(userId, activeBag, gen)
                     if (gen != contactsLoadGeneration.get()) return
                     pruneUntrustedContactsAfterEnsureSelf(userId, partnerBearingBefore, gen)
                     if (gen != contactsLoadGeneration.get()) return
                 }
+                mergeGroupChatsFromApi(gen)
+                if (gen != contactsLoadGeneration.get()) return
                 enrichContactDisplayNames(userId, gen)
                 if (gen != contactsLoadGeneration.get()) return
                 persistContactsDiskAsap(userId)
@@ -5452,6 +5673,10 @@ class MainViewModel @Inject constructor(
             ) {
                 userContactsBagId = rich
                 replaceContactRowsFromBag(rich, userId, gen)
+            } else {
+                mergeGroupChatsFromApi(gen)
+                if (gen != contactsLoadGeneration.get()) return
+                persistContactsDiskAsap(userId)
             }
         } catch (e: CancellationException) {
             throw e
@@ -5496,7 +5721,12 @@ class MainViewModel @Inject constructor(
             items.add(
                 ContactItem(
                     uid,
-                    MessengerContactsLoad.displayNameForContact(uid, userId, uid)
+                    MessengerContactsLoad.displayNameForContact(
+                        contactUserId = uid,
+                        selfUserId = userId,
+                        peerProvisional = uid,
+                        selfLogin = meLogin
+                    )
                 )
             )
         }
@@ -5506,11 +5736,13 @@ class MainViewModel @Inject constructor(
         applyOnlineContactsToState(ready)
         val partnerBearingBefore =
             PreferOnlineUiCache.shouldKeepPaintedOnAuthoritativeEmptyOnline(
-                _state.value.contacts.size
+                _state.value.contacts.count { !it.isGroup }
             )
         ensureSelfContactRow(userId, bagId, gen)
         if (gen != contactsLoadGeneration.get()) return
         pruneUntrustedContactsAfterEnsureSelf(userId, partnerBearingBefore, gen)
+        if (gen != contactsLoadGeneration.get()) return
+        mergeGroupChatsFromApi(gen)
         if (gen != contactsLoadGeneration.get()) return
         enrichContactDisplayNames(userId, gen)
         if (gen != contactsLoadGeneration.get()) return
@@ -5519,20 +5751,25 @@ class MainViewModel @Inject constructor(
         if (_state.value.shareSheet.showAddPeople) rebuildShareContactPicker()
     }
 
-    /** Drop planted/foreign rows after ensureSelf (PREFER_ONLINE_STALE_PLANT). */
+    /** Drop planted/foreign peer rows after ensureSelf (PREFER_ONLINE_STALE_PLANT). Keep MGC1 groups. */
     private fun pruneUntrustedContactsAfterEnsureSelf(
         userId: String,
         partnerBearingPaintBeforeEnsureSelf: Boolean,
         gen: Int
     ) {
         if (gen != contactsLoadGeneration.get()) return
-        val pruned = PreferOnlineUiCache.retainTrustedContactsAfterEnsureSelf(
-            contacts = _state.value.contacts,
+        val groups = _state.value.contacts.filter { it.isGroup }
+        val peers = _state.value.contacts.filter { !it.isGroup }
+        val prunedPeers = PreferOnlineUiCache.retainTrustedContactsAfterEnsureSelf(
+            contacts = peers,
             selfId = userId,
             authoritativeOnlineIds = lastAuthoritativeOnlineContactIds,
             partnerBearingPaintBeforeEnsureSelf = partnerBearingPaintBeforeEnsureSelf,
             idOf = { it.userId }
         )
+        val pruned = prunedPeers + groups.filter { g ->
+            prunedPeers.none { it.userId.equals(g.userId, ignoreCase = true) }
+        }
         if (pruned.size == _state.value.contacts.size &&
             pruned.map { it.userId.lowercase() } ==
             _state.value.contacts.map { it.userId.lowercase() }
@@ -5554,17 +5791,22 @@ class MainViewModel @Inject constructor(
     private suspend fun enrichContactDisplayNames(userId: String, gen: Int) {
         val current = _state.value.contacts
         val forceRefresh = PreferOnlineUiCache.ShouldForceLoginRefreshAfterCachePaint
+        val meLogin = auth.current()?.login?.takeIf { it.isNotBlank() }
         val enriched = current.mapNotNull { c ->
             when {
-                c.userId.equals(userId, true) ->
-                    c.copy(displayName = MessengerContactsLoad.SelfDisplayName)
+                c.isGroup -> c // Prefer Api chats title; never GetUserById on ConversationGroupId.
                 else -> {
                     val lookup = runCatching { api.getUserById(c.userId) }
                     val u = lookup.getOrNull()
                     val lookupSucceeded = lookup.isSuccess && u != null
                     // Prefer lasting name/login email — never replace bag email with GUID-shaped name.
+                    // Self uses the same enrich path as peers (#messenger-self-as-contact).
                     val display = ShareAddPeople.pickResolvedDisplayName(u?.name, u?.login)
-                        ?: c.displayName.takeIf { !ShareAddPeople.isGuidText(it) }
+                        ?: c.displayName.takeIf {
+                            !ShareAddPeople.isGuidText(it) &&
+                                !it.equals(MessengerContactsLoad.LegacySelfBrandLabel, ignoreCase = true)
+                        }
+                        ?: meLogin.takeIf { c.userId.equals(userId, true) }
                     val connectivity = lookup.exceptionOrNull()?.let {
                         ApiConnectivity.isExpectedConnectivityFailure(it)
                     } == true
@@ -5621,26 +5863,12 @@ class MainViewModel @Inject constructor(
         if (gen != contactsLoadGeneration.get()) return
         val hasSelf = _state.value.contacts.any { it.userId.equals(userId, true) }
         if (hasSelf) {
-            // Disk/online may still paint login email for self — normalize label.
-            _state.update { cur ->
-                var changed = false
-                val next = cur.contacts.map { c ->
-                    if (c.userId.equals(userId, true) &&
-                        c.displayName != MessengerContactsLoad.SelfDisplayName
-                    ) {
-                        changed = true
-                        c.copy(displayName = MessengerContactsLoad.SelfDisplayName)
-                    } else {
-                        c
-                    }
-                }
-                if (!changed) cur else cur.copy(contacts = next)
-            }
+            // Keep existing self row; enrichContactDisplayNames paints login/name like peers.
             return
         }
         val bagCode = auth.current()?.login?.takeIf { it.isNotBlank() }
             ?: selfHit?.code?.takeIf { it.isNotBlank() }
-            ?: MessengerContactsLoad.SelfDisplayName
+            ?: "Me"
         if (selfHit == null) {
             runCatching {
                 api.addEntity(
@@ -5660,7 +5888,7 @@ class MainViewModel @Inject constructor(
             else {
                 cur.copy(
                     contacts = listOf(
-                        ContactItem(userId, MessengerContactsLoad.SelfDisplayName)
+                        ContactItem(userId, bagCode)
                     ) + cur.contacts
                 )
             }
@@ -5678,10 +5906,11 @@ class MainViewModel @Inject constructor(
                 isChatLoading = false,
                 chatLoadError = null,
                 hasMoreOlderHistory = moreOlder,
-                isLoadingOlderHistory = false
+                isLoadingOlderHistory = false,
+                editingMessageId = null
             )
         }
-        if (me != null) tryPaintMessagesFromDisk(me, c.userId)
+        if (me != null) tryPaintMessagesFromDisk(me, c.userId, c.isGroup)
         val hasCached = _state.value.messages.isNotEmpty()
         val showLoading = MessengerChatLoad.shouldShowLoadingOnSelect(
             hasSelectedContact = true,
@@ -5707,48 +5936,251 @@ class MainViewModel @Inject constructor(
         startChatPoll()
     }
 
-    private fun tryPaintMessagesFromDisk(ownerUserId: String, partnerUserId: String) {
-        val cached = messengerDiskCache.tryLoadMessages(ownerUserId, partnerUserId)
+    private fun tryPaintMessagesFromDisk(
+        ownerUserId: String,
+        conversationId: String,
+        isGroup: Boolean
+    ) {
+        val cached = messengerDiskCache.tryLoadMessages(ownerUserId, conversationId, isGroup)
         if (!PreferOnlineUiCache.shouldPaintCacheBeforeOnline(cached.isNotEmpty())) return
         val painted = cached.map {
             MessageItem(
                 id = it.entityId,
-                text = it.text,
+                text = if (it.isDeleted) "" else it.text,
                 mine = it.isFromMe,
                 timestampMillis = it.timestampUtcMillis,
                 deliveryStatus = DeliveryStatus.Sent,
-                attachmentIds = it.attachmentIds
+                attachmentIds = if (it.isDeleted) emptyList() else it.attachmentIds,
+                partnerUserId = if (isGroup) null else conversationId,
+                conversationGroupId = if (isGroup) conversationId else null,
+                isDeleted = it.isDeleted,
+                isEdited = it.isEdited && !it.isDeleted
             )
         }.sortedWith(compareBy({ it.timestampMillis }, { it.id }))
         _state.update { cur ->
-            if (cur.selectedContact?.userId.equals(partnerUserId, true) != true) cur
+            if (cur.selectedContact?.userId.equals(conversationId, true) != true) cur
             else if (cur.messages.isNotEmpty()) cur
             else cur.copy(messages = painted)
         }
-        Log.i("ProtoLinkChat", "disk paint messages partner=$partnerUserId count=${painted.size}")
+        Log.i(
+            "ProtoLinkChat",
+            "disk paint messages conversation=$conversationId group=$isGroup count=${painted.size}"
+        )
     }
 
     private fun persistMessagesDiskAsap(
         ownerUserId: String,
-        partnerUserId: String,
-        serverMsgs: List<MessageItem>
+        conversationId: String,
+        serverMsgs: List<MessageItem>,
+        isGroup: Boolean
     ) {
         if (!PreferOnlineUiCache.shouldWriteCacheAsap(onlineFetchSucceeded = true)) return
         if (serverMsgs.isEmpty()) return
         messengerDiskCache.saveMessagesAsap(
             ownerUserId,
-            partnerUserId,
+            conversationId,
             serverMsgs.map {
                 MessengerDiskCache.CachedMessage(
                     entityId = it.id,
                     text = it.text,
-                    senderName = if (it.mine) ownerUserId else partnerUserId,
+                    senderName = if (it.mine) ownerUserId else conversationId,
                     timestampUtcMillis = it.timestampMillis,
                     isFromMe = it.mine,
-                    attachmentIds = it.attachmentIds
+                    attachmentIds = it.attachmentIds,
+                    isDeleted = it.isDeleted,
+                    isEdited = it.isEdited && !it.isDeleted
+                )
+            },
+            isGroup = isGroup
+        )
+    }
+
+    /** Shared GetEntities → MessageItem mapper (M15 deleted/edited + attachment-only). */
+    private fun mapEntityToMessageItem(
+        e: EntityDto,
+        me: String,
+        conversationId: String,
+        isGroup: Boolean
+    ): MessageItem? {
+        val vals = e.values ?: return null
+        val texts = vals.mapNotNull { JsonValues.asText(it.value)?.trim()?.takeIf { t -> t.isNotEmpty() } }
+        val sender = texts.firstOrNull { it.startsWith("sender:", true) }?.substringAfter(":")
+            ?: e.userWhoCreatedId?.takeIf { it.isNotBlank() }
+            ?: return null
+        val valueDateRaw = texts.firstOrNull { ChatTime.looksLikeIsoDate(it) }
+        val forBodyParse = texts.filter { !ChatTime.looksLikeIsoDate(it) }
+        val parsed = MessageStringValues.parse(forBodyParse)
+        val isDeleted = MessageStringValues.isDeleted(texts)
+        val isEdited = MessageStringValues.isEdited(texts) && !isDeleted
+        // Attachment-only: keep when ids present. Soft-deleted: keep tombstone even if body cleared.
+        if (!isDeleted && parsed.bodyText.isBlank() && parsed.attachmentIds.isEmpty()) return null
+        val millis = ChatTime.resolveMessageMillis(e.creationTime, e.updateTime, valueDateRaw)
+        val isMine = sender.equals(me, ignoreCase = true)
+            || e.userWhoCreatedId?.equals(me, ignoreCase = true) == true
+        val isRead = isMine && texts.any { it.equals("status:read", true) }
+        return MessageItem(
+            id = e.id,
+            text = if (isDeleted) "" else parsed.bodyText,
+            mine = isMine,
+            timestampMillis = millis,
+            deliveryStatus = when {
+                !isMine -> DeliveryStatus.Sent
+                isRead -> DeliveryStatus.Read
+                else -> DeliveryStatus.Sent
+            },
+            // Hide attachment chrome on tombstone (entity rows kept server-side / M5).
+            attachmentIds = if (isDeleted) emptyList() else parsed.attachmentIds,
+            partnerUserId = if (isGroup) null else conversationId,
+            conversationGroupId = if (isGroup) conversationId else null,
+            isDeleted = isDeleted,
+            isEdited = isEdited
+        )
+    }
+
+    fun canEditMessage(message: MessageItem?): Boolean =
+        message != null
+            && MessengerEditDeletePreferApi.canSenderMutate(
+                isFromMe = message.mine,
+                isDateSeparator = false,
+                isDeleted = message.isDeleted,
+                entityId = message.id
+            )
+            && message.deliveryStatus != DeliveryStatus.Uploading
+            && message.deliveryStatus != DeliveryStatus.Sending
+            && message.deliveryStatus != DeliveryStatus.Failed
+
+    fun canDeleteMessage(message: MessageItem?): Boolean = canEditMessage(message)
+
+    fun beginEditMessage(messageId: String) {
+        val message = _state.value.messages.firstOrNull { it.id.equals(messageId, true) } ?: return
+        if (!canEditMessage(message)) return
+        _state.update {
+            it.copy(
+                editingMessageId = message.id,
+                composerDraftRestore = message.text,
+                pendingAttachments = emptyList(),
+                attachStatusMessage = null
+            )
+        }
+    }
+
+    fun cancelEditMessage() {
+        if (_state.value.editingMessageId == null) return
+        _state.update {
+            it.copy(
+                editingMessageId = null,
+                composerClearNonce = it.composerClearNonce + 1,
+                composerDraftRestore = null
+            )
+        }
+    }
+
+    fun saveEditedMessage(text: String) = viewModelScope.launch {
+        val editingId = _state.value.editingMessageId ?: return@launch
+        val target = _state.value.messages.firstOrNull { it.id.equals(editingId, true) } ?: return@launch
+        if (!canEditMessage(target)) return@launch
+
+        if (MessengerEditDeletePreferApi.isSoftHideDeleteAllowed()
+            || MessengerEditDeletePreferApi.isRawUpdateEntityEditDeleteAllowed()
+            || MessengerEditDeletePreferApi.isClientParentIdsEditDeleteAllowed()
+        ) {
+            setStatusUnlessForce("Edit blocked: SoftHide/UpdateEntity lasting path forbidden")
+            return@launch
+        }
+
+        if (!MessengerEditDeletePreferApi.canSaveEditedBody(text, target.attachmentIds.size)) {
+            val lang = java.util.Locale.getDefault().toLanguageTag()
+            setStatusUnlessForce(
+                if (ShareSheetCloudStrings.isRussian(lang))
+                    "Текст не может быть пустым"
+                else
+                    "Message text cannot be empty"
+            )
+            return@launch
+        }
+
+        try {
+            val resp = api.editMessengerMessage(
+                messageId = target.id,
+                body = EditMessengerMessageRequest(bodyText = text)
+            )
+            if (!resp.isSuccessful) {
+                val raw = resp.errorBody()?.string()?.take(400).orEmpty()
+                setStatusUnlessForce("Edit failed: HTTP ${resp.code()} $raw".trim())
+                return@launch
+            }
+            val bodyText = text.trimEnd()
+            _state.update { s ->
+                s.copy(
+                    messages = s.messages.map { m ->
+                        if (m.id.equals(target.id, true))
+                            m.copy(text = bodyText, isEdited = true, isDeleted = false)
+                        else m
+                    },
+                    editingMessageId = null,
+                    composerClearNonce = s.composerClearNonce + 1
                 )
             }
-        )
+            val open = _state.value.selectedContact
+            val me = auth.current()?.userId
+            if (open != null && me != null) {
+                persistMessagesDiskAsap(me, open.userId, _state.value.messages, open.isGroup)
+            }
+        } catch (ex: Exception) {
+            if (ex is kotlinx.coroutines.CancellationException) throw ex
+            setStatusUnlessForce("Edit failed: ${ex.message}")
+        }
+    }
+
+    fun deleteMessage(messageId: String) = viewModelScope.launch {
+        val target = _state.value.messages.firstOrNull { it.id.equals(messageId, true) } ?: return@launch
+        if (!canDeleteMessage(target)) return@launch
+
+        if (MessengerEditDeletePreferApi.isSoftHideDeleteAllowed()
+            || MessengerEditDeletePreferApi.isRawUpdateEntityEditDeleteAllowed()
+            || MessengerEditDeletePreferApi.isClientParentIdsEditDeleteAllowed()
+        ) {
+            setStatusUnlessForce("Delete blocked: SoftHide/UpdateEntity lasting path forbidden")
+            return@launch
+        }
+
+        try {
+            val resp = api.deleteMessengerMessage(messageId = target.id)
+            if (!resp.isSuccessful) {
+                val raw = resp.errorBody()?.string()?.take(400).orEmpty()
+                setStatusUnlessForce("Delete failed: HTTP ${resp.code()} $raw".trim())
+                return@launch
+            }
+            _state.update { s ->
+                val nextEditing =
+                    if (s.editingMessageId?.equals(target.id, true) == true) null else s.editingMessageId
+                s.copy(
+                    messages = s.messages.map { m ->
+                        if (m.id.equals(target.id, true))
+                            m.copy(
+                                isDeleted = true,
+                                isEdited = false,
+                                text = "",
+                                attachmentIds = emptyList(),
+                                pendingLocalAttachments = null
+                            )
+                        else m
+                    },
+                    editingMessageId = nextEditing,
+                    composerClearNonce = if (nextEditing == null && s.editingMessageId != null)
+                        s.composerClearNonce + 1
+                    else s.composerClearNonce
+                )
+            }
+            val open = _state.value.selectedContact
+            val me = auth.current()?.userId
+            if (open != null && me != null) {
+                persistMessagesDiskAsap(me, open.userId, _state.value.messages, open.isGroup)
+            }
+        } catch (ex: Exception) {
+            if (ex is kotlinx.coroutines.CancellationException) throw ex
+            setStatusUnlessForce("Delete failed: ${ex.message}")
+        }
     }
 
     fun clearSelectedContact() {
@@ -5765,9 +6197,161 @@ class MainViewModel @Inject constructor(
                 isChatLoading = false,
                 chatLoadError = null,
                 hasMoreOlderHistory = false,
-                isLoadingOlderHistory = false
+                isLoadingOlderHistory = false,
+                editingMessageId = null
             )
         }
+    }
+
+    /**
+     * NDC1 create group — Prefer Api CreateGroup only (≥2 other contacts + title).
+     * No FE invent ParentIds / SoftHide recreate.
+     */
+    fun createMessengerGroup(otherMemberIds: Collection<String>, title: String) =
+        viewModelScope.launch {
+            val me = auth.current()?.userId ?: return@launch
+            if (!MessengerGroupCreatePreferApi.canSubmit(otherMemberIds, title)) {
+                _state.update {
+                    it.copy(status = "Pick ≥2 contacts and a title to create a group")
+                }
+                return@launch
+            }
+            val members = runCatching {
+                MessengerGroupCreatePreferApi.memberUserIdsForRequest(me, otherMemberIds)
+            }.getOrElse { err ->
+                _state.update { it.copy(status = err.message ?: "Create group failed") }
+                return@launch
+            }
+            try {
+                val resp = api.createMessengerGroup(
+                    CreateMessengerGroupRequest(
+                        title = title.trim(),
+                        memberUserIds = members
+                    )
+                )
+                if (!resp.isSuccessful) {
+                    val detail = resp.errorBody()?.string()?.take(400).orEmpty()
+                    _state.update {
+                        it.copy(status = "Create group failed: HTTP ${resp.code()} $detail".trim())
+                    }
+                    return@launch
+                }
+                val body = resp.body()
+                val groupId = body?.groupId?.takeIf { it.length >= 32 }
+                    ?: body?.conversationGroupId?.takeIf { it.length >= 32 }
+                if (groupId.isNullOrBlank()) {
+                    _state.update { it.copy(status = "Create group failed: missing groupId") }
+                    return@launch
+                }
+                val display = body?.title?.takeIf { it.isNotBlank() } ?: title.trim()
+                val row = ContactItem(userId = groupId, displayName = display, isGroup = true)
+                _state.update { cur ->
+                    val withoutDup = cur.contacts.filterNot {
+                        it.isGroup && it.userId.equals(groupId, true)
+                    }
+                    cur.copy(
+                        contacts = withoutDup + row,
+                        status = if (body?.reused == true) {
+                            "Opened existing group"
+                        } else {
+                            "Group created"
+                        }
+                    )
+                }
+                persistContactsDiskAsap(me)
+                selectContact(row)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ProtoLinkContacts", "createMessengerGroup failed", e)
+                _state.update {
+                    it.copy(status = "Create group failed: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+
+    /**
+     * NDC1 / LEAVE1 Prefer Api self-leave. Never SoftHide / DeleteEntity / invent ParentIds.
+     */
+    fun leaveMessengerGroup(conversationGroupId: String) = viewModelScope.launch {
+        val me = auth.current()?.userId ?: return@launch
+        val groupId = conversationGroupId.trim()
+        if (groupId.length < 32) return@launch
+        // AT-NDC-5: Prefer Api leave only — SoftHide/DeleteEntity leave forbidden.
+        check(!MessengerGroupLeavePreferApi.isSoftHideLeaveAllowed())
+        check(!MessengerGroupLeavePreferApi.isDeleteEntityLeaveAllowed())
+        check(!MessengerGroupLeavePreferApi.isClientParentIdsLeaveAllowed())
+        val path = MessengerGroupLeavePreferApi.buildLeavePath(groupId)
+        try {
+            val resp = api.leaveMessengerGroup(groupId)
+            if (!resp.isSuccessful) {
+                val detail = resp.errorBody()?.string()?.take(400).orEmpty()
+                _state.update {
+                    it.copy(
+                        status = "Leave group failed: HTTP ${resp.code()} $detail (Prefer Api $path)".trim()
+                    )
+                }
+                return@launch
+            }
+            if (!MessengerGroupLeavePreferApi.shouldDropChatsRowAfterLeaveHttp(true)) return@launch
+            messengerDiskCache.deleteGroupMessagesAsap(me, groupId)
+            _state.update { cur ->
+                val next = cur.contacts.filterNot {
+                    it.isGroup && it.userId.equals(groupId, true)
+                }
+                val selected = cur.selectedContact
+                val clearSelected = selected != null &&
+                    selected.isGroup &&
+                    selected.userId.equals(groupId, true)
+                cur.copy(
+                    contacts = next,
+                    selectedContact = if (clearSelected) null else selected,
+                    messages = if (clearSelected) emptyList() else cur.messages,
+                    isChatLoading = if (clearSelected) false else cur.isChatLoading,
+                    status = "Left group"
+                )
+            }
+            persistContactsDiskAsap(me)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ProtoLinkContacts", "leaveMessengerGroup failed", e)
+            _state.update {
+                it.copy(status = "Leave group failed: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** NDC1 1:1 hide-for-me — local omit only; no message DeleteEntity / Cloud revoke. */
+    fun hidePeerChat(partnerUserId: String) {
+        val me = auth.current()?.userId ?: return
+        val peer = partnerUserId.trim()
+        if (!MessengerPeerHideForMe.canHidePeer(isGroup = false, selfUserId = me, partnerUserId = peer)) {
+            return
+        }
+        val nextHidden = MessengerPeerHideForMe.withHiddenPartner(
+            messengerDiskCache.tryLoadHiddenPeerIds(me),
+            peer
+        )
+        messengerDiskCache.saveHiddenPeerIdsAsap(me, nextHidden)
+        _state.update { cur ->
+            val next = MessengerPeerHideForMe.omitHiddenPeers(
+                contacts = cur.contacts,
+                hiddenPartnerIds = nextHidden,
+                isGroup = { it.isGroup },
+                idOf = { it.userId }
+            )
+            val clearSelected = cur.selectedContact?.isGroup != true &&
+                cur.selectedContact?.userId.equals(peer, true) == true
+            cur.copy(
+                contacts = next,
+                selectedContact = if (clearSelected) null else cur.selectedContact,
+                messages = if (clearSelected) emptyList() else cur.messages,
+                isChatLoading = if (clearSelected) false else cur.isChatLoading,
+                status = "Chat hidden"
+            )
+        }
+        persistContactsDiskAsap(me)
     }
 
     private fun startChatPoll() {
@@ -5799,16 +6383,21 @@ class MainViewModel @Inject constructor(
                     Log.w("ProtoLinkChat", "loadMessages skip stale contact=$targetContactId selected=${open?.userId}")
                     return@launch
                 }
-                val convIds = MessengerConversationScope.conversationUserIds(me, targetContactId)
-                val selfChat = MessengerConversationScope.isSelfChat(me, targetContactId)
+                val isGroup = open.isGroup
+                val convIds = if (isGroup) {
+                    emptyList()
+                } else {
+                    MessengerConversationScope.conversationUserIds(me, targetContactId)
+                }
+                val selfChat = !isGroup && MessengerConversationScope.isSelfChat(me, targetContactId)
                 Log.i(
                     "ProtoLinkChat",
-                    "loadMessages start contact=$targetContactId selfChat=$selfChat convIds=${convIds.size}"
+                    "loadMessages start contact=$targetContactId group=$isGroup selfChat=$selfChat convIds=${convIds.size}"
                 )
                 try {
                     // Sick/cold: paint last-good disk page before online prefer (always refresh after).
                     if (_state.value.messages.isEmpty()) {
-                        tryPaintMessagesFromDisk(me, targetContactId)
+                        tryPaintMessagesFromDisk(me, targetContactId, isGroup)
                         if (_state.value.messages.isNotEmpty()) {
                             _state.update { it.copy(isChatLoading = false, chatLoadError = null) }
                         }
@@ -5820,7 +6409,8 @@ class MainViewModel @Inject constructor(
                             includeValues = true,
                             skip = 0,
                             take = MessengerConversationScope.MESSAGE_PAGE_SIZE,
-                            conversationUserIds = convIds
+                            conversationUserIds = if (isGroup) null else convIds,
+                            conversationGroupId = if (isGroup) targetContactId else null
                         )
                     )
                     val selectedId = _state.value.selectedContact?.userId
@@ -5831,32 +6421,7 @@ class MainViewModel @Inject constructor(
 
                     // Server already scoped to this conversation (newest-first); UI sorts oldest→newest.
                     val msgs = all.mapNotNull { e ->
-                        val vals = e.values ?: return@mapNotNull null
-                        val texts = vals.mapNotNull { JsonValues.asText(it.value)?.trim()?.takeIf { t -> t.isNotEmpty() } }
-                        val sender = texts.firstOrNull { it.startsWith("sender:", true) }?.substringAfter(":")
-                        if (sender.isNullOrBlank()) return@mapNotNull null
-
-                        val valueDateRaw = texts.firstOrNull { ChatTime.looksLikeIsoDate(it) }
-                        val forBodyParse = texts.filter { !ChatTime.looksLikeIsoDate(it) }
-                        val parsed = MessageStringValues.parse(forBodyParse)
-                        // Attachment-only: keep when ids present so GUID never becomes body.
-                        if (parsed.bodyText.isBlank() && parsed.attachmentIds.isEmpty()) return@mapNotNull null
-
-                        val millis = ChatTime.resolveMessageMillis(e.creationTime, e.updateTime, valueDateRaw)
-                        val isMine = sender.equals(me, ignoreCase = true)
-                        val isRead = isMine && texts.any { it.equals("status:read", true) }
-                        MessageItem(
-                            id = e.id,
-                            text = parsed.bodyText,
-                            mine = isMine,
-                            timestampMillis = millis,
-                            deliveryStatus = when {
-                                !isMine -> DeliveryStatus.Sent
-                                isRead -> DeliveryStatus.Read
-                                else -> DeliveryStatus.Sent
-                            },
-                            attachmentIds = parsed.attachmentIds
-                        )
+                        mapEntityToMessageItem(e, me, targetContactId, isGroup)
                     }.sortedWith(compareBy({ it.timestampMillis }, { it.id }))
 
                     // Drop pending sends that now exist on the server (same non-blank body from me).
@@ -5950,7 +6515,9 @@ class MainViewModel @Inject constructor(
                         }
                         if (!keepPainted) markOpenChatRead(targetContactId, merged)
                     }
-                    if (!keepPainted) persistMessagesDiskAsap(me, targetContactId, merged)
+                    if (!keepPainted) {
+                        persistMessagesDiskAsap(me, targetContactId, merged, isGroup)
+                    }
                 } catch (ex: Exception) {
                     if (ex is kotlinx.coroutines.CancellationException) throw ex
                     // Always drop Loading on fault so cold open cannot stick blank forever
@@ -6018,46 +6585,30 @@ class MainViewModel @Inject constructor(
 
         loadOlderHistoryJob = viewModelScope.launch {
             val me = auth.current()?.userId ?: return@launch
+            val isGroup = open.isGroup
             _state.update { it.copy(isLoadingOlderHistory = true) }
             try {
                 val skip = MessengerMessageHistoryPage.nextOlderSkip(fetched)
-                val convIds = MessengerConversationScope.conversationUserIds(me, contactId)
+                val convIds = if (isGroup) {
+                    emptyList()
+                } else {
+                    MessengerConversationScope.conversationUserIds(me, contactId)
+                }
                 val all = api.getEntities(
                     GetEntitiesRequest(
                         parentIds = listOf(SystemEntities.MESSAGE),
                         includeValues = true,
                         skip = skip,
                         take = MessengerConversationScope.MESSAGE_PAGE_SIZE,
-                        conversationUserIds = convIds
+                        conversationUserIds = if (isGroup) null else convIds,
+                        conversationGroupId = if (isGroup) contactId else null
                     )
                 )
                 val selectedId = _state.value.selectedContact?.userId
                 if (selectedId == null || !selectedId.equals(contactId, ignoreCase = true)) return@launch
 
                 val page = all.mapNotNull { e ->
-                    val vals = e.values ?: return@mapNotNull null
-                    val texts = vals.mapNotNull { JsonValues.asText(it.value)?.trim()?.takeIf { t -> t.isNotEmpty() } }
-                    val sender = texts.firstOrNull { it.startsWith("sender:", true) }?.substringAfter(":")
-                    if (sender.isNullOrBlank()) return@mapNotNull null
-                    val valueDateRaw = texts.firstOrNull { ChatTime.looksLikeIsoDate(it) }
-                    val forBodyParse = texts.filter { !ChatTime.looksLikeIsoDate(it) }
-                    val parsed = MessageStringValues.parse(forBodyParse)
-                    if (parsed.bodyText.isBlank() && parsed.attachmentIds.isEmpty()) return@mapNotNull null
-                    val millis = ChatTime.resolveMessageMillis(e.creationTime, e.updateTime, valueDateRaw)
-                    val isMine = sender.equals(me, ignoreCase = true)
-                    val isRead = isMine && texts.any { it.equals("status:read", true) }
-                    MessageItem(
-                        id = e.id,
-                        text = parsed.bodyText,
-                        mine = isMine,
-                        timestampMillis = millis,
-                        deliveryStatus = when {
-                            !isMine -> DeliveryStatus.Sent
-                            isRead -> DeliveryStatus.Read
-                            else -> DeliveryStatus.Sent
-                        },
-                        attachmentIds = parsed.attachmentIds
-                    )
+                    mapEntityToMessageItem(e, me, contactId, isGroup)
                 }
 
                 val prev = _state.value.messages
@@ -6073,7 +6624,7 @@ class MainViewModel @Inject constructor(
                         isLoadingOlderHistory = false
                     )
                 }
-                if (page.isNotEmpty()) persistMessagesDiskAsap(me, contactId, merged)
+                if (page.isNotEmpty()) persistMessagesDiskAsap(me, contactId, merged, isGroup)
             } catch (ex: Exception) {
                 if (ex is kotlinx.coroutines.CancellationException) throw ex
                 Log.w("ProtoLinkChat", "loadOlderHistory failed", ex)
@@ -6233,9 +6784,16 @@ class MainViewModel @Inject constructor(
             _state.update { it.copy(composerDraftRestore = text) }
             return@launch
         }
+        val isGroup = contact.isGroup
         val body = text.trim()
         val drafts = _state.value.pendingAttachments.toList()
         if (body.isEmpty() && drafts.isEmpty()) return@launch
+        // Group media grants Remaining (MGC1 text v1) — refuse attachments on groups.
+        if (isGroup && drafts.isNotEmpty()) {
+            showError("Send failed", "Group media is not available yet")
+            _state.update { it.copy(composerDraftRestore = text) }
+            return@launch
+        }
 
         _state.update {
             it.copy(
@@ -6253,7 +6811,7 @@ class MainViewModel @Inject constructor(
 
         for ((i, batch) in batches.withIndex()) {
             val batchText = if (i == 0) body else ""
-            sendOneOptimistic(me, peer, contact.displayName, batchText, batch)
+            sendOneOptimistic(me, peer, contact.displayName, batchText, batch, isGroup)
         }
     }
 
@@ -6261,8 +6819,19 @@ class MainViewModel @Inject constructor(
         val optimistic = _state.value.messages.firstOrNull { it.id == messageId } ?: return@launch
         if (!optimistic.showFailedActions) return@launch
         val me = auth.current()?.userId?.trim()?.lowercase() ?: return@launch
-        val peer = (optimistic.partnerUserId ?: _state.value.selectedContact?.userId)?.trim()?.lowercase()
-            ?: return@launch
+        val isGroup = !optimistic.conversationGroupId.isNullOrBlank() ||
+            (_state.value.selectedContact?.isGroup == true && optimistic.partnerUserId.isNullOrBlank())
+        val peer = (
+            if (isGroup) {
+                optimistic.conversationGroupId ?: _state.value.selectedContact?.userId
+            } else {
+                optimistic.partnerUserId ?: _state.value.selectedContact?.userId
+            }
+            )?.trim()?.lowercase() ?: return@launch
+        if (isGroup && !optimistic.pendingLocalAttachments.isNullOrEmpty()) {
+            markFailed(optimistic.id, "Group media is not available yet")
+            return@launch
+        }
         if (!isNetworkAvailable()) {
             markFailed(optimistic.id, MessengerMediaLimits.OfflineSendFailedEn)
             return@launch
@@ -6289,7 +6858,8 @@ class MainViewModel @Inject constructor(
                 partnerName = partnerName,
                 text = optimistic.text,
                 drafts = drafts.toMutableList(),
-                allowFolderReresolve = true
+                allowFolderReresolve = true,
+                isGroup = isGroup
             )
         }
     }
@@ -6314,7 +6884,8 @@ class MainViewModel @Inject constructor(
         peer: String,
         partnerName: String,
         text: String,
-        drafts: List<PendingAttachmentDraft>
+        drafts: List<PendingAttachmentDraft>,
+        isGroup: Boolean
     ) {
         val sentAtMillis = System.currentTimeMillis()
         val optimisticId = "local-${System.nanoTime()}"
@@ -6326,7 +6897,8 @@ class MainViewModel @Inject constructor(
             timestampMillis = sentAtMillis,
             deliveryStatus = MessengerSendStateMachine.onBubbleCreated(needsUpload),
             attachmentIds = emptyList(),
-            partnerUserId = peer,
+            partnerUserId = if (isGroup) null else peer,
+            conversationGroupId = if (isGroup) peer else null,
             pendingLocalAttachments = drafts
         )
         pendingChatSends[optimisticId] = optimistic
@@ -6337,7 +6909,10 @@ class MainViewModel @Inject constructor(
                 status = if (needsUpload) "Uploading…" else "Sending…"
             )
         }
-        Log.i("ProtoLinkChat", "sendMessage start me=$me peer=$peer bodyLen=${text.length} attachments=${drafts.size}")
+        Log.i(
+            "ProtoLinkChat",
+            "sendMessage start me=$me peer=$peer group=$isGroup bodyLen=${text.length} attachments=${drafts.size}"
+        )
 
         if (!isNetworkAvailable()) {
             markFailed(optimisticId, MessengerMediaLimits.OfflineSendFailedEn)
@@ -6361,7 +6936,8 @@ class MainViewModel @Inject constructor(
                 partnerName = partnerName,
                 text = text,
                 drafts = drafts.toMutableList(),
-                allowFolderReresolve = true
+                allowFolderReresolve = true,
+                isGroup = isGroup
             )
         }
     }
@@ -6373,9 +6949,11 @@ class MainViewModel @Inject constructor(
         partnerName: String,
         text: String,
         drafts: MutableList<PendingAttachmentDraft>,
-        allowFolderReresolve: Boolean
+        allowFolderReresolve: Boolean,
+        isGroup: Boolean
     ) {
-        // Text-only and media: one cube create via sendWithAttachments (MessagesFromMe+MessagesToMe).
+        // Text-only and media: one cube create via sendWithAttachments
+        // (MessagesFromMe+MessagesToMe / MessagesToGroup).
         // Do not AddEntity under legacy SystemEntities.MESSAGE / Sent / Received — that path never
         // lands in CONV1 dual-AND listing (LEGACY_SENT_PATH / send disappears).
         executeAtomicMediaSend(
@@ -6385,7 +6963,8 @@ class MainViewModel @Inject constructor(
             partnerName = partnerName,
             text = text,
             drafts = drafts,
-            allowFolderReresolve = allowFolderReresolve
+            allowFolderReresolve = allowFolderReresolve,
+            isGroup = isGroup
         )
     }
 
@@ -6397,7 +6976,8 @@ class MainViewModel @Inject constructor(
         partnerName: String,
         text: String,
         drafts: MutableList<PendingAttachmentDraft>,
-        allowFolderReresolve: Boolean
+        allowFolderReresolve: Boolean,
+        isGroup: Boolean
     ) {
         val newUploads = MessengerAtomicSend.collectNewUploads(drafts).toMutableList()
         val existingIds = MessengerAtomicSend.collectExistingIds(drafts)
@@ -6414,6 +6994,10 @@ class MainViewModel @Inject constructor(
         }
 
         val needsUpload = MessengerAtomicSend.needsChatFolder(drafts)
+        if (isGroup && needsUpload) {
+            markFailed(optimisticId, "Group media is not available yet")
+            return
+        }
         updatePendingMessage(optimisticId) {
             it.copy(
                 deliveryStatus = if (needsUpload) DeliveryStatus.Uploading else DeliveryStatus.Sending,
@@ -6434,11 +7018,15 @@ class MainViewModel @Inject constructor(
 
         try {
             try {
-                postAtomicSend(optimisticId, peer, chatFolderId, text, existingIds, newUploads, drafts)
+                postAtomicSend(
+                    optimisticId, peer, chatFolderId, text, existingIds, newUploads, drafts, isGroup
+                )
             } catch (ex: Exception) {
                 if (allowFolderReresolve && needsUpload && MessengerChatFolderResolver.isStaleFolderFailure(ex)) {
                     chatFolderId = chatFolderResolver.reResolveAndCreate(me, peer, partnerName)
-                    postAtomicSend(optimisticId, peer, chatFolderId, text, existingIds, newUploads, drafts)
+                    postAtomicSend(
+                        optimisticId, peer, chatFolderId, text, existingIds, newUploads, drafts, isGroup
+                    )
                 } else {
                     throw ex
                 }
@@ -6462,10 +7050,19 @@ class MainViewModel @Inject constructor(
         text: String,
         existingIds: List<String>,
         newUploads: MutableList<PendingAttachmentDraft>,
-        allDrafts: MutableList<PendingAttachmentDraft>
+        allDrafts: MutableList<PendingAttachmentDraft>,
+        isGroup: Boolean
     ) {
+        if (!MessengerConversationScope.isValidXorSelection(
+                if (isGroup) null else peer,
+                if (isGroup) peer else null
+            )
+        ) {
+            error("Provide exactly one of PartnerUserId or ConversationGroupId.")
+        }
         val plain = "text/plain".toMediaTypeOrNull()
-        val partnerBody = peer.toRequestBody(plain)
+        val partnerBody = if (isGroup) null else peer.toRequestBody(plain)
+        val groupBody = if (isGroup) peer.toRequestBody(plain) else null
         val folderBody = chatFolderId?.takeIf { it.isNotBlank() }?.toRequestBody(plain)
         val bodyTextPart = text.takeIf { it.isNotBlank() }?.toRequestBody(plain)
         val existingBody = MessengerAtomicSend.formatExistingAttachmentIds(existingIds).toRequestBody(plain)
@@ -6497,6 +7094,7 @@ class MainViewModel @Inject constructor(
 
             val result = api.sendWithAttachments(
                 partnerUserId = partnerBody,
+                conversationGroupId = groupBody,
                 chatFolderId = folderBody,
                 bodyText = bodyTextPart,
                 existingAttachmentIds = existingBody,
@@ -6535,7 +7133,8 @@ class MainViewModel @Inject constructor(
                 timestampMillis = sentAtMillis,
                 deliveryStatus = MessengerSendStateMachine.onMessageCommitted(),
                 attachmentIds = attachmentIds,
-                partnerUserId = peer,
+                partnerUserId = if (isGroup) null else peer,
+                conversationGroupId = if (isGroup) peer else null,
                 pendingLocalAttachments = allDrafts.toList()
             )
             pendingChatSends.remove(optimisticId)

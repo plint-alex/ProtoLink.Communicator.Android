@@ -130,7 +130,10 @@ import ru.protolink.communicator.util.NotesRootSettings
 import ru.protolink.communicator.util.ChangePasswordStrings
 import ru.protolink.communicator.util.MessengerAttachMenuStrings
 import ru.protolink.communicator.util.MessengerAttachmentRender
+import ru.protolink.communicator.util.MessengerComposerKeys
 import ru.protolink.communicator.util.MessengerImageDownscaleStrings
+import ru.protolink.communicator.util.MessengerMessageHistoryPage
+import ru.protolink.communicator.util.MessengerEditDeletePreferApi
 import ru.protolink.communicator.util.ShareAccountStrings
 import ru.protolink.communicator.util.ShareSheetStrings
 import androidx.documentfile.provider.DocumentFile
@@ -139,8 +142,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1924,18 +1930,47 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
         }
     }
 
+    // Track LazyColumn firstVisible so LoadOlder requires real upward scroll (Win parity).
+    var prevOlderGateFirst by remember(state.selectedContact?.userId) { mutableIntStateOf(-1) }
+    var prevOlderGateOffset by remember(state.selectedContact?.userId) { mutableIntStateOf(0) }
     LaunchedEffect(listState, state.hasMoreOlderHistory, state.isLoadingOlderHistory) {
         snapshotFlow {
             val info = listState.layoutInfo
             val first = info.visibleItemsInfo.firstOrNull()?.index ?: 0
+            val offset = listState.firstVisibleItemScrollOffset
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             val lastIndex = (info.totalItemsCount - 1).coerceAtLeast(0)
-            Triple(first, last, lastIndex)
-        }.collect { (first, last, lastIndex) ->
-            stickChatToBottom = lastIndex <= 0 || last >= lastIndex - 1
-            if (first <= 1 &&
-                state.hasMoreOlderHistory &&
-                !state.isLoadingOlderHistory
+            Triple(first to offset, last, lastIndex)
+        }.collect { (firstOffset, last, lastIndex) ->
+            val first = firstOffset.first
+            val offset = firstOffset.second
+            val deltaTowardTop = when {
+                prevOlderGateFirst < 0 -> 0 // first sample / open layout — no user scroll
+                first < prevOlderGateFirst -> prevOlderGateFirst - first
+                first == prevOlderGateFirst && offset < prevOlderGateOffset ->
+                    prevOlderGateOffset - offset
+                else -> 0
+            }
+            prevOlderGateFirst = first
+            prevOlderGateOffset = offset
+            // Stick settle may briefly show mid-list — keep stick only without upward delta
+            // (Win ExtentHeightChange). User scroll-up clears stick so LoadOlder can fire.
+            val stickingThroughLayout = MessengerMessageHistoryPage.isStickingThroughLayout(
+                stickToBottom = stickChatToBottom,
+                lastVisibleIndex = last,
+                lastIndex = lastIndex,
+                scrollDeltaTowardTop = deltaTowardTop,
+            )
+            if (!stickingThroughLayout) {
+                stickChatToBottom = lastIndex <= 0 || last >= lastIndex - 1
+            }
+            if (MessengerMessageHistoryPage.shouldRequestOlderOnScroll(
+                    stickToBottom = stickChatToBottom,
+                    loadingOlder = state.isLoadingOlderHistory,
+                    canLoadOlder = state.hasMoreOlderHistory,
+                    firstVisibleIndex = first,
+                    scrollDeltaTowardTop = deltaTowardTop,
+                )
             ) {
                 vm.loadOlderHistory()
             }
@@ -1966,10 +2001,14 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
                 contacts = state.contacts,
                 isContactsLoading = state.isContactsLoading,
                 selectedId = null,
+                selfUserId = vm.currentUserId(),
                 onRefresh = { vm.loadContacts() },
                 onSelect = { vm.selectContact(it) },
                 onCopyContactId = { vm.copyContactUserId(it.userId) },
                 onOpenContactInformation = { vm.openContactInformation(it.userId) },
+                onCreateGroup = { others, title -> vm.createMessengerGroup(others, title) },
+                onLeaveGroup = { vm.leaveMessengerGroup(it) },
+                onHidePeerChat = { vm.hidePeerChat(it) },
                 uiLang = messengerUiLang,
                 modifier = Modifier.fillMaxSize()
             )
@@ -1984,10 +2023,13 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
                 draft = draft,
                 onDraftChange = { draft = it },
                 onSend = {
-                    if (draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+                    if (state.editingMessageId != null) {
+                        vm.saveEditedMessage(draft)
+                    } else if (draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
                         vm.sendMessage(draft)
                     }
                 },
+                onCancelEdit = { vm.cancelEditMessage() },
                 onBack = { vm.clearSelectedContact() },
                 showBack = true,
                 api = vm.protoLinkApi,
@@ -2001,10 +2043,14 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
                 contacts = state.contacts,
                 isContactsLoading = state.isContactsLoading,
                 selectedId = state.selectedContact?.userId,
+                selfUserId = vm.currentUserId(),
                 onRefresh = { vm.loadContacts() },
                 onSelect = { vm.selectContact(it) },
                 onCopyContactId = { vm.copyContactUserId(it.userId) },
                 onOpenContactInformation = { vm.openContactInformation(it.userId) },
+                onCreateGroup = { others, title -> vm.createMessengerGroup(others, title) },
+                onLeaveGroup = { vm.leaveMessengerGroup(it) },
+                onHidePeerChat = { vm.hidePeerChat(it) },
                 uiLang = messengerUiLang,
                 modifier = Modifier.weight(0.38f)
             )
@@ -2018,10 +2064,13 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
                 draft = draft,
                 onDraftChange = { draft = it },
                 onSend = {
-                    if (draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+                    if (state.editingMessageId != null) {
+                        vm.saveEditedMessage(draft)
+                    } else if (draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
                         vm.sendMessage(draft)
                     }
                 },
+                onCancelEdit = { vm.cancelEditMessage() },
                 onBack = { vm.clearSelectedContact() },
                 showBack = false,
                 api = vm.protoLinkApi,
@@ -2046,10 +2095,14 @@ private fun MessengerContactsPane(
     contacts: List<ContactItem>,
     isContactsLoading: Boolean,
     selectedId: String?,
+    selfUserId: String?,
     onRefresh: () -> Unit,
     onSelect: (ContactItem) -> Unit,
     onCopyContactId: (ContactItem) -> Unit,
     onOpenContactInformation: (ContactItem) -> Unit,
+    onCreateGroup: (Collection<String>, String) -> Unit,
+    onLeaveGroup: (String) -> Unit,
+    onHidePeerChat: (String) -> Unit,
     uiLang: String,
     modifier: Modifier = Modifier
 ) {
@@ -2058,6 +2111,8 @@ private fun MessengerContactsPane(
         isContactsLoading,
         contacts.size
     )
+    var showCreateGroup by remember { mutableStateOf(false) }
+    var leaveConfirmId by remember { mutableStateOf<String?>(null) }
     Column(modifier.background(MaterialTheme.colorScheme.surface)) {
         Row(
             Modifier
@@ -2066,23 +2121,12 @@ private fun MessengerContactsPane(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Chats", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            TextButton(onClick = { showCreateGroup = true }) { Text("New group") }
             TextButton(onClick = onRefresh) { Text("Refresh") }
         }
         Divider()
-        when {
-            showLoading && contacts.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = TgAccent)
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            ru.protolink.communicator.util.MessengerContactsLoad.LoadingStatus,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
             showEmpty -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
@@ -2095,31 +2139,14 @@ private fun MessengerContactsPane(
             }
             else -> {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    if (showLoading) {
-                        item(key = "__contacts_loading") {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = TgAccent
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    ru.protolink.communicator.util.MessengerContactsLoad.LoadingStatus,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
                     items(contacts, key = { it.userId }) { c ->
                         var menuOpen by remember(c.userId) { mutableStateOf(false) }
                         val selected = selectedId != null && selectedId.equals(c.userId, true)
+                        val canHide = ru.protolink.communicator.util.MessengerPeerHideForMe.canHidePeer(
+                            isGroup = c.isGroup,
+                            selfUserId = selfUserId,
+                            partnerUserId = c.userId
+                        )
                         Box {
                             Row(
                                 modifier = Modifier
@@ -2174,14 +2201,149 @@ private fun MessengerContactsPane(
                                     },
                                     enabled = idResolved
                                 )
+                                if (c.isGroup) {
+                                    DropdownMenuItem(
+                                        text = { Text("Leave group") },
+                                        onClick = {
+                                            menuOpen = false
+                                            leaveConfirmId = c.userId
+                                        }
+                                    )
+                                } else if (canHide) {
+                                    DropdownMenuItem(
+                                        text = { Text("Hide chat") },
+                                        onClick = {
+                                            menuOpen = false
+                                            onHidePeerChat(c.userId)
+                                        }
+                                    )
+                                }
                             }
                         }
                         Divider(modifier = Modifier.padding(start = 68.dp), color = Color(0x14000000))
                     }
                 }
             }
+            }
+        }
+        if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip) {
+            Text(
+                text = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
+                    isChatLoading = false,
+                    isContactsLoading = showLoading
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 28.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
         }
     }
+    if (showCreateGroup) {
+        MessengerCreateGroupDialog(
+            peers = contacts.filter { !it.isGroup },
+            selfUserId = selfUserId,
+            onDismiss = { showCreateGroup = false },
+            onCreate = { others, title ->
+                showCreateGroup = false
+                onCreateGroup(others, title)
+            }
+        )
+    }
+    leaveConfirmId?.let { leaveId ->
+        AlertDialog(
+            onDismissRequest = { leaveConfirmId = null },
+            title = { Text("Leave group") },
+            text = {
+                Text("Leave this group via Prefer Api? You will drop the Chats row; remainers keep the thread.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        leaveConfirmId = null
+                        onLeaveGroup(leaveId)
+                    }
+                ) { Text("Leave") }
+            },
+            dismissButton = {
+                TextButton(onClick = { leaveConfirmId = null }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MessengerCreateGroupDialog(
+    peers: List<ContactItem>,
+    selfUserId: String?,
+    onDismiss: () -> Unit,
+    onCreate: (Collection<String>, String) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    val selectable = peers.filter {
+        !ru.protolink.communicator.util.MessengerConversationScope.isSelfChat(selfUserId, it.userId)
+    }
+    val canCreate = ru.protolink.communicator.util.MessengerGroupCreatePreferApi.canSubmit(selected, title)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New group") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Pick ≥2 contacts",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                selectable.forEach { peer ->
+                    val checked = selected.any { it.equals(peer.userId, true) }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selected = if (checked) {
+                                    selected.filterNot { it.equals(peer.userId, true) }.toSet()
+                                } else {
+                                    selected + peer.userId
+                                }
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        androidx.compose.material3.Checkbox(
+                            checked = checked,
+                            onCheckedChange = { on ->
+                                selected = if (on) selected + peer.userId
+                                else selected.filterNot { it.equals(peer.userId, true) }.toSet()
+                            }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(peer.displayName, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onCreate(selected, title) },
+                enabled = canCreate
+            ) { Text("Create") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -2213,6 +2375,7 @@ private fun MessengerChatPane(
     draft: String,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    onCancelEdit: () -> Unit,
     onBack: () -> Unit,
     showBack: Boolean,
     api: ru.protolink.communicator.data.api.ProtoLinkApi,
@@ -2223,7 +2386,9 @@ private fun MessengerChatPane(
     var attachMenuExpanded by remember { mutableStateOf(false) }
     var showCloudPicker by remember { mutableStateOf(false) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var deleteConfirmId by remember { mutableStateOf<String?>(null) }
     val uiLang = remember { java.util.Locale.getDefault().toLanguageTag() }
+    val isEditing = state.editingMessageId != null
 
     fun ingestUri(
         uri: android.net.Uri,
@@ -2391,19 +2556,6 @@ private fun MessengerChatPane(
             )
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    showChatLoading && state.messages.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = TgAccent)
-                                Spacer(Modifier.height(12.dp))
-                                Text(
-                                    ru.protolink.communicator.util.MessengerChatLoad.LoadingStatus,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFF667781)
-                                )
-                            }
-                        }
-                    }
                     showChatEmpty && !state.chatLoadError.isNullOrBlank() -> {
                         val err = state.chatLoadError.orEmpty()
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2425,36 +2577,13 @@ private fun MessengerChatPane(
                             )
                         }
                     }
-                    else -> {
+                    state.messages.isNotEmpty() -> {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (showChatLoading) {
-                                item(key = "__chat_loading") {
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = TgAccent
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            ru.protolink.communicator.util.MessengerChatLoad.LoadingStatus,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF667781)
-                                        )
-                                    }
-                                }
-                            }
                             items(
                                 count = chatRows.size,
                                 key = { index ->
@@ -2471,6 +2600,10 @@ private fun MessengerChatPane(
                                         api = api,
                                         publicSiteBaseUrl = publicSiteBaseUrl,
                                         lang = uiLang,
+                                        canEdit = vm.canEditMessage(row.message),
+                                        canDelete = vm.canDeleteMessage(row.message),
+                                        onEdit = { vm.beginEditMessage(row.message.id) },
+                                        onDelete = { deleteConfirmId = row.message.id },
                                         onCopyId = { vm.copyEntityId(row.message.id) },
                                         onRetry = { vm.retryFailedSend(row.message.id) },
                                         onCancelFailed = { vm.cancelFailedSend(row.message.id) }
@@ -2487,7 +2620,27 @@ private fun MessengerChatPane(
                             )
                         }
                     }
+                    else -> {
+                        // Cold open while Loading — empty chrome, not a full-pane Loading billboard.
+                        Box(Modifier.fillMaxSize())
+                    }
                 }
+            }
+
+            if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip) {
+                Text(
+                    text = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
+                        isChatLoading = showChatLoading,
+                        isContactsLoading = state.isContactsLoading
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF667781),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.White)
+                        .heightIn(min = 28.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
 
             Column(
@@ -2495,7 +2648,25 @@ private fun MessengerChatPane(
                     .fillMaxWidth()
                     .background(Color.White)
             ) {
-                if (state.pendingAttachments.isNotEmpty()) {
+                if (isEditing) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            ShareAccountStrings.editingBannerText(uiLang),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF667781),
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onCancelEdit) {
+                            Text(ShareAccountStrings.cancelEditLabel(uiLang))
+                        }
+                    }
+                }
+                if (!isEditing && state.pendingAttachments.isNotEmpty()) {
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -2557,58 +2728,93 @@ private fun MessengerChatPane(
                         .padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box {
-                        IconButton(onClick = { attachMenuExpanded = true }) {
-                            Icon(Icons.Default.AttachFile, contentDescription = "Attach", tint = TgAccent)
-                        }
-                        DropdownMenu(
-                            expanded = attachMenuExpanded,
-                            onDismissRequest = { attachMenuExpanded = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(MessengerAttachMenuStrings.camera(uiLang)) },
-                                onClick = {
-                                    attachMenuExpanded = false
-                                    onCameraClick()
-                                },
-                                leadingIcon = { Icon(Icons.Default.CameraAlt, null) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(MessengerAttachMenuStrings.gallery(uiLang)) },
-                                onClick = {
-                                    attachMenuExpanded = false
-                                    vm.clearAttachStatus()
-                                    galleryLauncher.launch("image/*")
-                                },
-                                leadingIcon = { Icon(Icons.Default.PhotoLibrary, null) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(MessengerAttachMenuStrings.file(uiLang)) },
-                                onClick = {
-                                    attachMenuExpanded = false
-                                    vm.clearAttachStatus()
-                                    documentLauncher.launch(arrayOf("*/*"))
-                                },
-                                leadingIcon = { Icon(Icons.Default.InsertDriveFile, null) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(MessengerAttachMenuStrings.chooseFromCloud(uiLang)) },
-                                onClick = {
-                                    attachMenuExpanded = false
-                                    vm.clearAttachStatus()
-                                    showCloudPicker = true
-                                },
-                                leadingIcon = { Icon(Icons.Default.Cloud, null) }
-                            )
+                    if (!isEditing) {
+                        Box {
+                            IconButton(onClick = { attachMenuExpanded = true }) {
+                                Icon(Icons.Default.AttachFile, contentDescription = "Attach", tint = TgAccent)
+                            }
+                            DropdownMenu(
+                                expanded = attachMenuExpanded,
+                                onDismissRequest = { attachMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(MessengerAttachMenuStrings.camera(uiLang)) },
+                                    onClick = {
+                                        attachMenuExpanded = false
+                                        onCameraClick()
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.CameraAlt, null) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(MessengerAttachMenuStrings.gallery(uiLang)) },
+                                    onClick = {
+                                        attachMenuExpanded = false
+                                        vm.clearAttachStatus()
+                                        galleryLauncher.launch("image/*")
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, null) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(MessengerAttachMenuStrings.file(uiLang)) },
+                                    onClick = {
+                                        attachMenuExpanded = false
+                                        vm.clearAttachStatus()
+                                        documentLauncher.launch(arrayOf("*/*"))
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.InsertDriveFile, null) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(MessengerAttachMenuStrings.chooseFromCloud(uiLang)) },
+                                    onClick = {
+                                        attachMenuExpanded = false
+                                        vm.clearAttachStatus()
+                                        showCloudPicker = true
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.Cloud, null) }
+                                )
+                            }
                         }
                     }
+                    val editingTarget = state.messages.firstOrNull {
+                        it.id.equals(state.editingMessageId, true)
+                    }
+                    val canSaveEdit = isEditing && MessengerEditDeletePreferApi.canSaveEditedBody(
+                        draft,
+                        editingTarget?.attachmentIds?.size ?: 0
+                    )
                     OutlinedTextField(
                         value = draft,
                         onValueChange = onDraftChange,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onKeyEvent { ev ->
+                                // Hardware / physical keyboard only. Soft IME: keep Send button;
+                                // do not force ImeAction.Send on multiline (fights newline).
+                                if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                val isEnter =
+                                    ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                                if (!MessengerComposerKeys.shouldSendOnEnter(
+                                        isEnterKey = isEnter,
+                                        shiftDown = ev.isShiftPressed
+                                    )
+                                ) {
+                                    return@onKeyEvent false
+                                }
+                                // Consume even when empty-guard blocks — same as Win Handled.
+                                if (isEditing) {
+                                    if (canSaveEdit) onSend()
+                                } else if (draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+                                    onSend()
+                                }
+                                true
+                            },
                         placeholder = {
                             Text(
-                                if (state.pendingAttachments.isNotEmpty()) "Add a caption…" else "Message"
+                                when {
+                                    isEditing -> ShareAccountStrings.editMessageLabel(uiLang)
+                                    state.pendingAttachments.isNotEmpty() -> "Add a caption…"
+                                    else -> "Message"
+                                }
                             )
                         },
                         maxLines = 4,
@@ -2617,19 +2823,43 @@ private fun MessengerChatPane(
                     Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = onSend,
-                        enabled = draft.isNotBlank() || state.pendingAttachments.isNotEmpty(),
+                        enabled = if (isEditing) canSaveEdit
+                        else draft.isNotBlank() || state.pendingAttachments.isNotEmpty(),
                         shape = RoundedCornerShape(50),
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = TgAccent)
                     ) {
-                        Text("Send")
+                        Text(
+                            if (isEditing) ShareAccountStrings.saveEditLabel(uiLang) else "Send"
+                        )
                     }
                 }
             }
         }
     }
 
+    deleteConfirmId?.let { deleteId ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmId = null },
+            title = { Text(ShareAccountStrings.deleteMessageLabel(uiLang)) },
+            text = { Text(ShareAccountStrings.deleteMessageConfirm(uiLang)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteConfirmId = null
+                    vm.deleteMessage(deleteId)
+                }) {
+                    Text(ShareAccountStrings.deleteMessageLabel(uiLang))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmId = null }) {
+                    Text(ShareAccountStrings.cancelEditLabel(uiLang))
+                }
+            }
+        )
+    }
+
     val meForPicker = vm.currentUserId()
-    if (showCloudPicker && contact != null && !meForPicker.isNullOrBlank()) {
+    if (showCloudPicker && contact != null && !meForPicker.isNullOrBlank() && !isEditing) {
         ru.protolink.communicator.ui.messenger.CloudPickerDialog(
             api = api,
             myUserId = meForPicker,
@@ -2696,6 +2926,10 @@ private fun MessageBubble(
     api: ru.protolink.communicator.data.api.ProtoLinkApi,
     publicSiteBaseUrl: String,
     lang: String,
+    canEdit: Boolean = false,
+    canDelete: Boolean = false,
+    onEdit: () -> Unit = {},
+    onDelete: () -> Unit = {},
     onCopyId: () -> Unit,
     onRetry: () -> Unit = {},
     onCancelFailed: () -> Unit = {}
@@ -2705,12 +2939,14 @@ private fun MessageBubble(
     val failed = m.deliveryStatus == DeliveryStatus.Failed
     val uploading = m.deliveryStatus == DeliveryStatus.Uploading
     val sending = m.deliveryStatus == DeliveryStatus.Sending
+    val deleted = m.isDeleted
     val align = if (m.mine) Alignment.CenterEnd else Alignment.CenterStart
     val pendingLocal = m.pendingLocalAttachments.orEmpty()
-    val hasServerAttachments = m.attachmentIds.isNotEmpty()
+    val hasServerAttachments = !deleted && m.attachmentIds.isNotEmpty()
     // Keep local name visible through Sent when server ids are not yet on the row
     // (reload race); once ids exist, seed MessageAttachmentsColumn instead.
-    val hasLocalPreview = pendingLocal.isNotEmpty() && (uploading || sending || failed || !hasServerAttachments)
+    val hasLocalPreview =
+        !deleted && pendingLocal.isNotEmpty() && (uploading || sending || failed || !hasServerAttachments)
     val attachmentSeeds = pendingLocal.mapNotNull { d ->
         val id = d.cloudFileEntityId?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         id.lowercase() to ru.protolink.communicator.util.MessengerAttachmentSeed(
@@ -2723,7 +2959,7 @@ private fun MessageBubble(
     val bubblePadding = if (imageOnly) Modifier.padding(2.dp) else Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
     val bubbleAlpha = if (failed) 0.7f else 1f
     var menuOpen by remember(m.id) { mutableStateOf(false) }
-    val canCopyText = ShareAccountStrings.canCopyMessageText(m.text)
+    val canCopyText = !deleted && ShareAccountStrings.canCopyMessageText(m.text)
     val canCopyId = ShareAccountStrings.canCopyMessageEntityId(m.id)
     Box(Modifier.fillMaxWidth(), contentAlignment = align) {
         Column(
@@ -2749,46 +2985,55 @@ private fun MessageBubble(
                             )
                             .then(bubblePadding)
                     ) {
-                        if (hasServerAttachments) {
-                            Box {
-                                ru.protolink.communicator.ui.messenger.MessageAttachmentsColumn(
-                                    attachmentIds = m.attachmentIds,
-                                    api = api,
-                                    multiImageMaxHeight = m.attachmentIds.size > 1,
-                                    seedsByEntityId = attachmentSeeds
-                                )
-                                if (uploading) {
-                                    UploadProgressOverlay(m.uploadProgress)
-                                }
-                            }
-                        } else if (hasLocalPreview) {
-                            Box {
-                                Column {
-                                    pendingLocal.forEach { d ->
-                                        Text(
-                                            d.fileName,
-                                            color = Color(0xFF111111),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                                        )
+                        if (deleted) {
+                            Text(
+                                ShareAccountStrings.messageDeletedTombstone(lang),
+                                color = Color(0xFF667781),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                            )
+                        } else {
+                            if (hasServerAttachments) {
+                                Box {
+                                    ru.protolink.communicator.ui.messenger.MessageAttachmentsColumn(
+                                        attachmentIds = m.attachmentIds,
+                                        api = api,
+                                        multiImageMaxHeight = m.attachmentIds.size > 1,
+                                        seedsByEntityId = attachmentSeeds
+                                    )
+                                    if (uploading) {
+                                        UploadProgressOverlay(m.uploadProgress)
                                     }
                                 }
-                                if (uploading) {
-                                    UploadProgressOverlay(m.uploadProgress)
+                            } else if (hasLocalPreview) {
+                                Box {
+                                    Column {
+                                        pendingLocal.forEach { d ->
+                                            Text(
+                                                d.fileName,
+                                                color = Color(0xFF111111),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                    if (uploading) {
+                                        UploadProgressOverlay(m.uploadProgress)
+                                    }
                                 }
                             }
+                            if (m.text.isNotBlank()) {
+                                Text(m.text, color = Color(0xFF111111))
+                            }
+                            if (m.text.isNotBlank() && !failed && !uploading) {
+                                ru.protolink.communicator.ui.messenger.MessageUnfurlCards(
+                                    bodyText = m.text,
+                                    publicSiteBaseUrl = publicSiteBaseUrl,
+                                    api = api
+                                )
+                            }
                         }
-                        if (m.text.isNotBlank()) {
-                            Text(m.text, color = Color(0xFF111111))
-                        }
-                        if (m.text.isNotBlank() && !failed && !uploading) {
-                            ru.protolink.communicator.ui.messenger.MessageUnfurlCards(
-                                bodyText = m.text,
-                                publicSiteBaseUrl = publicSiteBaseUrl,
-                                api = api
-                            )
-                        }
-                        if (failed) {
+                        if (failed && !deleted) {
                             Text(
                                 m.statusLine ?: "Couldn't send",
                                 style = MaterialTheme.typography.labelMedium,
@@ -2806,12 +3051,20 @@ private fun MessageBubble(
                                     Text("Cancel", color = Color(0xFF667781))
                                 }
                             }
-                        } else if (m.timeLabel.isNotBlank() || m.showTicks) {
+                        } else if (m.timeLabel.isNotBlank() || m.showTicks || (m.isEdited && !deleted)) {
                             Row(
                                 modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (sending && !uploading) {
+                                if (m.isEdited && !deleted) {
+                                    Text(
+                                        ShareAccountStrings.editedMarkerLabel(lang),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF667781)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                if (sending && !uploading && !deleted) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(12.dp).padding(end = 4.dp),
                                         strokeWidth = 1.5.dp,
@@ -2825,7 +3078,7 @@ private fun MessageBubble(
                                         color = Color(0xFF667781)
                                     )
                                 }
-                                if (m.showTicks) {
+                                if (m.showTicks && !deleted) {
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         m.ticksText,
@@ -2837,6 +3090,24 @@ private fun MessageBubble(
                         }
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (canEdit) {
+                            DropdownMenuItem(
+                                text = { Text(ShareAccountStrings.editMessageLabel(lang)) },
+                                onClick = {
+                                    menuOpen = false
+                                    onEdit()
+                                }
+                            )
+                        }
+                        if (canDelete) {
+                            DropdownMenuItem(
+                                text = { Text(ShareAccountStrings.deleteMessageLabel(lang)) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(ShareAccountStrings.copyTextLabel(lang)) },
                             onClick = {

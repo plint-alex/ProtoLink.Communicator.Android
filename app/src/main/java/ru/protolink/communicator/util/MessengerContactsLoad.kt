@@ -16,13 +16,8 @@ object MessengerContactsLoad {
     const val EmptyHint = "No contacts yet. Add someone in Settings."
     const val LoadFailedSoft = "Couldn't load contacts."
 
-    /**
-     * Stable label for the signed-in self row (Saved Messages / Note to self).
-     * Never use the login email here — that collides with peer rows and causes
-     * ANDROID_MSG_LIST_BLANK false opens (self-chat ConversationUserIds=[me] → EmptyHint
-     * while pair API still has DM rows).
-     */
-    const val SelfDisplayName = "Note to self"
+    /** Legacy brand label — never paint; treat as weak provisional for self. */
+    const val LegacySelfBrandLabel = "Note to self"
 
     fun shouldShowLoading(isLoading: Boolean): Boolean = isLoading
 
@@ -30,17 +25,31 @@ object MessengerContactsLoad {
     fun shouldShowEmpty(isLoading: Boolean, contactCount: Int): Boolean =
         !isLoading && contactCount <= 0
 
-    /** Display name for a contact row; self always [SelfDisplayName]. */
+    /**
+     * Display name for a contact row. Self uses the same path as peers (provisional / login),
+     * never a reserved Note-to-self brand (#messenger-self-as-contact).
+     */
     fun displayNameForContact(
         contactUserId: String,
         selfUserId: String?,
-        peerProvisional: String
-    ): String =
-        if (!selfUserId.isNullOrBlank() && contactUserId.equals(selfUserId, ignoreCase = true)) {
-            SelfDisplayName
-        } else {
-            peerProvisional
+        peerProvisional: String,
+        selfLogin: String? = null
+    ): String {
+        val provisional = peerProvisional.trim()
+        val isSelf = !selfUserId.isNullOrBlank() &&
+            contactUserId.equals(selfUserId, ignoreCase = true)
+        if (isSelf) {
+            val login = selfLogin?.trim()?.takeIf { it.isNotEmpty() }
+            val provisionalIsWeak = provisional.isEmpty() ||
+                provisional.equals(contactUserId, ignoreCase = true) ||
+                provisional.equals(LegacySelfBrandLabel, ignoreCase = true) ||
+                provisional.equals("Me", ignoreCase = true)
+            if (login != null && provisionalIsWeak) return login
+            if (provisional.isNotEmpty()) return provisional
+            return login ?: contactUserId
         }
+        return provisional.ifEmpty { contactUserId }
+    }
 
     /**
      * Extract contact user id from a UserContacts child entity (values or code).
