@@ -840,11 +840,23 @@ class SyncEngineTest {
                 "Protolink.ru/Agents/roles/frontend-developer/done/P1-old/index.html"
             )
         ).isTrue()
+        // Win parity: entire roles/** tree (instructions/_shared), not only open queues.
+        assertThat(
+            AgentsRoleQueuePaths.matchesOpenQueueOrAgentsRolesAncestor(
+                "Protolink.ru/Agents/roles/frontend-developer/instructions/index.html"
+            )
+        ).isTrue()
         assertThat(
             AgentsRoleQueuePaths.matchesOpenQueueOrAgentsRolesAncestor(
                 "Protolink.ru/Agents/docs/ops/index.html"
             )
         ).isFalse()
+        assertThat(
+            AgentsRoleQueuePaths.isForcePruneProtected(
+                "Protolink.ru/Agents/docs/ops/index.html",
+                null
+            )
+        ).isTrue()
         assertThat(
             AgentsRoleQueuePaths.shouldSkipFolderMaterialize(
                 "Protolink.ru/Agents/roles/fe/todo/ghost-shell"
@@ -1673,6 +1685,56 @@ class SyncEngineTest {
                 "Agents/inbox/x",
                 setOf("Agents")
             )
+        ).isTrue()
+    }
+
+    /**
+     * Successful empty nested inventory (HTTP 200 []) must not prune populated local trees
+     * (Soft Ready wipe class — distinct from 5xx soft-fail). Win parity.
+     */
+    @Test
+    fun forcePull_successfulEmptyInventory_doesNotPruneLocalChildren() = runTest {
+        val (store, fs, inner) = harness()
+        inner.seedFolder("agents", "cloud-root", "Agents")
+        inner.seedFolder("films", "cloud-root", "films")
+        inner.seedFile("idx", "films", "index.html", "movie".toByteArray())
+
+        fs.createDirectory(root, "Agents")
+        fs.createDirectory(root, "Agents/docs")
+        fs.writeFile(root, "Agents/docs/keep.html", "planted-agents-docs".toByteArray())
+        fs.createDirectory(root, "Agents/output")
+        fs.writeFile(root, "Agents/output/note.txt", "planted-output".toByteArray())
+        fs.writeFile(root, "ghost-root.txt", "local-only-ghost".toByteArray())
+
+        val remote = object : ru.protolink.communicator.sync.ports.RemoteCloud by inner {
+            override suspend fun listChildrenPaged(
+                parentId: String,
+                includeValues: Boolean
+            ): List<ru.protolink.communicator.sync.model.RemoteEntry> {
+                if (parentId == "agents") return emptyList()
+                return inner.listChildrenPaged(parentId, includeValues)
+            }
+
+            override suspend fun listChildrenOfParents(
+                parentIds: List<String>,
+                includeValues: Boolean
+            ): List<ru.protolink.communicator.sync.model.RemoteEntry> =
+                parentIds.flatMap { listChildrenPaged(it, includeValues) }
+        }
+
+        val engine = SyncEngine(store, fs, remote)
+        val count = engine.forcePullMapping(mapping)
+
+        assertThat(count).isEqualTo(1)
+        assertThat(String(fs.readFile(root, "films/index.html"))).isEqualTo("movie")
+        assertThat(String(fs.readFile(root, "Agents/docs/keep.html"))).isEqualTo("planted-agents-docs")
+        assertThat(String(fs.readFile(root, "Agents/output/note.txt"))).isEqualTo("planted-output")
+        assertThat(fs.exists(root, "ghost-root.txt")).isFalse()
+        assertThat(
+            AgentsRoleQueuePaths.isForcePruneProtected("Agents/docs/keep.html", null)
+        ).isTrue()
+        assertThat(
+            engine.shouldTreatForceInventoryAsUnknown(0, "Agents", root)
         ).isTrue()
     }
 

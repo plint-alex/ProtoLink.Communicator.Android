@@ -1519,6 +1519,14 @@ class SyncEngine(
     private fun isSyntheticCloudFileDisplayName(id: String, displayName: String): Boolean =
         displayName.equals("file-${cloudIdCompact(id)}", ignoreCase = true)
 
+    private fun isSyntheticCloudFolderDisplayName(id: String, displayName: String): Boolean =
+        displayName.equals("folder-${cloudIdCompact(id)}", ignoreCase = true)
+
+    /** Values-less file/folder fallback — not proven inventory for Force prune. */
+    private fun isSyntheticCloudDisplayName(id: String, isFolder: Boolean, displayName: String): Boolean =
+        if (isFolder) isSyntheticCloudFolderDisplayName(id, displayName)
+        else isSyntheticCloudFileDisplayName(id, displayName)
+
     /**
      * Force inventory name after Ids IncludeValues (and soft-fail). Win IncludeValues policy:
      * folders keep [folder-{id}]; synthetic files only when IncludeValues returned a real Values
@@ -2396,6 +2404,31 @@ class SyncEngine(
                     }
                 }.awaitAll()
             }
+            // Successful [] / stub-only (no usable / synthetic-only names) ≠ proven-empty when
+            // local is populated (2026-12-04 AgentsRoot Soft Ready empty-push wipe · Win parity).
+            val provenNamedCountByParent = waveLocated
+                .filter { loc ->
+                    val name = PathUtil.nameOf(loc.relativePath)
+                    !isSyntheticCloudDisplayName(loc.entry.id, loc.entry.isFolder, name)
+                }
+                .groupingBy { PathUtil.parentOf(PathUtil.normalize(it.relativePath)) }
+                .eachCount()
+            for ((folderId, relativeParent) in waveParents) {
+                val parentNorm = PathUtil.normalize(relativeParent)
+                if (parentNorm in inventoryUnknownRels) continue
+                val named = provenNamedCountByParent[parentNorm] ?: 0
+                if (!shouldTreatForceInventoryAsUnknown(named, relativeParent, mapping.localRootPath)) {
+                    continue
+                }
+                inventoryUnknownRels.add(parentNorm)
+                SyncRemoteDownload.logMaterializeFailed(
+                    "ForcePullMapping.InventoryEmptyLocalPopulated",
+                    parentNorm.ifEmpty { "." },
+                    folderId,
+                    "empty/stub-only GetEntities with local children — skip prune"
+                )
+            }
+
             // Early ghost prune as soon as remote children are named (before file getFile).
             val kidsByParentRel = waveLocated.groupBy {
                 PathUtil.parentOf(PathUtil.normalize(it.relativePath))
@@ -2503,6 +2536,30 @@ class SyncEngine(
             if (norm.startsWith("$unknown/", ignoreCase = true)) return true
         }
         return false
+    }
+
+    /**
+     * Nested Force inventory with no usable names while local parent already has children
+     * is unknown — not a proven-empty prune warrant (Soft Ready / stub wipe class).
+     */
+    internal fun shouldTreatForceInventoryAsUnknown(
+        namedChildCount: Int,
+        relativeParent: String,
+        localRootPath: String
+    ): Boolean {
+        if (namedChildCount > 0) return false
+        return localParentHasImmediateChildren(localRootPath, relativeParent)
+    }
+
+    private fun localParentHasImmediateChildren(localRootPath: String, relativeParent: String): Boolean {
+        val parentNorm = PathUtil.normalize(relativeParent)
+        return try {
+            fs.listImmediate(localRootPath, parentNorm).isNotEmpty()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // Soft-fail: prefer keep over wipe when we cannot inspect (NFR-SYNC-1).
+            true
+        }
     }
 
     /**

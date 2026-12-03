@@ -5,8 +5,9 @@ package ru.protolink.communicator.sync.engine
  * pass (live FAIL class: retrofit2.HttpException HTTP 500 mid parent-walk). Retry with
  * backoff, then soft-fail that parent/chunk so siblings still fill (NFR-SYNC-1).
  * Soft-fail empty ≠ proven-empty children — Force must not prune local descendants under
- * that parent (inventoryUnknownRels). Auth / 4xx stay hard. Root listing exhaustion stays
- * hard (empty inventory would prune all).
+ * that parent (inventoryUnknownRels). Successful HTTP 200 [] / stub-only names with a
+ * populated local parent are the same unknown class (Soft Ready wipe 2026-12-04).
+ * Auth / 4xx stay hard. Root listing exhaustion stays hard (empty inventory would prune all).
  */
 object SyncInventoryFetch {
     const val MAX_ATTEMPTS = 4

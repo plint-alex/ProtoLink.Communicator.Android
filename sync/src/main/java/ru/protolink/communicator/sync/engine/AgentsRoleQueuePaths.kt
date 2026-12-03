@@ -10,6 +10,9 @@ package ru.protolink.communicator.sync.engine
  *
  * Incident 2026-11-21: role-only exclude left `Agents/inbox` wipeable — mailbox queues are the
  * same Force class as role queues.
+ *
+ * Incident 2026-12-04: Soft Ready / empty stub inventory wiped AgentsRoot — Force prune protects
+ * the entire Agents tree (isUnderAgentsTree), and the whole roles tree matches Win.
  */
 object AgentsRoleQueuePaths {
     /** Open queues AgentTeam mutates live + done (Force throughput — evidence BFS unbounded). */
@@ -34,9 +37,8 @@ object AgentsRoleQueuePaths {
             if (i + 1 >= parts.size) return true
 
             if (parts[i + 1].equals("roles", ignoreCase = true)) {
-                if (i + 2 >= parts.size) return true
-                if (i + 3 >= parts.size) return true
-                return parts[i + 3].lowercase() in forceExcludedQueues
+                // Agents/roles and ALL descendants (queues, instructions, _shared) — Win parity.
+                return true
             }
 
             if (parts[i + 1].lowercase() in mailboxRoots) {
@@ -108,13 +110,14 @@ object AgentsRoleQueuePaths {
     }
 
     /**
-     * True when [relativePath] is an excluded-queue path/ancestor, or any [localRelativePaths]
-     * under it is (covers Protolink.ru wiping nested Agents roles/mailbox queues).
+     * True when [relativePath] is under the Agents tree, an excluded-queue path/ancestor,
+     * or any [localRelativePaths] under it is (covers Protolink.ru wiping nested Agents).
      */
     fun isForcePruneProtected(
         relativePath: String,
         localRelativePaths: Collection<String>? = null
     ): Boolean {
+        if (isUnderAgentsTree(relativePath)) return true
         if (matchesOpenQueueOrAgentsRolesAncestor(relativePath)) return true
         if (localRelativePaths == null) return false
         val norm = PathUtil.normalize(relativePath)
@@ -123,7 +126,7 @@ object AgentsRoleQueuePaths {
             val p = PathUtil.normalize(candidate)
             val under =
                 norm.isEmpty() || p == norm || p.startsWith(prefix)
-            under && matchesOpenQueueOrAgentsRolesAncestor(p)
+            under && (isUnderAgentsTree(p) || matchesOpenQueueOrAgentsRolesAncestor(p))
         }
     }
 }
