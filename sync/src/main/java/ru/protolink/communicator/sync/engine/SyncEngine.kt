@@ -572,6 +572,19 @@ class SyncEngine(
             coroutineContext.ensureActive()
             val path = PathUtil.normalize(a.entry.relativePath)
             val existingRemote = remoteByPath[path]
+            // PreferExisting/path matched a sibling, but meta already maps that RemoteId
+            // elsewhere — refuse create (null-and-fallthrough minted same-name siblings).
+            if (existingRemote != null &&
+                SyncMetaRemoteIdUniqueness.wouldCollapse(
+                    store.getAll(mapping.id), mapping.id, path, existingRemote.entry.id
+                )
+            ) {
+                android.util.Log.w(
+                    "ProtoLinkSync",
+                    "skip adopt+create $path: RemoteId ${existingRemote.entry.id} already backs another path"
+                )
+                continue
+            }
             // Meta incomplete but cloud already has this path: adopt id (and upload local edits).
             // Creating a duplicate aborts sync; skipping entirely never uploads Android Saves.
             if (existingRemote != null) {
@@ -722,15 +735,28 @@ class SyncEngine(
                     parentId, name, a.entry.isFolder, remoteInMapping, siblingCache
                 )
             }
-            if (reuse == null && !listingOk) {
+            val collapseReuse = reuse != null &&
+                SyncMetaRemoteIdUniqueness.wouldCollapse(
+                    store.getAll(mapping.id), mapping.id, path, reuse.id
+                )
+            val beforeCreate = SameNamedCloudSibling.decideMatchBeforeCreate(
+                reuse, listingOk, collapseReuse
+            )
+            if (beforeCreate == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) {
                 android.util.Log.w(
                     "ProtoLinkSync",
-                    "skip create $path: sibling listing failed under $parentId"
+                    if (collapseReuse) {
+                        "skip create $path: PreferExisting RemoteId ${reuse!!.id} already backs another path"
+                    } else {
+                        "skip create $path: sibling listing failed under $parentId"
+                    }
                 )
                 continue
             }
             try {
-                if (reuse != null) {
+                if (beforeCreate == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
+                    reuse != null
+                ) {
                     val id = reuse.id
                     if (!a.entry.isFolder) {
                         val bytes = fs.readFile(mapping.localRootPath, a.entry.relativePath)
@@ -2077,14 +2103,24 @@ class SyncEngine(
             val (reuse, listingOk) = resolveExistingSibling(
                 parentId, name, isFolder = false, emptyList(), siblingCache
             )
-            if (reuse == null && !listingOk) {
-                throw SyncException("Sibling listing failed; refused duplicate create.", relativePath = path)
-            }
-            if (reuse != null) {
-                remote.uploadFile(reuse.id, name, bytes, mimeOf(name))
-                reuse.id
-            } else {
-                remote.addFile(parentId, name, bytes, mimeOf(name))
+            val collapse = reuse != null &&
+                SyncMetaRemoteIdUniqueness.wouldCollapse(
+                    store.getAll(mapping.id), mapping.id, path, reuse.id
+                )
+            when (
+                SameNamedCloudSibling.decideMatchBeforeCreate(reuse, listingOk, collapse)
+            ) {
+                SameNamedCloudSibling.MatchBeforeCreateDecision.Skip ->
+                    throw SyncException(
+                        "Sibling listing failed or unsafe adopt; refused duplicate create.",
+                        relativePath = path
+                    )
+                SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt -> {
+                    remote.uploadFile(reuse!!.id, name, bytes, mimeOf(name))
+                    reuse.id
+                }
+                SameNamedCloudSibling.MatchBeforeCreateDecision.Create ->
+                    remote.addFile(parentId, name, bytes, mimeOf(name))
             }
         }
         store.upsert(
@@ -2165,8 +2201,18 @@ class SyncEngine(
                 val (reuseFolder, folderListingOk) = resolveExistingSibling(
                     parentId, name, isFolder = true, emptyList(), siblingCache
                 )
-                if (reuseFolder == null && !folderListingOk) continue
-                val id = if (reuseFolder != null) {
+                val collapseFolder = reuseFolder != null &&
+                    SyncMetaRemoteIdUniqueness.wouldCollapse(
+                        store.getAll(mapping.id), mapping.id, path, reuseFolder.id
+                    )
+                val folderDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
+                    reuseFolder, folderListingOk, collapseFolder
+                )
+                if (folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) continue
+                val id = if (
+                    folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
+                    reuseFolder != null
+                ) {
                     reuseFolder.id
                 } else {
                     remote.addFolder(parentId, name).also {
@@ -2206,8 +2252,20 @@ class SyncEngine(
                     val (reuseFile, fileListingOk) = resolveExistingSibling(
                         parentId, name, isFolder = false, emptyList(), siblingCache
                     )
-                    if (reuseFile == null && !fileListingOk) continue
-                    if (reuseFile != null) {
+                    val collapseFile = reuseFile != null &&
+                        SyncMetaRemoteIdUniqueness.wouldCollapse(
+                            store.getAll(mapping.id), mapping.id, path, reuseFile.id
+                        )
+                    val fileDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
+                        reuseFile, fileListingOk, collapseFile
+                    )
+                    if (fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) {
+                        continue
+                    }
+                    if (
+                        fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
+                        reuseFile != null
+                    ) {
                         remote.uploadFile(reuseFile.id, name, bytes, mimeOf(name))
                         reuseFile.id
                     } else {

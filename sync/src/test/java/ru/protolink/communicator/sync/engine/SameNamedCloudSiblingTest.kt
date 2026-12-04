@@ -70,4 +70,55 @@ class SameNamedCloudSiblingTest {
             )
         ).isNull()
     }
+
+    @Test
+    fun decideMatchBeforeCreate_preferExisting_adoptsWhenSafe() {
+        val sibling = RemoteEntry(
+            id = "77777777-7777-4777-8777-777777777777",
+            parentId = parent,
+            name = "docs",
+            isFolder = true,
+            updateTime = Instant.now()
+        )
+        assertThat(
+            SameNamedCloudSibling.decideMatchBeforeCreate(
+                sibling, listingOk = true, wouldCollapseIfAdopted = false
+            )
+        ).isEqualTo(SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt)
+    }
+
+    @Test
+    fun decideMatchBeforeCreate_preferExisting_collapse_refusesBlindCreate() {
+        val sibling = RemoteEntry(
+            id = "88888888-8888-4888-8888-888888888888",
+            parentId = parent,
+            name = "docs",
+            isFolder = true,
+            updateTime = Instant.now()
+        )
+        // Regression: WouldCollapse used to null PreferExisting then addFolder same name.
+        assertThat(
+            SameNamedCloudSibling.decideMatchBeforeCreate(
+                sibling, listingOk = true, wouldCollapseIfAdopted = true
+            )
+        ).isEqualTo(SameNamedCloudSibling.MatchBeforeCreateDecision.Skip)
+    }
+
+    @Test
+    fun decideMatchBeforeCreate_listingFailed_refusesBlindCreate() {
+        assertThat(
+            SameNamedCloudSibling.decideMatchBeforeCreate(
+                preferExisting = null, listingOk = false, wouldCollapseIfAdopted = false
+            )
+        ).isEqualTo(SameNamedCloudSibling.MatchBeforeCreateDecision.Skip)
+    }
+
+    @Test
+    fun decideMatchBeforeCreate_absentAndListingOk_allowsCreate() {
+        assertThat(
+            SameNamedCloudSibling.decideMatchBeforeCreate(
+                preferExisting = null, listingOk = true, wouldCollapseIfAdopted = false
+            )
+        ).isEqualTo(SameNamedCloudSibling.MatchBeforeCreateDecision.Create)
+    }
 }

@@ -10,6 +10,20 @@ import java.time.Instant
  */
 object SameNamedCloudSibling {
 
+    /**
+     * Match-before-create outcome. [MatchBeforeCreateDecision.Skip] must never fall through
+     * to addFolder/addFile — that minted same-name Cloud siblings after preferExisting +
+     * meta RemoteId collapse null-and-create (MyNotesFolder regrowth class).
+     */
+    enum class MatchBeforeCreateDecision {
+        /** No same-name sibling under parent; listing proved absence. */
+        Create,
+        /** Reuse preferExisting id (update/adopt into meta). */
+        Adopt,
+        /** Sibling exists but unsafe to adopt, or listing failed — refuse create. */
+        Skip
+    }
+
     fun preferExisting(
         parentId: String,
         displayName: String,
@@ -31,6 +45,26 @@ object SameNamedCloudSibling {
             if (best == null || comparePrefer(s, best) < 0) best = s
         }
         return best
+    }
+
+    /**
+     * Decide create vs adopt vs skip. When a same-name sibling exists but meta WouldCollapse
+     * blocks adopt, returns Skip — never Create (no blind same-name mint).
+     */
+    fun decideMatchBeforeCreate(
+        preferExisting: RemoteEntry?,
+        listingOk: Boolean,
+        wouldCollapseIfAdopted: Boolean
+    ): MatchBeforeCreateDecision {
+        if (preferExisting != null) {
+            return if (wouldCollapseIfAdopted) {
+                MatchBeforeCreateDecision.Skip
+            } else {
+                MatchBeforeCreateDecision.Adopt
+            }
+        }
+        if (!listingOk) return MatchBeforeCreateDecision.Skip
+        return MatchBeforeCreateDecision.Create
     }
 
     /** Newer updateTime wins; then smaller id. Returns &lt;0 when a is preferred over b. */
