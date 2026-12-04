@@ -55,6 +55,24 @@ class SameNamedCloudSiblingTest {
     }
 
     @Test
+    fun preferExisting_ignoresSameNameUnderDifferentParent() {
+        val wantedParent = "11111111-1111-4111-8111-111111111111"
+        val otherParent = "22222222-2222-4222-8222-222222222222"
+        val atRoot = RemoteEntry(
+            id = "33333333-3333-4333-8333-333333333333",
+            parentId = otherParent,
+            name = "docs",
+            isFolder = true,
+            updateTime = Instant.now()
+        )
+        assertThat(
+            SameNamedCloudSibling.preferExisting(
+                wantedParent, "docs", isFolder = true, listOf(atRoot)
+            )
+        ).isNull()
+    }
+
+    @Test
     fun preferExisting_skipsSyntheticFileName() {
         val id = "66666666-6666-4666-8666-666666666666"
         val synthetic = RemoteEntry(

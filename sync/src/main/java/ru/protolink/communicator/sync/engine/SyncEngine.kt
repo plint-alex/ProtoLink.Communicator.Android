@@ -548,8 +548,19 @@ class SyncEngine(
         for (r in renames) {
             coroutineContext.ensureActive()
             val newParentPath = PathUtil.parentOf(r.newRelativePath)
-            val newParentId = resolveParentId(mapping, newParentPath)
-                ?: mapping.cloudFolderId
+            // Missing nested parent meta → skip (do not hoist under map root / flatten-to-root).
+            val newParentId = SyncMetaRemoteIdUniqueness.resolveCreateParentId(
+                mapping.cloudFolderId,
+                newParentPath,
+                resolveParentId(mapping, newParentPath)
+            )
+            if (newParentId == null) {
+                android.util.Log.w(
+                    "ProtoLinkSync",
+                    "skip rename ${r.meta.relativePath} → ${r.newRelativePath}: missing parent '$newParentPath'"
+                )
+                continue
+            }
             if (newParentId != r.meta.parentRemoteId) {
                 remote.move(r.meta.remoteId, r.meta.parentRemoteId, newParentId)
             }
@@ -717,9 +728,19 @@ class SyncEngine(
             // (ADR sync-simple-win-reference). Force Download still uses pruneLocalAbsentFromRemote.
             val parentPath = PathUtil.parentOf(a.entry.relativePath)
             val parentPathNorm = PathUtil.normalize(parentPath)
-            val parentId = pendingCreatesByPath[parentPathNorm]
+            val parentResolved = pendingCreatesByPath[parentPathNorm]
                 ?: resolveParentId(mapping, parentPath)
-                ?: mapping.cloudFolderId
+            val parentId = SyncMetaRemoteIdUniqueness.resolveCreateParentId(
+                mapping.cloudFolderId, parentPath, parentResolved
+            )
+            if (parentId == null) {
+                // Missing parent meta — do not hoist under map root (flatten-to-root / wrong PreferExisting).
+                android.util.Log.w(
+                    "ProtoLinkSync",
+                    "skip create $path: missing parent '$parentPath'"
+                )
+                continue
+            }
             val name = PathUtil.nameOf(a.entry.relativePath)
             val (reuse, listingOk) = if (
                 pendingCreatesByPath.containsKey(parentPathNorm) || parentId in pendingCreateIds
@@ -2091,7 +2112,12 @@ class SyncEngine(
         val bytes = fs.readFile(mapping.localRootPath, path)
         val hash = ContentHashUtil.sha256Hex(bytes)
         val parentPath = PathUtil.parentOf(path)
-        val parentId = resolveParentId(mapping, parentPath) ?: mapping.cloudFolderId
+        val parentId = SyncMetaRemoteIdUniqueness.resolveCreateParentId(
+            mapping.cloudFolderId, parentPath, resolveParentId(mapping, parentPath)
+        ) ?: throw SyncException(
+            "Force upload skipped: missing parent meta for '$parentPath' (refused map-root hoist).",
+            relativePath = path
+        )
         val name = PathUtil.nameOf(path)
         val existing = store.getAll(mapping.id)
             .firstOrNull { PathUtil.normalize(it.relativePath) == path && !it.isFolder }
@@ -2192,7 +2218,16 @@ class SyncEngine(
             coroutineContext.ensureActive()
             val path = PathUtil.normalize(entry.relativePath)
             val parentPath = PathUtil.parentOf(path)
-            val parentId = resolveParentId(mapping, parentPath) ?: mapping.cloudFolderId
+            val parentId = SyncMetaRemoteIdUniqueness.resolveCreateParentId(
+                mapping.cloudFolderId, parentPath, resolveParentId(mapping, parentPath)
+            )
+            if (parentId == null) {
+                android.util.Log.w(
+                    "ProtoLinkSync",
+                    "ForcePush skip $path: missing parent '$parentPath'"
+                )
+                continue
+            }
             val name = PathUtil.nameOf(path)
             val existing = store.getAll(mapping.id)
                 .firstOrNull { PathUtil.normalize(it.relativePath) == path }
