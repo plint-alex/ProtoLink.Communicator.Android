@@ -1050,9 +1050,12 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.Top
     ) {
+        // Cap header height: on ADY-LX9 contents open, the title Row was measured ~1150px
+        // tall (icons centered at y≈837) and stole the LazyColumn weight budget (h=183).
         Row(
             Modifier
                 .fillMaxWidth()
+                .heightIn(max = 88.dp)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1081,7 +1084,8 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                 )
             }
             Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
+            // width(0)+weight: classic Row horizontal flex (avoid vertical weight ambiguity).
+            Column(Modifier.width(0.dp).weight(1f)) {
                 Text(
                     folderName,
                     fontWeight = FontWeight.SemiBold,
@@ -1350,10 +1354,10 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
         }
 
         // E9 / E9h: wide = Folders tree | details; narrow (<700dp) = tree XOR contents.
-        // 1.1.22 Box(weight)->Row->Column->LazyColumn(weight) still left LazyColumn h~183 on
-        // ADY-LX9 (empty mid-screen white; chrome crushed above bottom nav). Narrow panes
-        // must be **direct** ColumnScope weight children (Messenger fillMaxSize pattern);
-        // Row(weight) only for wide two-pane.
+        // 1.1.23 Column(weight)→LazyColumn(weight) still left LazyColumn h=183 on ADY-LX9:
+        // header Row expanded ~1150px (icons y≈837) and nested LazyColumn(weight) kept the
+        // list strip. Fix = header heightIn cap + Messenger Box(weight)→LazyColumn(fillMaxSize)
+        // (no nested LazyColumn weight). Tree keeps verticalScroll Column (already PASS).
         @Composable
         fun CloudFolderTreePane(paneModifier: Modifier) {
             Column(
@@ -1442,129 +1446,141 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
             }
         }
         @Composable
+        fun CloudContentsNameHeader() {
+            // AT-CE2 details header
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(igSurface)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Name",
+                    Modifier.weight(1f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF8E8E8E)
+                )
+                Text(
+                    "Type",
+                    Modifier.width(52.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF8E8E8E),
+                    textAlign = TextAlign.End
+                )
+                Text(
+                    "Size",
+                    Modifier.width(44.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF8E8E8E),
+                    textAlign = TextAlign.End
+                )
+                Text(
+                    "Date",
+                    Modifier.width(56.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF8E8E8E),
+                    textAlign = TextAlign.End
+                )
+            }
+            Divider(color = igBorder, thickness = 0.5.dp)
+        }
+        @Composable
         fun CloudContentsPane(paneModifier: Modifier) {
-            Column(paneModifier) {
-                // AT-PC2 / E9 preview pane when a CloudFile is open.
-                if (openFile != null) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 200.dp)
-                            .background(igSurface)
-                            .padding(12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val bytes = state.cloudPreviewBytes
-                        val err = state.cloudPreviewError
-                        when {
-                            bytes != null -> {
-                                val bmp = remember(bytes) {
-                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                }
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = openFile.name,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Fit
-                                    )
-                                } else {
-                                    Text(openFile.name, color = igAccent)
-                                }
-                            }
-                            err != null -> Text(err, color = Color(0xFF8E8E8E), fontSize = 13.sp)
-                            else -> CircularProgressIndicator(Modifier.size(28.dp), color = igAccent)
-                        }
-                    }
-                    Divider(color = igBorder, thickness = 0.5.dp)
-                }
-
-                // AT-CE2 details header
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(igSurface)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Name",
-                        Modifier.weight(1f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF8E8E8E)
-                    )
-                    Text(
-                        "Type",
-                        Modifier.width(52.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF8E8E8E),
-                        textAlign = TextAlign.End
-                    )
-                    Text(
-                        "Size",
-                        Modifier.width(44.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF8E8E8E),
-                        textAlign = TextAlign.End
-                    )
-                    Text(
-                        "Date",
-                        Modifier.width(56.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF8E8E8E),
-                        textAlign = TextAlign.End
-                    )
-                }
-                Divider(color = igBorder, thickness = 0.5.dp)
-
-                if (state.cloudItems.isEmpty()) {
-                    Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(horizontal = 24.dp)
+            // Messenger pattern: weight Box owns viewport; LazyColumn fillMaxSize (no nested weight).
+            Box(paneModifier) {
+                if (state.cloudItems.isEmpty() && openFile == null) {
+                    Column(Modifier.fillMaxSize()) {
+                        CloudContentsNameHeader()
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Cloud, null, Modifier.size(48.dp), tint = Color(0xFFDBDBDB))
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                when {
-                                    isSharedListing ->
-                                        ru.protolink.communicator.util.ShareSheetCloudStrings.emptySharedTitle(lang)
-                                    isSharedByMeListing ->
-                                        ru.protolink.communicator.util.ShareSheetCloudStrings.emptySharedByMeTitle(lang)
-                                    isRecentListing ->
-                                        ru.protolink.communicator.util.ShareSheetCloudStrings.emptyRecentTitle(lang)
-                                    else ->
-                                        ru.protolink.communicator.util.ShareSheetCloudStrings.emptyFolderTitle(lang)
-                                },
-                                color = igAccent,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                when {
-                                    isSharedListing ->
-                                        ru.protolink.communicator.util.ShareSheetCloudStrings.emptySharedBody(lang)
-                                    isSharedByMeListing ->
-                                        ru.protolink.communicator.util.ShareSheetCloudStrings.emptySharedByMeBody(lang)
-                                    isRecentListing ->
-                                        ru.protolink.communicator.util.ShareSheetCloudStrings.emptyRecentBody(lang)
-                                    else ->
-                                        ru.protolink.communicator.util.ShareSheetCloudStrings.emptyFolderBody(lang)
-                                },
-                                color = Color(0xFF8E8E8E),
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            ) {
+                                Icon(Icons.Default.Cloud, null, Modifier.size(48.dp), tint = Color(0xFFDBDBDB))
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    when {
+                                        isSharedListing ->
+                                            ru.protolink.communicator.util.ShareSheetCloudStrings.emptySharedTitle(lang)
+                                        isSharedByMeListing ->
+                                            ru.protolink.communicator.util.ShareSheetCloudStrings.emptySharedByMeTitle(lang)
+                                        isRecentListing ->
+                                            ru.protolink.communicator.util.ShareSheetCloudStrings.emptyRecentTitle(lang)
+                                        else ->
+                                            ru.protolink.communicator.util.ShareSheetCloudStrings.emptyFolderTitle(lang)
+                                    },
+                                    color = igAccent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    when {
+                                        isSharedListing ->
+                                            ru.protolink.communicator.util.ShareSheetCloudStrings.emptySharedBody(lang)
+                                        isSharedByMeListing ->
+                                            ru.protolink.communicator.util.ShareSheetCloudStrings.emptySharedByMeBody(lang)
+                                        isRecentListing ->
+                                            ru.protolink.communicator.util.ShareSheetCloudStrings.emptyRecentBody(lang)
+                                        else ->
+                                            ru.protolink.communicator.util.ShareSheetCloudStrings.emptyFolderBody(lang)
+                                    },
+                                    color = Color(0xFF8E8E8E),
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 } else {
-                    // Direct weight Column pane: LazyColumn takes remainder under Name chrome.
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        // AT-PC2 / E9 preview pane when a CloudFile is open.
+                        if (openFile != null) {
+                            item(key = "cloud-preview") {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 120.dp, max = 200.dp)
+                                        .background(igSurface)
+                                        .padding(12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val bytes = state.cloudPreviewBytes
+                                    val err = state.cloudPreviewError
+                                    when {
+                                        bytes != null -> {
+                                            val bmp = remember(bytes) {
+                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                            }
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = openFile.name,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Fit
+                                                )
+                                            } else {
+                                                Text(openFile.name, color = igAccent)
+                                            }
+                                        }
+                                        err != null -> Text(err, color = Color(0xFF8E8E8E), fontSize = 13.sp)
+                                        else -> CircularProgressIndicator(Modifier.size(28.dp), color = igAccent)
+                                    }
+                                }
+                                Divider(color = igBorder, thickness = 0.5.dp)
+                            }
+                        }
+                        stickyHeader(key = "cloud-name-header") {
+                            CloudContentsNameHeader()
+                        }
                         items(state.cloudItems, key = { it.id }) { item ->
                             val mapped = mappedIds.contains(item.id)
                             val showMenu = itemMenuId == item.id && !item.isVirtualEntry
@@ -1744,7 +1760,7 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                 CloudFolderTreePane(Modifier.weight(1f).fillMaxWidth())
             }
             showContentsPanel -> {
-                // Direct weight Column — not Box->Row->Column (1.1.22 residual h~183).
+                // Messenger: Box(weight) + LazyColumn(fillMaxSize); header height capped above.
                 CloudContentsPane(Modifier.weight(1f).fillMaxWidth())
             }
         }

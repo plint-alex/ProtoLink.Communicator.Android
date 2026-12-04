@@ -62,11 +62,11 @@ class ChatBackgroundThemeContractTest {
     }
 
     /**
-     * CLOUD_LISTING_DIVERGE_FOLDER_SET: MyNotesFolder LazyColumn must sit under a direct
-     * ColumnScope weight Column (not Box→Row→Column nest that left h≈183 on 1.1.22).
+     * CLOUD_LISTING_DIVERGE_FOLDER_SET: after 1.1.23 nested LazyColumn(weight) still h=183,
+     * contents must use Messenger Box(weight)→LazyColumn(fillMaxSize) + capped title Row.
      */
     @Test
-    fun cloudScreen_narrowContents_isDirectWeightColumn() {
+    fun cloudScreen_narrowContents_isBoxWeightLazyFillMaxSize() {
         val text = screensKt()
         val cloud = Regex("""fun CloudScreen\([\s\S]*?^\}""", RegexOption.MULTILINE)
             .find(text)
@@ -77,8 +77,16 @@ class ChatBackgroundThemeContractTest {
             cloud.contains("CloudContentsPane(Modifier.weight(1f).fillMaxWidth())")
         )
         assertTrue(
-            "Must not keep the 1.1.22 Box(weight)→Row nest for remaining viewport",
-            !cloud.contains("Box(Modifier.weight(1f).fillMaxWidth())")
+            "Contents list must use LazyColumn(Modifier.fillMaxSize()) (Messenger pattern)",
+            cloud.contains("LazyColumn(Modifier.fillMaxSize())")
+        )
+        assertTrue(
+            "Must not nest LazyColumn(Modifier.weight(1f)) inside Cloud contents",
+            !cloud.contains("LazyColumn(Modifier.weight(1f).fillMaxWidth())")
+        )
+        assertTrue(
+            "Title Row must cap height so it cannot steal the list viewport",
+            cloud.contains("heightIn(max = 88.dp)")
         )
         assertTrue(
             "Map/unmap chrome must stay above the weight pane (comment gate)",

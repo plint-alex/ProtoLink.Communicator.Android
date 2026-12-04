@@ -4,15 +4,15 @@ package ru.protolink.communicator.util
  * E9h pure helpers: narrow Cloud shell (&lt;700dp) shows Folders tree XOR contents.
  * Wide (≥700) keeps E9e two-panel. Parity with Win CloudView.CompactBreakpoint = 700.
  *
- * Shell chrome (Screens Cloud tab): narrow tree XOR contents panes must be **direct**
- * ColumnScope [weight] children of the Cloud Column (Messenger-style). A Box(weight)→
- * Row→Column→LazyColumn(weight) nest still left LazyColumn h≈183 on ADY-LX9 after 1.1.22
- * (empty mid-screen white; CLOUD_LISTING_DIVERGE_FOLDER_SET under MyNotesFolder). Wide
- * keeps Row(weight) for two-pane. Map/unmap chrome stays **above** the weight pane.
+ * Shell chrome (Screens Cloud tab): after 1.1.21–1.1.23 LazyColumn(weight) tips still left
+ * h=183 on ADY-LX9, the contents viewport must be Messenger-style **Box(weight) →
+ * LazyColumn(fillMaxSize)** (no nested LazyColumn weight). Cap the Cloud title Row with
+ * heightIn so it cannot steal the weight budget (a11y had icons centered at y≈837). Tree
+ * keeps verticalScroll Column. Map/unmap stay above the weight pane. Wide keeps Row(weight).
  */
 object CloudNarrowShell {
-    /** Layout contract: narrow contents list uses a direct weight Column, not Box→Row nest. */
-    const val NARROW_CONTENTS_DIRECT_WEIGHT_COLUMN = true
+    /** Layout contract: narrow contents = Box(weight) + LazyColumn(fillMaxSize). */
+    const val NARROW_CONTENTS_BOX_WEIGHT_LAZY_FILL = true
     const val COMPACT_BREAKPOINT_DP = 700
 
     enum class Panel {
