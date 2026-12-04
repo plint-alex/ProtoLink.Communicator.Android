@@ -60,4 +60,25 @@ class ChatBackgroundThemeContractTest {
                 || text.contains(".background(TgChatBg)")
         )
     }
+
+    /**
+     * CLOUD_LISTING_DIVERGE_FOLDER_SET: MyNotesFolder LazyColumn must sit under a direct
+     * ColumnScope weight Box (not only a nested Row(weight) chain).
+     */
+    @Test
+    fun cloudScreen_remainingViewport_isDirectWeightBox() {
+        val text = screensKt()
+        val cloud = Regex("""fun CloudScreen\([\s\S]*?^\}""", RegexOption.MULTILINE)
+            .find(text)
+            ?.value
+            ?: text
+        assertTrue(
+            "CloudScreen must own remaining height via Box(Modifier.weight(1f).fillMaxWidth())",
+            cloud.contains("Box(Modifier.weight(1f).fillMaxWidth())")
+        )
+        assertTrue(
+            "Map/unmap chrome must stay above the weight Box (comment gate)",
+            cloud.contains("Map / unmap above the remaining-height Box")
+        )
+    }
 }

@@ -1046,7 +1046,10 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
         narrowPanel = CloudNarrowShell.afterBackToTree()
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Top
+    ) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1312,19 +1315,54 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
             }
         }
 
+        // Map / unmap above the remaining-height Box so LazyColumn keeps the viewport
+        // (1.1.21 nested map CTA inside the weight pane left only ~129px for kids).
+        if (showContentsPanel && (canMap || (currentId != null && mappedIds.contains(currentId)))) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (canMap) {
+                    TextButton(onClick = { pickTreeForCurrentMap.launch(null) }) {
+                        Icon(Icons.Default.Link, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(MapLocalFolderStrings.mapThisFolder(lang))
+                    }
+                }
+                if (currentId != null && mappedIds.contains(currentId)) {
+                    TextButton(onClick = { vm.unmapFolder(currentId) }) {
+                        Text(ru.protolink.communicator.util.ShareSheetCloudStrings.unmap(lang))
+                    }
+                }
+            }
+        }
+        if (showContentsPanel && showBrowseOnlyHint) {
+            Text(
+                ru.protolink.communicator.util.ShareSheetCloudStrings.browseOnlyHint(lang),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                fontSize = 13.sp,
+                color = Color(0xFF8E8E8E)
+            )
+        }
+
         // E9 / E9h: wide = Folders tree | details; narrow (&lt;700dp) = tree XOR contents.
-        // weight(1f) — NOT fillMaxSize(): a fillMaxSize Row inside this Column overflows the
-        // header/CTA/breadcrumb siblings and clips the contents LazyColumn to ~1 row
-        // (CLOUD_LISTING_DIVERGE_FOLDER_SET: Ready count=12 while a11y paints only Protolink.ru).
-        Row(Modifier.weight(1f).fillMaxWidth()) {
+        // Remaining height MUST be a direct ColumnScope weight Box. Nested
+        // Row(weight)→Column(fillMaxHeight)→LazyColumn(weight) on 1.1.21 still left
+        // LazyColumn h≈129 on ADY-LX9 (header strip floated mid-screen; map+name ate the
+        // ~400px weight budget). Box(weight) owns the viewport; Row only splits wide panes.
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Row(Modifier.fillMaxSize()) {
             if (showTreePanel) {
                 Column(
                     Modifier
                         .then(
-                            if (isNarrowShell) Modifier.weight(1f).fillMaxWidth()
-                            else Modifier.width(168.dp)
+                            if (showContentsPanel) Modifier.width(168.dp).fillMaxHeight()
+                            else Modifier.fillMaxSize()
                         )
-                        .fillMaxHeight()
                         .background(igSurface)
                         .verticalScroll(rememberScrollState())
                 ) {
@@ -1419,7 +1457,12 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
             }
 
             if (showContentsPanel) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
+            Column(
+                Modifier.then(
+                    if (showTreePanel) Modifier.weight(1f).fillMaxHeight()
+                    else Modifier.fillMaxSize()
+                )
+            ) {
                 // AT-PC2 / E9 preview pane when a CloudFile is open.
                 if (openFile != null) {
                     Box(
@@ -1453,39 +1496,6 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                         }
                     }
                     Divider(color = igBorder, thickness = 0.5.dp)
-                }
-
-                if (canMap || (currentId != null && mappedIds.contains(currentId))) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (canMap) {
-                            TextButton(onClick = { pickTreeForCurrentMap.launch(null) }) {
-                                Icon(Icons.Default.Link, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(MapLocalFolderStrings.mapThisFolder(lang))
-                            }
-                        }
-                        if (currentId != null && mappedIds.contains(currentId)) {
-                            TextButton(onClick = { vm.unmapFolder(currentId) }) {
-                                Text(ru.protolink.communicator.util.ShareSheetCloudStrings.unmap(lang))
-                            }
-                        }
-                    }
-                }
-
-                if (showBrowseOnlyHint) {
-                    Text(
-                        ru.protolink.communicator.util.ShareSheetCloudStrings.browseOnlyHint(lang),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        fontSize = 13.sp,
-                        color = Color(0xFF8E8E8E)
-                    )
                 }
 
                 // AT-CE2 details header
@@ -1531,7 +1541,7 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                 Divider(color = igBorder, thickness = 0.5.dp)
 
                 if (state.cloudItems.isEmpty()) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(horizontal = 24.dp)
@@ -1572,8 +1582,7 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                         }
                     }
                 } else {
-                    // weight — fillMaxSize LazyColumn inside Column was measured to one row
-                    // after the parent Row overflow clip (MyNotesFolder Ready=12 → paint=1).
+                    // Box(weight) parent gives bounded height; LazyColumn fills remainder under chrome.
                     LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                         items(state.cloudItems, key = { it.id }) { item ->
                             val mapped = mappedIds.contains(item.id)
@@ -1736,7 +1745,8 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                 }
             }
             } // showContentsPanel
-        }
+            } // Row panes
+        } // Box remaining viewport
     }
 
     ProtoLinkShareSheetHost(vm = vm, state = state, lang = lang)
