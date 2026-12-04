@@ -231,17 +231,7 @@ data class MessageItem(
     val timeLabel: String get() = ru.protolink.communicator.util.ChatTime.formatTime(timestampMillis)
     val dayLabel: String get() = ru.protolink.communicator.util.ChatTime.formatDayLabel(timestampMillis)
     val showFailedActions: Boolean get() = mine && deliveryStatus == DeliveryStatus.Failed
-    val showTicks: Boolean
-        get() = mine && deliveryStatus != DeliveryStatus.Uploading
-            && deliveryStatus != DeliveryStatus.Sending
-            && deliveryStatus != DeliveryStatus.Failed
-    val ticksText: String
-        get() = when (deliveryStatus) {
-            DeliveryStatus.Uploading, DeliveryStatus.Sending, DeliveryStatus.Failed -> ""
-            DeliveryStatus.Read -> "✓✓"
-            DeliveryStatus.Sent -> "✓"
-        }
-    val ticksRead: Boolean get() = deliveryStatus == DeliveryStatus.Read
+    // MS1: no per-message ✓/✓✓ chrome — unread/status stays on Chats; DeliveryStatus.Read still drives receipts.
 }
 data class NoteTreeRow(
     val documentId: String,
