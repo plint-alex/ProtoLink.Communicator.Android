@@ -1315,7 +1315,7 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
             }
         }
 
-        // Map / unmap above the remaining-height Box so LazyColumn keeps the viewport
+        // Map / unmap above the remaining-height pane so LazyColumn keeps the viewport
         // (1.1.21 nested map CTA inside the weight pane left only ~129px for kids).
         if (showContentsPanel && (canMap || (currentId != null && mappedIds.contains(currentId)))) {
             Row(
@@ -1349,23 +1349,18 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
             )
         }
 
-        // E9 / E9h: wide = Folders tree | details; narrow (&lt;700dp) = tree XOR contents.
-        // Remaining height MUST be a direct ColumnScope weight Box. Nested
-        // Row(weight)→Column(fillMaxHeight)→LazyColumn(weight) on 1.1.21 still left
-        // LazyColumn h≈129 on ADY-LX9 (header strip floated mid-screen; map+name ate the
-        // ~400px weight budget). Box(weight) owns the viewport; Row only splits wide panes.
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            Row(Modifier.fillMaxSize()) {
-            if (showTreePanel) {
-                Column(
-                    Modifier
-                        .then(
-                            if (showContentsPanel) Modifier.width(168.dp).fillMaxHeight()
-                            else Modifier.fillMaxSize()
-                        )
-                        .background(igSurface)
-                        .verticalScroll(rememberScrollState())
-                ) {
+        // E9 / E9h: wide = Folders tree | details; narrow (<700dp) = tree XOR contents.
+        // 1.1.22 Box(weight)->Row->Column->LazyColumn(weight) still left LazyColumn h~183 on
+        // ADY-LX9 (empty mid-screen white; chrome crushed above bottom nav). Narrow panes
+        // must be **direct** ColumnScope weight children (Messenger fillMaxSize pattern);
+        // Row(weight) only for wide two-pane.
+        @Composable
+        fun CloudFolderTreePane(paneModifier: Modifier) {
+            Column(
+                paneModifier
+                    .background(igSurface)
+                    .verticalScroll(rememberScrollState())
+            ) {
                     Text(
                         ru.protolink.communicator.util.ShareSheetCloudStrings.foldersTree(lang),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1444,25 +1439,11 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                             }
                         }
                     }
-                }
-                if (showContentsPanel) {
-                    Divider(
-                        color = igBorder,
-                        thickness = 0.5.dp,
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .width(0.5.dp)
-                    )
-                }
             }
-
-            if (showContentsPanel) {
-            Column(
-                Modifier.then(
-                    if (showTreePanel) Modifier.weight(1f).fillMaxHeight()
-                    else Modifier.fillMaxSize()
-                )
-            ) {
+        }
+        @Composable
+        fun CloudContentsPane(paneModifier: Modifier) {
+            Column(paneModifier) {
                 // AT-PC2 / E9 preview pane when a CloudFile is open.
                 if (openFile != null) {
                     Box(
@@ -1582,7 +1563,7 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                         }
                     }
                 } else {
-                    // Box(weight) parent gives bounded height; LazyColumn fills remainder under chrome.
+                    // Direct weight Column pane: LazyColumn takes remainder under Name chrome.
                     LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                         items(state.cloudItems, key = { it.id }) { item ->
                             val mapped = mappedIds.contains(item.id)
@@ -1744,9 +1725,29 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                     }
                 }
             }
-            } // showContentsPanel
-            } // Row panes
-        } // Box remaining viewport
+        }
+        when {
+            showTreePanel && showContentsPanel -> {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    CloudFolderTreePane(Modifier.width(168.dp).fillMaxHeight())
+                    Divider(
+                        color = igBorder,
+                        thickness = 0.5.dp,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(0.5.dp)
+                    )
+                    CloudContentsPane(Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+            showTreePanel -> {
+                CloudFolderTreePane(Modifier.weight(1f).fillMaxWidth())
+            }
+            showContentsPanel -> {
+                // Direct weight Column — not Box->Row->Column (1.1.22 residual h~183).
+                CloudContentsPane(Modifier.weight(1f).fillMaxWidth())
+            }
+        }
     }
 
     ProtoLinkShareSheetHost(vm = vm, state = state, lang = lang)

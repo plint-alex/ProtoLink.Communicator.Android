@@ -14,6 +14,7 @@ class CloudNarrowShellTest {
         assertThat(CloudNarrowShell.isNarrow(700f)).isFalse()
         assertThat(CloudNarrowShell.isNarrow(1200)).isFalse()
         assertThat(CloudNarrowShell.COMPACT_BREAKPOINT_DP).isEqualTo(700)
+        assertThat(CloudNarrowShell.NARROW_CONTENTS_DIRECT_WEIGHT_COLUMN).isTrue()
     }
 
     @Test
