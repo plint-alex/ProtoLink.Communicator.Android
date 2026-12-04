@@ -6,6 +6,12 @@ object CloudCodes {
     const val CLOUD_FILE = "CloudFile"
     const val NAME_TYPE_ID = "00010003-0000-0000-0000-000000000000"
     const val MIME_TYPE_ID = "00010012-0000-0000-0000-000000000000"
+
+    /** Api seed kind parent root (CloudTreeSeedIds.RootKindEntityId) — Win GetMyCloudRoots. */
+    const val ROOT_KIND_ENTITY_ID = "b0000005-0000-4000-8000-000000000011"
+
+    /** Api seed kind parent folder (CloudTreeSeedIds.FolderKindEntityId). */
+    const val FOLDER_KIND_ENTITY_ID = "b0000005-0000-4000-8000-000000000012"
 }
 
 object SystemEntities {

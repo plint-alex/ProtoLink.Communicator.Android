@@ -5,15 +5,29 @@ import ru.protolink.communicator.data.CloudCodes
 /**
  * Win-parity multi-CloudRoot pick (Windows Navigation.CloudRootSelection).
  *
- * Live FAIL ANDROID_SOFTREADY_EMPTY_LISTING: under-user GetEntities take=200 crowns an
- * empty junk CloudRoot on page 1 while healthy AT root (kids present) sits on page 2+.
- * Callers must page under-user fully, then pick here — never firstOrNull on a single page.
+ * Live FAIL ANDROID_SOFTREADY_EMPTY_LISTING / CLOUD_LISTING_DIVERGE_FOLDER_SET: under-user
+ * GetEntities buries healthy CloudRoot (kids present) while empty self-parented ghosts
+ * (MainParentId=Id) mint via create-on-incomplete-page or wizard-newest and stick as My Cloud.
+ * Callers must page under-user + merge kind-parent roots, then pick here — never firstOrNull
+ * on a single page and never crown newest empty twin.
  */
 object CloudRootSelection {
     data class Candidate(
         val id: String,
-        val creationTime: String? = null
+        val creationTime: String? = null,
+        /** Api MainParentId — user-owned My Cloud has MainParentId=user; ghosts often self. */
+        val mainParentId: String? = null
     )
+
+    /**
+     * True when [mainParentId] names a real parent other than the root itself
+     * (canonical My Cloud under the user — not a self-parented Drive/ghost twin).
+     */
+    fun isNonSelfParentedCloudRoot(rootId: String, mainParentId: String?): Boolean {
+        val mp = mainParentId?.trim().orEmpty()
+        if (mp.isEmpty()) return false
+        return !mp.equals(rootId.trim(), ignoreCase = true)
+    }
 
     /**
      * Prefer a CloudRoot that is not a sync-mapping target; then earliest creationTime; then id.
@@ -41,8 +55,10 @@ object CloudRootSelection {
      * children so an empty first-page twin / keep-data LastOpen cannot become My Cloud while
      * Api kids live under another CloudRoot.
      *
-     * Preferred (LastOpen) is kept only when it has folder kids (>0) or counts are unavailable;
+     * Preferred (LastOpen) is kept only when it has folder kids (>0) or nothing else is richer;
      * an empty preferred loses to a richer pool member (ANDROID_SOFTREADY_EMPTY_LISTING).
+     * When counts are unavailable/all-zero, prefer non-self-parented (MainParentId≠Id) over
+     * self-parented ghosts so sticky empty LastOpen cannot crown 5c33/ba92/3e5a over 8aec.
      */
     fun pickCanonicalPreferringRichness(
         roots: List<Candidate>,
@@ -53,29 +69,36 @@ object CloudRootSelection {
         val pool = preferredPool(roots, mappedCloudFolderIds) ?: return null
         val pref = preferredId?.trim().orEmpty()
         val prefInPool = pref.isNotEmpty() && pool.any { it.id.equals(pref, ignoreCase = true) }
+        val hasCounts = folderChildCountByRemoteId.isNotEmpty()
         if (prefInPool) {
-            if (folderChildCountByRemoteId.isEmpty()) {
-                return pool.first { it.id.equals(pref, ignoreCase = true) }.id
+            if (!hasCounts) {
+                return preferNonSelfThenEarliest(pool, preferredId = pref).id
             }
             val prefCount = folderChildCountByRemoteId[pref.lowercase()] ?: 0
             val maxOther = pool
                 .filterNot { it.id.equals(pref, ignoreCase = true) }
                 .maxOfOrNull { folderChildCountByRemoteId[it.id.lowercase()] ?: 0 }
                 ?: 0
-            // Keep LastOpen when it has content, or when nothing else is richer.
-            if (prefCount > 0 || maxOther <= prefCount) {
+            // Keep LastOpen when it has content, or when nothing else is richer by count.
+            if (prefCount > 0 || maxOther < prefCount) {
                 return pool.first { it.id.equals(pref, ignoreCase = true) }.id
             }
-            // Empty preferred + richer sibling → fall through to richness sort.
+            if (maxOther > prefCount) {
+                // Empty preferred + richer sibling → fall through to richness sort.
+            } else {
+                // All measured zero / tie — do not keep empty self-parented LastOpen ghost.
+                return preferNonSelfThenEarliest(pool, preferredId = pref).id
+            }
         }
-        if (folderChildCountByRemoteId.isEmpty()) {
-            return pool.sortedWith(earliestCreationThenId).first().id
+        if (!hasCounts) {
+            return preferNonSelfThenEarliest(pool, preferredId = null).id
         }
         return pool
             .sortedWith(
                 compareByDescending<Candidate> {
                     folderChildCountByRemoteId[it.id.lowercase()] ?: 0
                 }
+                    .thenByDescending { isNonSelfParentedCloudRoot(it.id, it.mainParentId) }
                     .thenBy { creationSortKey(it.creationTime) }
                     .thenBy { it.id.lowercase() }
             )
@@ -99,23 +122,47 @@ object CloudRootSelection {
     }
 
     /**
-     * Parent CloudRoot for E6 create-then-map: among non-mapped roots prefer the newest
-     * (healthy AT root tends to be newer than a legacy Drive-style duplicate).
+     * Parent CloudRoot for E6 create-then-map. Does **not** use LastOpen / newest.
+     * When any candidate is non-self-parented, restrict to that pool (Win tip 1.1.25 AT-MAP-2);
+     * then richness, then earliest. Newest-empty ghosts must never overwrite My Cloud.
      */
     fun pickWizardCreateParentRoot(
         roots: List<Candidate>,
-        mappedCloudFolderIds: Set<String> = emptySet()
+        mappedCloudFolderIds: Set<String> = emptySet(),
+        folderChildCountByRemoteId: Map<String, Int> = emptyMap(),
+        retainedCanonicalId: String? = null
     ): String? {
-        val pool = preferredPool(roots, mappedCloudFolderIds) ?: return null
-        return pool
-            .sortedWith(
-                compareByDescending<Candidate> {
-                    // Newest first; blank creation sorts last (empty string < ISO dates).
-                    it.creationTime?.trim().orEmpty()
-                }.thenBy { it.id.lowercase() }
-            )
-            .first()
-            .id
+        val cleaned = preferredPool(roots, mappedCloudFolderIds) ?: return null
+        var pool = cleaned
+        val owned = pool.filter { isNonSelfParentedCloudRoot(it.id, it.mainParentId) }
+        if (owned.isNotEmpty()) {
+            pool = owned
+            return pool
+                .sortedWith(
+                    compareByDescending<Candidate> {
+                        folderChildCountByRemoteId[it.id.lowercase()] ?: 0
+                    }
+                        .thenBy { creationSortKey(it.creationTime) }
+                        .thenBy { it.id.lowercase() }
+                )
+                .first()
+                .id
+        }
+        // Legacy: no MainParentId on candidates — earliest + optional retained heal.
+        val earliest = pool.sortedWith(earliestCreationThenId).first().id
+        val retained = retainedCanonicalId?.trim().orEmpty()
+        if (retained.isEmpty() ||
+            retained.equals(earliest, ignoreCase = true) ||
+            pool.none { it.id.equals(retained, ignoreCase = true) }
+        ) {
+            return earliest
+        }
+        if (!folderChildCountByRemoteId.containsKey(earliest.lowercase())) return earliest
+        val earliestCount = folderChildCountByRemoteId[earliest.lowercase()] ?: 0
+        if (earliestCount == 0) return earliest
+        val retainedCount = folderChildCountByRemoteId[retained.lowercase()]
+        if (retainedCount != null && retainedCount > earliestCount) return retained
+        return earliest
     }
 
     fun isCloudRootCode(code: String?): Boolean =
@@ -150,6 +197,43 @@ object CloudRootSelection {
         listedFolderId: String,
         knownCloudRootIds: Set<String>?
     ): Boolean = isKnownCloudRoot(listedFolderId, knownCloudRootIds)
+
+    /**
+     * After Ready paint of 0 kids on a known CloudRoot while duplicates exist, re-resolve
+     * may move My Cloud off an empty twin (CLOUD_LISTING_DIVERGE_FOLDER_SET).
+     */
+    fun shouldHealEmptyCloudRootListing(
+        listedFolderId: String,
+        listedItemCount: Int,
+        knownCloudRootIds: Set<String>,
+        richerCanonicalId: String?
+    ): Boolean {
+        if (listedItemCount > 0) return false
+        if (knownCloudRootIds.size <= 1) return false
+        if (!isKnownCloudRoot(listedFolderId, knownCloudRootIds)) return false
+        val richer = richerCanonicalId?.trim().orEmpty()
+        if (richer.isEmpty()) return false
+        return !richer.equals(listedFolderId, ignoreCase = true)
+    }
+
+    private fun preferNonSelfThenEarliest(
+        pool: List<Candidate>,
+        preferredId: String?
+    ): Candidate {
+        val owned = pool.filter { isNonSelfParentedCloudRoot(it.id, it.mainParentId) }
+        val use = if (owned.isNotEmpty()) owned else pool
+        val pref = preferredId?.trim().orEmpty()
+        if (pref.isNotEmpty() &&
+            use.any { it.id.equals(pref, ignoreCase = true) } &&
+            (owned.isEmpty() || isNonSelfParentedCloudRoot(
+                pref,
+                use.first { it.id.equals(pref, ignoreCase = true) }.mainParentId
+            ))
+        ) {
+            return use.first { it.id.equals(pref, ignoreCase = true) }
+        }
+        return use.sortedWith(earliestCreationThenId).first()
+    }
 
     private fun preferredPool(
         roots: List<Candidate>,

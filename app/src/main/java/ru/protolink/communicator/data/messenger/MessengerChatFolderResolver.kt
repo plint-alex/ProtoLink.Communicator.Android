@@ -102,9 +102,39 @@ class MessengerChatFolderResolver(
     }
 
     private suspend fun ensureCloudRoot(ownerUserId: String): String {
-        // Page under-user fully — take=50/200 firstOrNull crowns empty junk CloudRoots while
-        // healthy AT root (Chats parent) sits on later pages (ANDROID_SOFTREADY_EMPTY_LISTING class).
-        val roots = ArrayList<CloudRootSelection.Candidate>()
+        // Win-parity: kind-parent merge + page under-user fully; MainParentId for non-self prefer.
+        val byId = LinkedHashMap<String, CloudRootSelection.Candidate>()
+        fun absorb(id: String, creationTime: String?, mainParentId: String?) {
+            val key = id.lowercase()
+            val next = CloudRootSelection.Candidate(id, creationTime, mainParentId)
+            val prev = byId[key]
+            if (prev == null) byId[key] = next
+            else if (prev.mainParentId.isNullOrBlank() && !mainParentId.isNullOrBlank()) {
+                byId[key] = prev.copy(mainParentId = mainParentId)
+            }
+        }
+        runCatching {
+            var skip = 0
+            while (skip <= 5_000) {
+                val kindRoots = api.getEntities(
+                    GetEntitiesRequest(
+                        parentIds = listOf(
+                            CloudCodes.ROOT_KIND_ENTITY_ID,
+                            CloudCodes.FOLDER_KIND_ENTITY_ID,
+                            ownerUserId
+                        ),
+                        parentIdsMatchAny = false,
+                        includeValues = false,
+                        skip = skip,
+                        take = 200
+                    )
+                )
+                if (kindRoots.isEmpty()) break
+                for (e in kindRoots) absorb(e.id, e.creationTime, e.mainParentId)
+                if (kindRoots.size < 200) break
+                skip += 200
+            }
+        }
         var skip = 0
         val pageSize = 200
         while (skip <= 5_000) {
@@ -119,12 +149,12 @@ class MessengerChatFolderResolver(
             if (underUser.isEmpty()) break
             for (e in underUser) {
                 if (!e.code.equals(CloudCodes.CLOUD_ROOT, ignoreCase = true)) continue
-                roots.add(CloudRootSelection.Candidate(e.id, e.creationTime))
+                absorb(e.id, e.creationTime, e.mainParentId)
             }
             if (underUser.size < pageSize) break
             skip += pageSize
         }
-        val distinct = roots.distinctBy { it.id.lowercase() }
+        val distinct = byId.values.toList()
         if (distinct.isEmpty()) {
             val created = api.addEntity(
                 AddEntityRequest(code = CloudCodes.CLOUD_ROOT, parentIds = listOf(ownerUserId))
@@ -148,7 +178,7 @@ class MessengerChatFolderResolver(
                             take = CloudInteractiveListing.PAGE_SIZE
                         )
                     )
-                }.getOrDefault(emptyList())
+                }.getOrNull() ?: continue
                 map[c.id.lowercase()] = CloudInteractiveListing.folderChildCount(kids)
             }
             map

@@ -1471,6 +1471,35 @@ class MainViewModel @Inject constructor(
             // Virtual hub never writes its own key — warm My Cloud root so cache dir+payload exist.
             warmCacheMyCloudRootAsap(excludeFolderId = folderId)
             Log.i("ProtoLinkCloud", "listing Ready id=$folderId count=${items.size} gen=$loadGen")
+            // Empty known CloudRoot while duplicates exist → re-resolve richer My Cloud
+            // (CLOUD_LISTING_DIVERGE_FOLDER_SET: sticky empty twin 5c33/ba92 vs healthy 8aec).
+            if (!CloudVirtualNodes.isVirtual(folderId) &&
+                items.isEmpty() &&
+                CloudRootSelection.isKnownCloudRoot(folderId, knownCloudRootIds)
+            ) {
+                val userId = auth.current()?.userId
+                if (!userId.isNullOrBlank()) {
+                    val healed = runCatching { resolveCanonicalCloudRootId(userId) }.getOrNull()
+                    if (healed != null &&
+                        CloudRootSelection.shouldHealEmptyCloudRootListing(
+                            listedFolderId = folderId,
+                            listedItemCount = items.size,
+                            knownCloudRootIds = knownCloudRootIds,
+                            richerCanonicalId = healed
+                        )
+                    ) {
+                        Log.w(
+                            "ProtoLinkCloud",
+                            "empty CloudRoot heal from=$folderId to=$healed"
+                        )
+                        cloudRootId = healed
+                        folderTreeCodes[healed.lowercase()] = CloudCodes.CLOUD_ROOT
+                        persistLastOpenCloudEntity(healed)
+                        openMyCloud()
+                        return@launch
+                    }
+                }
+            }
             // Serialize post-paint: tree then soft values hydrate (Win ContinueAfterListingReady).
             refreshFolderTree()
             if (!CloudVirtualNodes.isVirtual(folderId)) {
@@ -3375,25 +3404,25 @@ class MainViewModel @Inject constructor(
      */
     private suspend fun ensureWizardCloudRoot() {
         val root = cloudRootId
+        val mapped = mappingStore.load().map { it.cloudFolderId.lowercase() }.toSet()
+        // Win CanUseWizardCloudRootFastPath cousin: keep non-mapped proven My Cloud; never
+        // overwrite with newest empty ghost (tip 1.1.17 wizard-newest AT-MAP / empty My Cloud).
         if (!root.isNullOrBlank() &&
-            knownCloudRootIds.any { it.equals(root, ignoreCase = true) }
+            knownCloudRootIds.any { it.equals(root, ignoreCase = true) } &&
+            !mapped.contains(root.lowercase())
         ) {
-            val mapped = mappingStore.load().map { it.cloudFolderId.lowercase() }.toSet()
-            if (!mapped.contains(root.lowercase())) return
-
-            val knownRoots = knownCloudRootIds.map { CloudRootSelection.Candidate(it) }
-            val alt = CloudRootSelection.pickWizardCreateParentRoot(knownRoots, mapped)
-            if (!alt.isNullOrBlank()) {
-                cloudRootId = alt
-                folderTreeCodes[alt.lowercase()] = CloudCodes.CLOUD_ROOT
-            }
             return
         }
 
-        ensureCloudRootQuiet()
-        val mapped = mappingStore.load().map { it.cloudFolderId.lowercase() }.toSet()
+        if (root.isNullOrBlank() || knownCloudRootIds.none { it.equals(root, ignoreCase = true) }) {
+            ensureCloudRootQuiet()
+        }
         val roots = knownCloudRootIds.map { CloudRootSelection.Candidate(it) }
-        val wizardRoot = CloudRootSelection.pickWizardCreateParentRoot(roots, mapped)
+        val wizardRoot = CloudRootSelection.pickWizardCreateParentRoot(
+            roots = roots,
+            mappedCloudFolderIds = mapped,
+            retainedCanonicalId = cloudRootId
+        )
         if (!wizardRoot.isNullOrBlank()) {
             cloudRootId = wizardRoot
             folderTreeCodes[wizardRoot.lowercase()] = CloudCodes.CLOUD_ROOT
@@ -3401,15 +3430,17 @@ class MainViewModel @Inject constructor(
     }
 
     /**
-     * Win EnsureRoot / ApplyCanonicalCloudRootFromUserChildren: page under-user fully
-     * (UserContacts flood buries CloudRoot past take=200), then PickCanonical + richness
-     * so empty first-page twins cannot become My Cloud (ANDROID_SOFTREADY_EMPTY_LISTING).
+     * Win EnsureRoot / ApplyCanonicalCloudRootFromUserChildren: kind-parent MyCloudRoots merge
+     * + page under-user fully (UserContacts flood buries CloudRoot past take=200), then
+     * PickCanonical + richness so empty self-parented twins cannot become My Cloud
+     * (ANDROID_SOFTREADY_EMPTY_LISTING / CLOUD_LISTING_DIVERGE_FOLDER_SET).
      */
     private suspend fun resolveCanonicalCloudRootId(userId: String): String? {
         val roots = loadUserCloudRootCandidates()
         knownCloudRootIds.clear()
         for (r in roots) knownCloudRootIds.add(r.id)
         if (roots.isEmpty()) {
+            // Only mint when both kind + under-user legs returned nothing (not mid-page fail).
             val created = api.addEntity(
                 AddEntityRequest(code = CloudCodes.CLOUD_ROOT, parentIds = listOf(userId))
             ).id ?: return null
@@ -3448,10 +3479,59 @@ class MainViewModel @Inject constructor(
         return picked
     }
 
-    /** Page under-user until exhausted — never firstOrNull on a single Take=200 page. */
+    /**
+     * Win ApplyCanonicalCloudRootFromUserChildren: merge kind-parent GetMyCloudRoots with
+     * under-user Code=CloudRoot pages. Capture MainParentId for non-self prefer.
+     */
     private suspend fun loadUserCloudRootCandidates(): List<CloudRootSelection.Candidate> {
         val userId = auth.current()?.userId ?: return emptyList()
-        val out = ArrayList<CloudRootSelection.Candidate>()
+        val byId = LinkedHashMap<String, CloudRootSelection.Candidate>()
+
+        fun absorb(e: EntityDto) {
+            val id = e.id.trim()
+            if (id.isEmpty()) return
+            val key = id.lowercase()
+            val next = CloudRootSelection.Candidate(
+                id = id,
+                creationTime = e.creationTime,
+                mainParentId = e.mainParentId
+            )
+            val prev = byId[key]
+            if (prev == null) {
+                byId[key] = next
+            } else if (prev.mainParentId.isNullOrBlank() && !next.mainParentId.isNullOrBlank()) {
+                byId[key] = prev.copy(mainParentId = next.mainParentId)
+            }
+        }
+
+        // Kind-parent AND(root, folder, me) — fast path for tip-created roots (may be ghost-only).
+        runCatching {
+            var skip = 0
+            val pageSize = 200
+            while (skip <= 5_000) {
+                val kindRoots = api.getEntities(
+                    GetEntitiesRequest(
+                        parentIds = listOf(
+                            CloudCodes.ROOT_KIND_ENTITY_ID,
+                            CloudCodes.FOLDER_KIND_ENTITY_ID,
+                            userId
+                        ),
+                        parentIdsMatchAny = false,
+                        includeValues = false,
+                        skip = skip,
+                        take = pageSize
+                    )
+                )
+                if (kindRoots.isEmpty()) break
+                for (e in kindRoots) absorb(e)
+                if (kindRoots.size < pageSize) break
+                skip += pageSize
+            }
+        }.onFailure { e ->
+            Log.w("ProtoLinkCloud", "GetMyCloudRoots soft-fail: ${e.message}")
+        }
+
+        // Under-user Code=CloudRoot — finds legacy healthy roots missing kind parents (8aec…).
         var skip = 0
         val pageSize = 200
         while (skip <= 5_000) {
@@ -3465,13 +3545,13 @@ class MainViewModel @Inject constructor(
             )
             if (children.isEmpty()) break
             for (e in children) {
-                if (e.code != CloudCodes.CLOUD_ROOT) continue
-                out.add(CloudRootSelection.Candidate(id = e.id, creationTime = e.creationTime))
+                if (!e.code.equals(CloudCodes.CLOUD_ROOT, ignoreCase = true)) continue
+                absorb(e)
             }
             if (children.size < pageSize) break
             skip += pageSize
         }
-        return out.distinctBy { it.id.lowercase() }
+        return byId.values.toList()
     }
 
     private suspend fun probeCloudRootFolderChildCounts(rootIds: List<String>): Map<String, Int> {
@@ -3486,7 +3566,7 @@ class MainViewModel @Inject constructor(
                         take = CloudInteractiveListing.PAGE_SIZE
                     )
                 )
-            }.getOrDefault(emptyList())
+            }.getOrNull() ?: continue // omit unknown (Win wizard) — do not write false 0
             out[id.lowercase()] = CloudInteractiveListing.folderChildCount(kids)
         }
         return out

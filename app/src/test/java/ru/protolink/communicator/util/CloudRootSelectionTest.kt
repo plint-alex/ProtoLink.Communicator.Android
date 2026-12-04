@@ -7,8 +7,10 @@ import ru.protolink.communicator.data.CloudCodes
 /** Offline Win-parity CloudRootSelection + richness pick for ANDROID_SOFTREADY_EMPTY_LISTING. */
 class CloudRootSelectionTest {
     private val healthy = "8aec679c-a389-46b9-8105-8a5b238ee979"
+    private val userId = "a52b6095-7952-4535-90a1-ce8bdaf7f9c7"
     private val drive = "3e5a2d6e-27ca-4c8b-89e6-e3cb253c05d6"
     private val emptyTwin = "ba9266e9-ac45-46f3-9b6d-cdde2f4e2d35"
+    private val newestGhost = "5c33e350-fedd-4385-97c0-7bae3d2c2c68"
 
     @Test
     fun pickCanonical_singleRoot_returnsIt() {
@@ -38,11 +40,10 @@ class CloudRootSelectionTest {
 
     @Test
     fun pickCanonicalPreferringRichness_emptyFirstPageTwinLosesToHealthyKids() {
-        // Live: take=200 crowns emptyTwin; healthy AT root with kids is on page 2.
         val roots = listOf(
-            CloudRootSelection.Candidate(emptyTwin, "2026-11-18T13:58:53"),
-            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00"),
-            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00")
+            CloudRootSelection.Candidate(emptyTwin, "2026-11-18T13:58:53", emptyTwin),
+            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00", userId),
+            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00", drive)
         )
         val counts = mapOf(
             emptyTwin.lowercase() to 0,
@@ -61,11 +62,10 @@ class CloudRootSelectionTest {
 
     @Test
     fun pickCanonicalPreferringRichness_emptyPreferredLosesToRicher() {
-        // Live FAIL 1.0.109: LastOpen Drive 3e5a2d6e kids=0 crowns over 8aec679c=8.
         val roots = listOf(
-            CloudRootSelection.Candidate(emptyTwin, "2026-11-18T13:58:53"),
-            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00"),
-            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00")
+            CloudRootSelection.Candidate(emptyTwin, "2026-11-18T13:58:53", emptyTwin),
+            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00", userId),
+            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00", drive)
         )
         val counts = mapOf(
             emptyTwin.lowercase() to 0,
@@ -84,8 +84,8 @@ class CloudRootSelectionTest {
     @Test
     fun pickCanonicalPreferringRichness_keepsPreferredWhenItHasKids() {
         val roots = listOf(
-            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00"),
-            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00")
+            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00", drive),
+            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00", userId)
         )
         val counts = mapOf(drive.lowercase() to 2, healthy.lowercase() to 8)
         assertThat(
@@ -98,19 +98,42 @@ class CloudRootSelectionTest {
     }
 
     @Test
-    fun pickCanonicalPreferringRichness_keepsEmptyPreferredWhenAllEmpty() {
+    fun pickCanonicalPreferringRichness_allZeroPrefersNonSelfParentedOverEmptyLastOpenGhost() {
+        // Live 2026-12-04: probes all 0 / LastOpen=5c33 ghost — must not stick; pick 8aec.
         val roots = listOf(
-            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00"),
-            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00")
+            CloudRootSelection.Candidate(newestGhost, "2026-11-26T13:27:44", newestGhost),
+            CloudRootSelection.Candidate(emptyTwin, "2026-11-18T13:58:53", emptyTwin),
+            CloudRootSelection.Candidate(healthy, "2026-09-05T16:54:56", userId),
+            CloudRootSelection.Candidate(drive, "2026-02-28T16:35:14", drive)
         )
-        val counts = mapOf(drive.lowercase() to 0, healthy.lowercase() to 0)
+        val counts = mapOf(
+            newestGhost.lowercase() to 0,
+            emptyTwin.lowercase() to 0,
+            healthy.lowercase() to 0,
+            drive.lowercase() to 0
+        )
         assertThat(
             CloudRootSelection.pickCanonicalPreferringRichness(
                 roots,
-                preferredId = drive,
+                preferredId = newestGhost,
                 folderChildCountByRemoteId = counts
             )
-        ).isEqualTo(drive)
+        ).isEqualTo(healthy)
+    }
+
+    @Test
+    fun pickCanonicalPreferringRichness_noCountsPrefersNonSelfParented() {
+        val roots = listOf(
+            CloudRootSelection.Candidate(newestGhost, "2026-11-26T13:27:44", newestGhost),
+            CloudRootSelection.Candidate(healthy, "2026-09-05T16:54:56", userId)
+        )
+        assertThat(
+            CloudRootSelection.pickCanonicalPreferringRichness(
+                roots,
+                preferredId = newestGhost,
+                folderChildCountByRemoteId = emptyMap()
+            )
+        ).isEqualTo(healthy)
     }
 
     @Test
@@ -125,12 +148,25 @@ class CloudRootSelectionTest {
     }
 
     @Test
-    fun pickWizardCreateParentRoot_prefersNewestNonMapped() {
+    fun pickWizardCreateParentRoot_prefersNonSelfOwnedNotNewestGhost() {
         val roots = listOf(
-            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00"),
-            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00")
+            CloudRootSelection.Candidate(drive, "2026-02-28T16:35:14", drive),
+            CloudRootSelection.Candidate(healthy, "2026-09-05T16:54:56", userId),
+            CloudRootSelection.Candidate(newestGhost, "2026-11-26T13:27:44", newestGhost)
         )
         assertThat(CloudRootSelection.pickWizardCreateParentRoot(roots)).isEqualTo(healthy)
+    }
+
+    @Test
+    fun pickWizardCreateParentRoot_richnessAmongOwned() {
+        val roots = listOf(
+            CloudRootSelection.Candidate(healthy, "2026-09-05T16:54:56", userId),
+            CloudRootSelection.Candidate(newestGhost, "2026-11-26T13:27:44", newestGhost)
+        )
+        val counts = mapOf(healthy.lowercase() to 2, newestGhost.lowercase() to 0)
+        assertThat(
+            CloudRootSelection.pickWizardCreateParentRoot(roots, folderChildCountByRemoteId = counts)
+        ).isEqualTo(healthy)
     }
 
     @Test
@@ -157,6 +193,34 @@ class CloudRootSelectionTest {
         assertThat(
             CloudRootSelection.shouldSkipLastOpenCloudRoot(
                 CloudCodes.CLOUD_ROOT, drive, healthy, cloudRootCountUnderUser = 1
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun shouldHealEmptyCloudRootListing_whenRicherSiblingExists() {
+        assertThat(
+            CloudRootSelection.shouldHealEmptyCloudRootListing(
+                listedFolderId = newestGhost,
+                listedItemCount = 0,
+                knownCloudRootIds = setOf(newestGhost, healthy),
+                richerCanonicalId = healthy
+            )
+        ).isTrue()
+        assertThat(
+            CloudRootSelection.shouldHealEmptyCloudRootListing(
+                listedFolderId = healthy,
+                listedItemCount = 0,
+                knownCloudRootIds = setOf(newestGhost, healthy),
+                richerCanonicalId = healthy
+            )
+        ).isFalse()
+        assertThat(
+            CloudRootSelection.shouldHealEmptyCloudRootListing(
+                listedFolderId = newestGhost,
+                listedItemCount = 2,
+                knownCloudRootIds = setOf(newestGhost, healthy),
+                richerCanonicalId = healthy
             )
         ).isFalse()
     }

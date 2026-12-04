@@ -163,16 +163,63 @@ fun CloudPickerDialog(
     LaunchedEffect(myUserId) {
         loading = true
         try {
-            val underUser = api.getEntities(
-                GetEntitiesRequest(parentIds = listOf(myUserId), includeValues = false, take = 200)
-            )
-            var rootId = underUser.firstOrNull {
-                it.code.equals(CloudCodes.CLOUD_ROOT, true)
-            }?.id
-            if (rootId.isNullOrBlank()) {
-                rootId = api.addEntity(
+            // Win-parity multi-CloudRoot pick — never take=200 firstOrNull (empty twin mint).
+            val roots = ArrayList<ru.protolink.communicator.util.CloudRootSelection.Candidate>()
+            var skip = 0
+            while (skip <= 5_000) {
+                val underUser = api.getEntities(
+                    GetEntitiesRequest(
+                        parentIds = listOf(myUserId),
+                        includeValues = false,
+                        skip = skip,
+                        take = 200
+                    )
+                )
+                if (underUser.isEmpty()) break
+                for (e in underUser) {
+                    if (!e.code.equals(CloudCodes.CLOUD_ROOT, true)) continue
+                    roots.add(
+                        ru.protolink.communicator.util.CloudRootSelection.Candidate(
+                            e.id,
+                            e.creationTime,
+                            e.mainParentId
+                        )
+                    )
+                }
+                if (underUser.size < 200) break
+                skip += 200
+            }
+            val distinct = roots.distinctBy { it.id.lowercase() }
+            var rootId = if (distinct.isEmpty()) {
+                api.addEntity(
                     AddEntityRequest(code = CloudCodes.CLOUD_ROOT, parentIds = listOf(myUserId))
                 ).id
+            } else {
+                val counts = if (distinct.size > 1) {
+                    buildMap {
+                        for (c in distinct) {
+                            val kids = runCatching {
+                                api.getEntities(
+                                    GetEntitiesRequest(
+                                        parentIds = listOf(c.id),
+                                        includeValues = false,
+                                        take = 80
+                                    )
+                                )
+                            }.getOrNull() ?: continue
+                            put(
+                                c.id.lowercase(),
+                                ru.protolink.communicator.util.CloudInteractiveListing.folderChildCount(kids)
+                            )
+                        }
+                    }
+                } else {
+                    emptyMap()
+                }
+                ru.protolink.communicator.util.CloudRootSelection.pickCanonicalPreferringRichness(
+                    roots = distinct,
+                    folderChildCountByRemoteId = counts
+                )
             }
             if (rootId.isNullOrBlank()) {
                 statusText = "Waiting for network…"
