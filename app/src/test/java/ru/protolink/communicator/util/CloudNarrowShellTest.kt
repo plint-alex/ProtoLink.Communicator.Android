@@ -84,4 +84,28 @@ class CloudNarrowShellTest {
             CloudNarrowShell.shouldShowBackToTree(true, CloudNarrowShell.Panel.Contents, false)
         ).isFalse()
     }
+
+    /**
+     * Phone-width ADY-LX9 (~418dp) stays on narrow XOR contents — that path had the
+     * fillMaxSize Row overflow that clipped MyNotesFolder kids to one visible row.
+     */
+    @Test
+    fun phoneWidth_isNarrow_contentsXorTree() {
+        val phoneWidthDp = 418
+        assertThat(CloudNarrowShell.isNarrow(phoneWidthDp)).isTrue()
+        assertThat(
+            CloudNarrowShell.showContentsPanel(
+                isNarrow = true,
+                panel = CloudNarrowShell.Panel.Contents,
+                hasTreeRows = true
+            )
+        ).isTrue()
+        assertThat(
+            CloudNarrowShell.showTreePanel(
+                isNarrow = true,
+                panel = CloudNarrowShell.Panel.Contents,
+                hasTreeRows = true
+            )
+        ).isFalse()
+    }
 }

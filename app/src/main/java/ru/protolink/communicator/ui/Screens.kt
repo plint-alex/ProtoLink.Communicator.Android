@@ -1313,12 +1313,15 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
         }
 
         // E9 / E9h: wide = Folders tree | details; narrow (&lt;700dp) = tree XOR contents.
-        Row(Modifier.fillMaxSize()) {
+        // weight(1f) — NOT fillMaxSize(): a fillMaxSize Row inside this Column overflows the
+        // header/CTA/breadcrumb siblings and clips the contents LazyColumn to ~1 row
+        // (CLOUD_LISTING_DIVERGE_FOLDER_SET: Ready count=12 while a11y paints only Protolink.ru).
+        Row(Modifier.weight(1f).fillMaxWidth()) {
             if (showTreePanel) {
                 Column(
                     Modifier
                         .then(
-                            if (isNarrowShell) Modifier.fillMaxWidth()
+                            if (isNarrowShell) Modifier.weight(1f).fillMaxWidth()
                             else Modifier.width(168.dp)
                         )
                         .fillMaxHeight()
@@ -1528,7 +1531,7 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                 Divider(color = igBorder, thickness = 0.5.dp)
 
                 if (state.cloudItems.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(horizontal = 24.dp)
@@ -1569,7 +1572,9 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                         }
                     }
                 } else {
-                    LazyColumn(Modifier.fillMaxSize()) {
+                    // weight — fillMaxSize LazyColumn inside Column was measured to one row
+                    // after the parent Row overflow clip (MyNotesFolder Ready=12 → paint=1).
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                         items(state.cloudItems, key = { it.id }) { item ->
                             val mapped = mappedIds.contains(item.id)
                             val showMenu = itemMenuId == item.id && !item.isVirtualEntry

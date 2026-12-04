@@ -3,6 +3,11 @@ package ru.protolink.communicator.util
 /**
  * E9h pure helpers: narrow Cloud shell (&lt;700dp) shows Folders tree XOR contents.
  * Wide (≥700) keeps E9e two-panel. Parity with Win CloudView.CompactBreakpoint = 700.
+ *
+ * Shell chrome (Screens Cloud tab): the tree|contents Row must use ColumnScope
+ * [weight] for remaining height — [fillMaxSize] there overflows header/CTA/breadcrumb
+ * and clips the contents LazyColumn to ~1 visible row while ViewModel Ready count is full
+ * (CLOUD_LISTING_DIVERGE_FOLDER_SET under nested MyNotesFolder on phone-width shells).
  */
 object CloudNarrowShell {
     const val COMPACT_BREAKPOINT_DP = 700
