@@ -2655,8 +2655,10 @@ private fun MessengerChatPane(
                                         lang = uiLang,
                                         canEdit = vm.canEditMessage(row.message),
                                         canDelete = vm.canDeleteMessage(row.message),
+                                        canShowReaders = vm.canShowMessageReaders(row.message),
                                         onEdit = { vm.beginEditMessage(row.message.id) },
                                         onDelete = { deleteConfirmId = row.message.id },
+                                        onWhoRead = { vm.openMessageReaders(row.message.id) },
                                         onCopyId = { vm.copyEntityId(row.message.id) },
                                         onRetry = { vm.retryFailedSend(row.message.id) },
                                         onCancelFailed = { vm.cancelFailedSend(row.message.id) }
@@ -2911,6 +2913,24 @@ private fun MessengerChatPane(
         )
     }
 
+    state.messageReadersDetail?.let { detail ->
+        val body = if (detail.readerNames.isEmpty()) {
+            ShareAccountStrings.noOneHasReadYet(uiLang)
+        } else {
+            detail.readerNames.joinToString("\n")
+        }
+        AlertDialog(
+            onDismissRequest = { vm.dismissMessageReaders() },
+            title = { Text(ShareAccountStrings.whoReadTitle(uiLang)) },
+            text = { Text(body) },
+            confirmButton = {
+                TextButton(onClick = { vm.dismissMessageReaders() }) {
+                    Text("OK")
+                }
+            }
+        )
+    }
+
     val meForPicker = vm.currentUserId()
     if (showCloudPicker && contact != null && !meForPicker.isNullOrBlank() && !isEditing) {
         ru.protolink.communicator.ui.messenger.CloudPickerDialog(
@@ -2981,8 +3001,10 @@ private fun MessageBubble(
     lang: String,
     canEdit: Boolean = false,
     canDelete: Boolean = false,
+    canShowReaders: Boolean = false,
     onEdit: () -> Unit = {},
     onDelete: () -> Unit = {},
+    onWhoRead: () -> Unit = {},
     onCopyId: () -> Unit,
     onRetry: () -> Unit = {},
     onCancelFailed: () -> Unit = {}
@@ -3028,6 +3050,14 @@ private fun MessageBubble(
                 modifier = Modifier
                     .align(if (m.mine) Alignment.End else Alignment.Start)
             ) {
+                if (m.showSenderName) {
+                    Text(
+                        m.senderDisplayName.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF667781),
+                        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+                    )
+                }
                 Box {
                     Column(
                         modifier = Modifier
@@ -3150,6 +3180,15 @@ private fun MessageBubble(
                                 onClick = {
                                     menuOpen = false
                                     onDelete()
+                                }
+                            )
+                        }
+                        if (canShowReaders) {
+                            DropdownMenuItem(
+                                text = { Text(ShareAccountStrings.whoReadLabel(lang)) },
+                                onClick = {
+                                    menuOpen = false
+                                    onWhoRead()
                                 }
                             )
                         }

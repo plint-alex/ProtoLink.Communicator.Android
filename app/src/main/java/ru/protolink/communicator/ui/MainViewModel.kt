@@ -226,13 +226,30 @@ data class MessageItem(
     /** M15 soft tombstone (`status:deleted`). */
     val isDeleted: Boolean = false,
     /** M15 durable `edited:` marker (false when deleted). */
-    val isEdited: Boolean = false
+    val isEdited: Boolean = false,
+    /** MRA1: sender User id from `sender:` / UserWhoCreatedId. */
+    val senderUserId: String? = null,
+    /** MRA1: peer display in group threads (1:1 leaves null). */
+    val senderDisplayName: String? = null,
+    /** MRA1: reader User ids from reader-scoped `status:read` Parents. */
+    val readerUserIds: List<String> = emptyList()
 ) {
     val timeLabel: String get() = ru.protolink.communicator.util.ChatTime.formatTime(timestampMillis)
     val dayLabel: String get() = ru.protolink.communicator.util.ChatTime.formatDayLabel(timestampMillis)
     val showFailedActions: Boolean get() = mine && deliveryStatus == DeliveryStatus.Failed
+    /** MRA1: peer author chrome in group threads only. */
+    val showSenderName: Boolean
+        get() = !mine
+            && !conversationGroupId.isNullOrBlank()
+            && !senderDisplayName.isNullOrBlank()
     // MS1: no per-message ✓/✓✓ chrome — unread/status stays on Chats; DeliveryStatus.Read still drives receipts.
 }
+
+/** MRA1 on-demand readers detail sheet. */
+data class MessageReadersDetail(
+    val messageId: String,
+    val readerNames: List<String>
+)
 data class NoteTreeRow(
     val documentId: String,
     val safDocumentId: String,
@@ -368,7 +385,9 @@ data class UiState(
     val mapWizardOpen: Boolean = false,
     val mapWizardPrefillUri: String? = null,
     val mapWizardCandidates: List<MapLocalFolderCandidate> = emptyList(),
-    val mapWizardBusy: Boolean = false
+    val mapWizardBusy: Boolean = false,
+    /** MRA1: on-demand who-read sheet for my group message. */
+    val messageReadersDetail: MessageReadersDetail? = null
 )
 
 @HiltViewModel
@@ -399,6 +418,8 @@ class MainViewModel @Inject constructor(
     private val fetchedNewestFirstCount = ConcurrentHashMap<String, Int>()
     private val hasMoreOlderByContact = ConcurrentHashMap<String, Boolean>()
     private val readReceiptNotified = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** MRA1: userId → login/display (group sender + readers). */
+    private val userDisplayCache = ConcurrentHashMap<String, String>()
     private val chatFolderResolver by lazy { MessengerChatFolderResolver(api, settingsStore) }
     /** Last-good Messenger contacts + chat pages (#comm-win-sick-connection Android parity). */
     private val messengerDiskCache by lazy {
@@ -6114,7 +6135,7 @@ class MainViewModel @Inject constructor(
         )
     }
 
-    /** Shared GetEntities → MessageItem mapper (M15 deleted/edited + attachment-only). */
+    /** Shared GetEntities → MessageItem mapper (M15 deleted/edited + attachment-only + MRA1). */
     private fun mapEntityToMessageItem(
         e: EntityDto,
         me: String,
@@ -6137,6 +6158,7 @@ class MainViewModel @Inject constructor(
         val isMine = sender.equals(me, ignoreCase = true)
             || e.userWhoCreatedId?.equals(me, ignoreCase = true) == true
         val isRead = isMine && texts.any { it.equals("status:read", true) }
+        val readerIds = if (isGroup) MessengerReadReceiptPersist.listReaderUserIds(vals) else emptyList()
         return MessageItem(
             id = e.id,
             text = if (isDeleted) "" else parsed.bodyText,
@@ -6152,8 +6174,61 @@ class MainViewModel @Inject constructor(
             partnerUserId = if (isGroup) null else conversationId,
             conversationGroupId = if (isGroup) conversationId else null,
             isDeleted = isDeleted,
-            isEdited = isEdited
+            isEdited = isEdited,
+            senderUserId = sender,
+            readerUserIds = readerIds
         )
+    }
+
+    private suspend fun enrichGroupAuthorship(item: MessageItem, isGroup: Boolean): MessageItem {
+        if (!isGroup || item.mine) return item
+        val sid = item.senderUserId?.takeIf { it.isNotBlank() } ?: return item
+        val name = resolveUserDisplayName(sid)
+        return if (name.isNullOrBlank()) item else item.copy(senderDisplayName = name)
+    }
+
+    private suspend fun resolveUserDisplayName(userId: String): String? {
+        val key = userId.trim().lowercase()
+        if (key.isEmpty()) return null
+        userDisplayCache[key]?.let { return it }
+        val u = runCatching { api.getUserById(userId) }.getOrNull()
+        val name = ShareAddPeople.pickResolvedDisplayName(u?.name, u?.login)
+            ?: u?.login?.trim()?.takeIf { it.isNotEmpty() && !ShareAddPeople.isGuidText(it) }
+        if (!name.isNullOrBlank()) {
+            userDisplayCache[key] = name
+            return name
+        }
+        return null
+    }
+
+    fun canShowMessageReaders(message: MessageItem?): Boolean =
+        message != null
+            && message.mine
+            && !message.isDeleted
+            && !message.conversationGroupId.isNullOrBlank()
+            && ShareAccountStrings.canCopyMessageEntityId(message.id)
+
+    fun openMessageReaders(messageId: String) {
+        val message = _state.value.messages.firstOrNull { it.id.equals(messageId, true) } ?: return
+        if (!canShowMessageReaders(message)) return
+        viewModelScope.launch {
+            val names = message.readerUserIds.mapNotNull { id ->
+                resolveUserDisplayName(id)
+            }
+            _state.update {
+                it.copy(
+                    messageReadersDetail = MessageReadersDetail(
+                        messageId = message.id,
+                        readerNames = names
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissMessageReaders() {
+        if (_state.value.messageReadersDetail == null) return
+        _state.update { it.copy(messageReadersDetail = null) }
     }
 
     fun canEditMessage(message: MessageItem?): Boolean =
@@ -6539,8 +6614,11 @@ class MainViewModel @Inject constructor(
                     }
 
                     // Server already scoped to this conversation (newest-first); UI sorts oldest→newest.
-                    val msgs = all.mapNotNull { e ->
-                        mapEntityToMessageItem(e, me, targetContactId, isGroup)
+                    val msgs = buildList {
+                        for (e in all) {
+                            val item = mapEntityToMessageItem(e, me, targetContactId, isGroup) ?: continue
+                            add(enrichGroupAuthorship(item, isGroup))
+                        }
                     }.sortedWith(compareBy({ it.timestampMillis }, { it.id }))
 
                     // Drop pending sends that now exist on the server (same non-blank body from me).
@@ -6726,8 +6804,11 @@ class MainViewModel @Inject constructor(
                 val selectedId = _state.value.selectedContact?.userId
                 if (selectedId == null || !selectedId.equals(contactId, ignoreCase = true)) return@launch
 
-                val page = all.mapNotNull { e ->
-                    mapEntityToMessageItem(e, me, contactId, isGroup)
+                val page = buildList {
+                    for (e in all) {
+                        val item = mapEntityToMessageItem(e, me, contactId, isGroup) ?: continue
+                        add(enrichGroupAuthorship(item, isGroup))
+                    }
                 }
 
                 val prev = _state.value.messages

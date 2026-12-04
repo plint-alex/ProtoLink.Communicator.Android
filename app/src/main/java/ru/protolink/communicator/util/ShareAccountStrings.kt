@@ -64,6 +64,18 @@ object ShareAccountStrings {
     fun saveEditLabel(lang: String?): String =
         if (ShareSheetCloudStrings.isRussian(lang)) "Сохранить" else "Save"
 
+    /** MRA1 on-demand readers detail menu (my group messages). */
+    fun whoReadLabel(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Кто прочитал" else "Who read"
+
+    /** MRA1 readers detail title. */
+    fun whoReadTitle(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Прочитали" else "Read by"
+
+    /** MRA1 empty readers detail. */
+    fun noOneHasReadYet(lang: String?): String =
+        if (ShareSheetCloudStrings.isRussian(lang)) "Пока никто не прочитал" else "No one has read yet"
+
     /** D-format Guid for Add contact / Share paste / Cloud Copy id; null when unresolved. */
     fun formatUserIdForClipboard(userId: String?): String? {
         val raw = userId?.trim()?.takeIf { it.isNotEmpty() } ?: return null

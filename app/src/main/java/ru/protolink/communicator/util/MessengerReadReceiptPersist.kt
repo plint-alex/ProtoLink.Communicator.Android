@@ -47,6 +47,34 @@ object MessengerReadReceiptPersist {
     }
 
     /**
+     * MRA1: named readers = distinct user Parents on reader-scoped `status:read` values.
+     * Excludes Message/Sent/Received/Contacts system parents and blank/Empty.
+     */
+    fun listReaderUserIds(values: List<EntityValueDto>?): List<String> {
+        if (values == null) return emptyList()
+        val set = linkedSetOf<String>()
+        for (ev in values) {
+            val s = JsonValues.asText(ev.value) ?: continue
+            if (!s.equals(STATUS_READ, ignoreCase = true)) continue
+            val parents = ev.parents ?: continue
+            for (raw in parents) {
+                val p = raw.trim()
+                if (p.isEmpty()) continue
+                if (p.equals(SystemEntities.MESSAGE, ignoreCase = true)
+                    || p.equals(SystemEntities.SENT, ignoreCase = true)
+                    || p.equals(SystemEntities.RECEIVED, ignoreCase = true)
+                    || p.equals(SystemEntities.CONTACTS, ignoreCase = true)
+                ) {
+                    continue
+                }
+                if (p.equals("00000000-0000-0000-0000-000000000000", ignoreCase = true)) continue
+                set.add(p.lowercase())
+            }
+        }
+        return set.toList()
+    }
+
+    /**
      * Build the complete [AddValueRequest] list for UpdateEntity, preserving prior rows
      * and ensuring exactly one `status:read` string value.
      */
