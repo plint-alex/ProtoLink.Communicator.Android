@@ -168,6 +168,35 @@ class SyncFlightForcePreemptTest {
         assertThat(result).isNull()
     }
 
+    /** BF1 AT-BF1-2/6: user Cancel clears deferred, idles lane; exclusive busy while held. */
+    @Test
+    fun cancelUserCloudOp_whileHolder_clearsDeferredAndIdles() = runTest {
+        SyncFlight.deferredFull.set(true)
+        val holder = launch {
+            SyncFlight.mutex.lock()
+            try {
+                SyncFlight.runDeferringToForce(pollMs = 20L, abandonAfterMs = 500L) {
+                    delay(30_000)
+                    "never"
+                }
+            } finally {
+                if (SyncFlight.mutex.isLocked) SyncFlight.mutex.unlock()
+            }
+        }
+        yield()
+        delay(40)
+        assertThat(SyncFlight.mutex.isLocked).isTrue()
+        assertThat(SyncFlight.isExclusiveLaneBusy()).isTrue()
+
+        SyncFlight.cancelUserCloudOp(5_000L)
+
+        assertThat(SyncFlight.deferredFull.get()).isFalse()
+        assertThat(SyncFlight.forcePreferred.get()).isFalse()
+        assertThat(SyncFlight.mutex.isLocked).isFalse()
+        assertThat(SyncFlight.isExclusiveLaneBusy()).isFalse()
+        holder.join()
+    }
+
     @Test
     fun cancelBudgetedExclusiveOnly_cancelsBudgetedPush_notUnbudgeted() = runTest {
         // Win CancelBudgetedExclusiveOnly — full Sync coalesce aborts AutoPush only.

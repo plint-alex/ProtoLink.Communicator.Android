@@ -95,6 +95,47 @@ object SyncFlight {
     fun isCloudMutationSuspended(): Boolean = cloudMutationSuspend.get() > 0
 
     /**
+     * BF1 exclusive lane busy — Sync/Force/push holding the map, or Cloud mutation suspend.
+     * Soft-block concurrent Delete/Add (AT-BF1-6).
+     */
+    fun isExclusiveLaneBusy(): Boolean =
+        mutex.isLocked || forcePreferred.get() || cloudMutationSuspend.get() > 0
+
+    /**
+     * BF1 user Cancel: stop exclusive Sync/Force work, drop coalesced deferredFull so Cancel
+     * does not immediately restart, wait until mutex free. Does **not** prune local disk
+     * (AT-BF1-2 · Soft Ready EIN · NFR-SYNC-1). Win CancelUserCloudOpAsync parity.
+     */
+    suspend fun cancelUserCloudOp(timeoutMs: Long = 15_000L) {
+        deferredFull.set(false)
+        forcePreferred.set(false)
+        laneEpoch.incrementAndGet()
+        exclusiveJob.get()?.cancel(CancellationException("SyncFlight: user Cancel"))
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(1_000L)
+        while (System.currentTimeMillis() < deadline) {
+            exclusiveJob.get()?.cancel(CancellationException("SyncFlight: user Cancel"))
+            if (!mutex.isLocked) return
+            delay(40)
+        }
+        exclusiveJob.get()?.cancel(CancellationException("SyncFlight: user Cancel (timeout)"))
+    }
+
+    /**
+     * Win CancelAndWaitIdleAsync — cancel exclusive work and wait idle for delete mirror cleanup.
+     * Does not clear deferredFull (delete prep); use [cancelUserCloudOp] for banner Cancel.
+     */
+    suspend fun cancelAndWaitIdle(timeoutMs: Long = 8_000L) {
+        exclusiveJob.get()?.cancel(CancellationException("SyncFlight: CancelAndWaitIdle"))
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(1_000L)
+        while (System.currentTimeMillis() < deadline) {
+            exclusiveJob.get()?.cancel(CancellationException("SyncFlight: CancelAndWaitIdle"))
+            if (!mutex.isLocked) return
+            delay(40)
+        }
+        exclusiveJob.get()?.cancel(CancellationException("SyncFlight: CancelAndWaitIdle (timeout)"))
+    }
+
+    /**
      * Run full/push work until complete, or yield to Force.
      *
      * Work runs on a **SupervisorJob with no parent link to the mutex owner**, so Force cancel /
@@ -132,10 +173,13 @@ object SyncFlight {
             return try {
                 worker.await()
             } catch (e: CancellationException) {
-                // Force preempt OR CancelBudgetedExclusiveOnly → yield lane (null).
+                // Force preempt, user Cancel, or CancelBudgetedExclusiveOnly → yield lane (null).
+                val msg = e.message.orEmpty()
                 if (forcePreferred.get() ||
                     laneEpoch.get() != startEpoch ||
-                    e.message?.contains("CancelBudgetedExclusiveOnly") == true
+                    msg.contains("CancelBudgetedExclusiveOnly") ||
+                    msg.contains("user Cancel") ||
+                    msg.contains("CancelAndWaitIdle")
                 ) {
                     null
                 } else {

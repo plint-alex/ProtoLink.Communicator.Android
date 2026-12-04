@@ -516,17 +516,40 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                         }
                     }
                     if (showStatus) {
-                        Text(
-                            state.status,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                        val showCancel =
+                            ru.protolink.communicator.util.CloudBigFolderOpControl
+                                .isCancellableBusyStatus(state.status)
+                        val showRetry =
+                            ru.protolink.communicator.util.CloudBigFolderOpControl
+                                .isRetryableStatus(state.status)
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                state.status,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                            )
+                            if (showCancel) {
+                                TextButton(onClick = { vm.cancelCloudOp() }) {
+                                    Text("Cancel")
+                                }
+                            }
+                            if (showRetry) {
+                                TextButton(onClick = { vm.retryCloudOp() }) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
                     }
                 }
             }

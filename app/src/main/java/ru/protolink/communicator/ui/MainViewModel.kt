@@ -60,6 +60,7 @@ import ru.protolink.communicator.util.CloudMainParent
 import ru.protolink.communicator.util.CloudRecentList
 import ru.protolink.communicator.util.CloudRootSelection
 import ru.protolink.communicator.util.CloudSharedScope
+import ru.protolink.communicator.util.CloudBigFolderOpControl
 import ru.protolink.communicator.util.CloudBrowseRoot
 import ru.protolink.communicator.util.CloudVirtualNodes
 import ru.protolink.communicator.util.EntityMeta
@@ -4022,6 +4023,42 @@ class MainViewModel @Inject constructor(
         requestFullSync()
     }
 
+    /**
+     * BF1 user Cancel: stop exclusive Sync/Force; local files stay (no empty-inventory wipe).
+     * Win CancelCloudOpAsync / CancelUserCloudOpAsync parity.
+     */
+    fun cancelCloudOp() {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(status = CloudBigFolderOpControl.CANCELLING_STATUS, syncing = true)
+            }
+            runCatching { SyncFlight.cancelUserCloudOp(15_000L) }
+            _state.update { cur ->
+                val nextStatus =
+                    if (CloudBigFolderOpControl.isCancellableBusyStatus(cur.status) ||
+                        cur.status.equals(CloudBigFolderOpControl.CANCELLING_STATUS, ignoreCase = true)
+                    ) {
+                        CloudBigFolderOpControl.CANCELLED_STATUS
+                    } else {
+                        cur.status
+                    }
+                cur.copy(
+                    status = nextStatus,
+                    syncing = false,
+                    forceRunning = false
+                )
+            }
+        }
+    }
+
+    /**
+     * BF1 Retry after Cancel/fail — re-Sync; Soft Ready EIN + NFR-SYNC-1 keep local success.
+     */
+    fun retryCloudOp() {
+        _state.update { it.copy(status = "Syncing…") }
+        syncNow()
+    }
+
     /** Force (or conflict resolve) owns the status banner — do not clobber with coalesce text. */
     private fun forceOwnsStatus(): Boolean =
         ForceStatusGuard.ownsStatus(
@@ -4918,6 +4955,10 @@ class MainViewModel @Inject constructor(
     }
 
     fun createCloudFolder(name: String) = viewModelScope.launch {
+        if (SyncFlight.isExclusiveLaneBusy()) {
+            _state.update { it.copy(status = CloudBigFolderOpControl.SOFT_BLOCK_BUSY) }
+            return@launch
+        }
         val parent = currentFolderId ?: return@launch
         createCloudFolderUnder(parent, name) ?: return@launch
         loadCloudFolder(parent)
@@ -5109,10 +5150,17 @@ class MainViewModel @Inject constructor(
             } else null
         }
 
+        // BF1 AT-BF1-6: soft-block while Sync/Force owns the lane.
+        if (SyncFlight.isExclusiveLaneBusy()) {
+            _state.update { it.copy(status = CloudBigFolderOpControl.SOFT_BLOCK_BUSY) }
+            return@launch
+        }
+
         // Win SuspendMappedRootWatchers — AutoPush must not recreate soft-hidden tree from local.
         SyncFlight.suspendCloudMutation()
         var backgroundStarted = false
         try {
+            _state.update { it.copy(status = "Deleting…") }
             // Known local subtree (folder tree / sync-meta / listing) — purge after single-root
             // DeleteEntity; do not N+1 GetEntities+DeleteEntity (Api cascade owns Cloud subtree).
             val deletedIds = linkedSetOf<String>()
@@ -5192,11 +5240,12 @@ class MainViewModel @Inject constructor(
                 )
             }
 
-            // Background: mirror IO + quiet reload (must not gate UI Done).
+            // Background: CancelAndWaitIdle (Win parity) + mirror IO + quiet reload.
             val listed = currentFolderId
             backgroundStarted = true
             viewModelScope.launch {
                 try {
+                    SyncFlight.cancelAndWaitIdle(8_000L)
                     CloudFolderDelete.softDeleteLocalMirror(localFs, mirror, isFolder)
                     if (listed != null) {
                         loadCloudFolder(listed, statusAfterLoad = statusOk)
