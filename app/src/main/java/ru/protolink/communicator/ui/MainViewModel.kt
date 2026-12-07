@@ -336,6 +336,8 @@ data class UiState(
     val settings: AppSettings = AppSettings(),
     val cloudItems: List<CloudItem> = emptyList(),
     val breadcrumb: List<Pair<String, String>> = emptyList(),
+    /** Canonical My Cloud CloudRoot id for CBR1 path-strip display omit. */
+    val myCloudRootId: String? = null,
     /** Persistent Folders tree (AT-PC1 / AT-PC8); empty on hub / virtual listings. */
     val cloudFolderTree: List<CloudFolderTreeRow> = emptyList(),
     /** When set, Cloud shows file preview instead of (or above) folder grid — AT-PC2/PC4. */
@@ -1002,6 +1004,14 @@ class MainViewModel @Inject constructor(
     private var cloudRootId: String? = null
     /** User-parented CloudRoot ids from last ensure pass (multi-root guard). */
     private val knownCloudRootIds = linkedSetOf<String>()
+
+    /** Keep private [cloudRootId] and UiState.myCloudRootId in lockstep (CBR1 path strip). */
+    private fun assignCloudRootId(id: String?) {
+        cloudRootId = id
+        _state.update { cur ->
+            if (cur.myCloudRootId == id) cur else cur.copy(myCloudRootId = id)
+        }
+    }
     private var currentFolderId: String? = null
 
     private fun uiLang(): String = Locale.getDefault().toLanguageTag()
@@ -1363,7 +1373,7 @@ class MainViewModel @Inject constructor(
     suspend fun ensureCloudRoot() {
         val userId = auth.current()?.userId ?: return
         val id = resolveCanonicalCloudRootId(userId) ?: return
-        cloudRootId = id
+        assignCloudRootId(id)
         folderTreeCodes[id.lowercase()] = CloudCodes.CLOUD_ROOT
         openMyCloud()
     }
@@ -1515,7 +1525,7 @@ class MainViewModel @Inject constructor(
                             "ProtoLinkCloud",
                             "empty CloudRoot heal from=$folderId to=$healed"
                         )
-                        cloudRootId = healed
+                        assignCloudRootId(healed)
                         folderTreeCodes[healed.lowercase()] = CloudCodes.CLOUD_ROOT
                         persistLastOpenCloudEntity(healed)
                         openMyCloud()
@@ -2257,7 +2267,7 @@ class MainViewModel @Inject constructor(
             }
             if (chain.isEmpty()) return false
             if (chain[0].first.code == CloudCodes.CLOUD_ROOT) {
-                cloudRootId = chain[0].first.id
+                assignCloudRootId(chain[0].first.id)
             }
             // E9f: crumbs start at My Cloud / CloudRoot — no hub prepend.
             val folderCrumbs = if (isFolder) {
@@ -3427,7 +3437,7 @@ class MainViewModel @Inject constructor(
         if (cloudRootId != null) return
         val userId = auth.current()?.userId ?: return
         val id = resolveCanonicalCloudRootId(userId) ?: return
-        cloudRootId = id
+        assignCloudRootId(id)
         folderTreeCodes[id.lowercase()] = CloudCodes.CLOUD_ROOT
     }
 
@@ -3457,7 +3467,7 @@ class MainViewModel @Inject constructor(
             retainedCanonicalId = cloudRootId
         )
         if (!wizardRoot.isNullOrBlank()) {
-            cloudRootId = wizardRoot
+            assignCloudRootId(wizardRoot)
             folderTreeCodes[wizardRoot.lowercase()] = CloudCodes.CLOUD_ROOT
         }
     }

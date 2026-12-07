@@ -971,6 +971,13 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
     val canGoUp = openFile != null || state.breadcrumb.size > 1
     val currentId = state.breadcrumb.lastOrNull()?.first
     val crumbIds = remember(state.breadcrumb) { state.breadcrumb.map { it.first } }
+    // CBR1: paint omit My Cloud head; absoluteIndex keeps cloudNavigateTo / Up correct.
+    val pathStrip = remember(state.breadcrumb, state.myCloudRootId) {
+        ru.protolink.communicator.util.CloudPathStrip.forPathStrip(
+            state.breadcrumb,
+            state.myCloudRootId
+        )
+    }
     val isSharedListing = currentId.equals(
         ru.protolink.communicator.util.CloudVirtualNodes.SHARED_WITH_ME_ID,
         ignoreCase = true
@@ -1283,31 +1290,34 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
             Divider(color = igBorder, thickness = 0.5.dp)
         }
 
-        if (state.breadcrumb.isNotEmpty()) {
+        if (pathStrip.isNotEmpty() || openFile != null) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(state.breadcrumb.size) { i ->
-                    val crumb = state.breadcrumb[i]
-                    val isLastFolder = i == state.breadcrumb.lastIndex && openFile == null
+                items(pathStrip.size) { i ->
+                    val crumb = pathStrip[i]
+                    val isLastFolder =
+                        crumb.absoluteIndex == state.breadcrumb.lastIndex && openFile == null
                     Text(
-                        crumb.second,
+                        crumb.name,
                         fontSize = 13.sp,
                         fontWeight = if (isLastFolder) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (isLastFolder) igAccent else Color(0xFF8E8E8E),
                         modifier = Modifier.clickable {
                             narrowPanel = CloudNarrowShell.afterOpenBrowseTarget()
-                            vm.cloudNavigateTo(i)
+                            vm.cloudNavigateTo(crumb.absoluteIndex)
                         }
                     )
-                    if (i < state.breadcrumb.lastIndex) {
+                    if (i < pathStrip.lastIndex) {
                         Text("  ›  ", fontSize = 13.sp, color = Color(0xFF8E8E8E))
                     }
                 }
                 if (openFile != null) {
                     item {
-                        Text("  ›  ", fontSize = 13.sp, color = Color(0xFF8E8E8E))
+                        if (pathStrip.isNotEmpty()) {
+                            Text("  ›  ", fontSize = 13.sp, color = Color(0xFF8E8E8E))
+                        }
                         Text(
                             openFile.name,
                             fontSize = 13.sp,
