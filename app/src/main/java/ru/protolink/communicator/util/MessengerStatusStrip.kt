@@ -7,6 +7,7 @@ package ru.protolink.communicator.util
 object MessengerStatusStrip {
     const val LoadingStatus = "Loading…"
     const val UpdatingStatus = "Updating…"
+    /** Legacy idle label (MLS1). MLS2 keeps strip height but paints blank instead. */
     const val ReadyStatus = "Ready"
 
     /** Center chat overlay must never paint (MLS1). */
@@ -21,7 +22,7 @@ object MessengerStatusStrip {
     const val showBottomStatusStrip: Boolean = true
 
     /**
-     * Honest bottom status: chat load wins, then contacts refresh, else quiet Ready.
+     * Honest bottom status: chat load wins, then contacts refresh, else blank (MLS2 — no idle Ready).
      * Ephemeral soft status may override when provided.
      */
     fun resolveBottomStatus(
@@ -33,6 +34,6 @@ object MessengerStatusStrip {
         if (soft.isNotEmpty()) return soft
         if (isChatLoading) return LoadingStatus
         if (isContactsLoading) return UpdatingStatus
-        return ReadyStatus
+        return ""
     }
 }

@@ -3,7 +3,7 @@ package ru.protolink.communicator.util
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
-/** MLS1 — loading ⇒ bottom status visible; center overlay absent. */
+/** MLS1/MLS2 — loading ⇒ bottom status visible; idle Ready blank; center overlay absent. */
 class MessengerStatusStripTest {
 
     @Test
@@ -15,9 +15,16 @@ class MessengerStatusStripTest {
         assertThat(MessengerStatusStrip.resolveBottomStatus(true, true))
             .isEqualTo(MessengerStatusStrip.LoadingStatus)
         assertThat(MessengerStatusStrip.resolveBottomStatus(false, false))
-            .isEqualTo(MessengerStatusStrip.ReadyStatus)
+            .isEmpty()
         assertThat(MessengerStatusStrip.resolveBottomStatus(false, false, "Copied"))
             .isEqualTo("Copied")
+    }
+
+    @Test
+    fun resolveBottomStatus_idleDoesNotPaintReady() {
+        val idle = MessengerStatusStrip.resolveBottomStatus(false, false)
+        assertThat(idle).isEmpty()
+        assertThat(idle).isNotEqualTo(MessengerStatusStrip.ReadyStatus)
     }
 
     @Test
