@@ -242,7 +242,16 @@ data class MessageItem(
         get() = !mine
             && !conversationGroupId.isNullOrBlank()
             && !senderDisplayName.isNullOrBlank()
-    // MS1: no per-message ✓/✓✓ chrome — unread/status stays on Chats; DeliveryStatus.Read still drives receipts.
+    /** MS2: ticks after Sent/Read for mine and peer; Uploading/Sending/Failed hide them. */
+    val showTicks: Boolean
+        get() = deliveryStatus == DeliveryStatus.Sent || deliveryStatus == DeliveryStatus.Read
+    val ticksText: String
+        get() = when (deliveryStatus) {
+            DeliveryStatus.Read -> "✓✓"
+            DeliveryStatus.Sent -> "✓"
+            else -> ""
+        }
+    val ticksRead: Boolean get() = deliveryStatus == DeliveryStatus.Read
 }
 
 /** MRA1 on-demand readers detail sheet. */
@@ -6157,18 +6166,16 @@ class MainViewModel @Inject constructor(
         val millis = ChatTime.resolveMessageMillis(e.creationTime, e.updateTime, valueDateRaw)
         val isMine = sender.equals(me, ignoreCase = true)
             || e.userWhoCreatedId?.equals(me, ignoreCase = true) == true
-        val isRead = isMine && texts.any { it.equals("status:read", true) }
+        // MS2: Prefer Api status:read drives ✓✓ for mine and peer (no fake ticks).
+        val isRead = texts.any { it.equals("status:read", true) }
         val readerIds = if (isGroup) MessengerReadReceiptPersist.listReaderUserIds(vals) else emptyList()
         return MessageItem(
             id = e.id,
             text = if (isDeleted) "" else parsed.bodyText,
             mine = isMine,
             timestampMillis = millis,
-            deliveryStatus = when {
-                !isMine -> DeliveryStatus.Sent
-                isRead -> DeliveryStatus.Read
-                else -> DeliveryStatus.Sent
-            },
+            deliveryStatus = if (isRead) DeliveryStatus.Read else DeliveryStatus.Sent,
+
             // Hide attachment chrome on tombstone (entity rows kept server-side / M5).
             attachmentIds = if (isDeleted) emptyList() else parsed.attachmentIds,
             partnerUserId = if (isGroup) null else conversationId,
@@ -6203,10 +6210,10 @@ class MainViewModel @Inject constructor(
 
     fun canShowMessageReaders(message: MessageItem?): Boolean =
         message != null
-            && message.mine
             && !message.isDeleted
             && !message.conversationGroupId.isNullOrBlank()
             && ShareAccountStrings.canCopyMessageEntityId(message.id)
+            && (message.mine || message.readerUserIds.isNotEmpty())
 
     fun openMessageReaders(messageId: String) {
         val message = _state.value.messages.firstOrNull { it.id.equals(messageId, true) } ?: return

@@ -2141,6 +2141,8 @@ private val TgHeaderBg = Color(0xFF527998)
 private val TgMineBubble = Color(0xFFDCF8C6)
 private val TgPeerBubble = Color(0xFFFFFFFF)
 private val TgAccent = Color(0xFF2AABEE)
+private val TgTickRead = Color(0xFF53BDEB)
+private val TgTickSent = Color(0xFF667781)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -3134,7 +3136,7 @@ private fun MessageBubble(
                                     Text("Cancel", color = Color(0xFF667781))
                                 }
                             }
-                        } else if (m.timeLabel.isNotBlank() || (m.isEdited && !deleted) || (sending && !deleted)) {
+                        } else if (m.timeLabel.isNotBlank() || m.showTicks || (m.isEdited && !deleted) || (sending && !deleted)) {
                             Row(
                                 modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -3159,6 +3161,14 @@ private fun MessageBubble(
                                         m.timeLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFF667781)
+                                    )
+                                }
+                                if (m.showTicks && !deleted) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        m.ticksText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (m.ticksRead) TgTickRead else TgTickSent
                                     )
                                 }
                             }

@@ -10,7 +10,7 @@ import ru.protolink.communicator.ui.MessageItem
 import java.io.File
 
 /**
- * MRA1 — group sender chrome + on-demand readers parse; MS1 no-ticks still stands.
+ * MRA1 — group sender chrome + on-demand readers; MS2 Who-read extends to peer when readers exist.
  */
 class MessengerMra1AuthorshipReadersTest {
     private val readerA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -61,11 +61,7 @@ class MessengerMra1AuthorshipReadersTest {
     }
 
     @Test
-    fun messageItem_keepsReadStatus_andNoTickAccessors() {
-        val members = MessageItem::class.java.declaredMethods.map { it.name }.toSet()
-        assertThat(members.any { it.contains("showTicks", ignoreCase = true) }).isFalse()
-        assertThat(members.any { it.contains("ticksText", ignoreCase = true) }).isFalse()
-
+    fun messageItem_keepsReadStatus_andTickAccessors() {
         val read = MessageItem(
             id = "m1",
             text = "hi",
@@ -76,19 +72,21 @@ class MessengerMra1AuthorshipReadersTest {
             readerUserIds = listOf(readerA)
         )
         assertThat(read.deliveryStatus).isEqualTo(DeliveryStatus.Read)
+        assertThat(read.showTicks).isTrue()
+        assertThat(read.ticksText).isEqualTo("✓✓")
         assertThat(read.readerUserIds).containsExactly(readerA)
     }
 
     @Test
-    fun screens_source_hasSenderAndWhoRead_noTicks() {
+    fun screens_source_hasSenderWhoRead_andTicks() {
         val screens = locateScreensKt()
         val text = screens.readText()
         assertThat(text).contains("showSenderName")
         assertThat(text).contains("whoReadLabel")
         assertThat(text).contains("onWhoRead")
         assertThat(text).contains("messageReadersDetail")
-        assertThat(text).doesNotContain("showTicks")
-        assertThat(text).doesNotContain("✓✓")
+        assertThat(text).contains("showTicks")
+        assertThat(text).contains("ticksText")
     }
 
     private fun locateScreensKt(): File {
