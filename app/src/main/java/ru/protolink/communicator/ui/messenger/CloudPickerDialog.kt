@@ -24,7 +24,6 @@ import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,7 +86,6 @@ fun CloudPickerDialog(
     val scope = rememberCoroutineScope()
     var stack by remember { mutableStateOf(listOf<Pair<String, String>>()) }
     var items by remember { mutableStateOf<List<CloudPickerRow>>(emptyList()) }
-    var filter by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var statusText by remember { mutableStateOf<String?>(null) }
     val cantShare = MessengerCloudShareability.disabledShareSubtitle(lang)
@@ -303,15 +301,6 @@ fun CloudPickerDialog(
                     }
                 }
                 Divider()
-                OutlinedTextField(
-                    value = filter,
-                    onValueChange = { filter = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    placeholder = { Text("Filter in folder") },
-                    singleLine = true
-                )
                 statusText?.let { msg ->
                     Text(
                         msg,
@@ -328,14 +317,8 @@ fun CloudPickerDialog(
                     if (loading) {
                         CircularProgressIndicator(Modifier.align(Alignment.Center))
                     } else {
-                        val q = filter.trim().lowercase()
-                        val visible = if (q.isEmpty()) {
-                            items
-                        } else {
-                            items.filter { it.name.lowercase().contains(q) }
-                        }
                         LazyColumn {
-                            items(visible, key = { it.id }) { row ->
+                            items(items, key = { it.id }) { row ->
                                 val enabled = row.isFolder || row.canSelect
                                 Row(
                                     Modifier
