@@ -2,8 +2,9 @@ package ru.protolink.communicator.util
 
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
+import java.io.File
 
-/** MLS1/MLS2 — loading ⇒ bottom status visible; idle Ready blank; center overlay absent. */
+/** MLS1/MLS2/MLS3 — loading ⇒ bottom status visible; idle Ready blank; strip under composer. */
 class MessengerStatusStripTest {
 
     @Test
@@ -38,5 +39,34 @@ class MessengerStatusStripTest {
     @Test
     fun bottomStrip_reservedAlwaysVisible() {
         assertThat(MessengerStatusStrip.showBottomStatusStrip).isTrue()
+    }
+
+    @Test
+    fun screens_chatStatusStrip_underComposer() {
+        val screens = locateScreensKt()
+        val text = screens.readText()
+        val mls3Marker = "MLS3: reserved chat load/sync strip under composer"
+        val mls3Idx = text.indexOf(mls3Marker)
+        assertThat(mls3Idx).isAtLeast(0)
+        val sendIdx = text.lastIndexOf("else \"Send\"", mls3Idx)
+        assertThat(sendIdx).isAtLeast(0)
+        assertThat(sendIdx).isLessThan(mls3Idx)
+        val stripSlice = text.substring(mls3Idx, (mls3Idx + 900).coerceAtMost(text.length))
+        assertThat(stripSlice).contains("resolveBottomStatus")
+        assertThat(stripSlice).contains("heightIn(min = 28.dp)")
+        // Contacts-list strip stays earlier in Screens.kt (list bottom) — not under chat composer.
+        val contactsStripIdx = text.indexOf("isChatLoading = false")
+        assertThat(contactsStripIdx).isAtLeast(0)
+        assertThat(contactsStripIdx).isLessThan(mls3Idx)
+    }
+
+    private fun locateScreensKt(): File {
+        var dir = File("").absoluteFile
+        repeat(12) {
+            val candidate = File(dir, "app/src/main/java/ru/protolink/communicator/ui/Screens.kt")
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile ?: error("Screens.kt not found from ${File("").absolutePath}")
+        }
+        error("Screens.kt not found")
     }
 }

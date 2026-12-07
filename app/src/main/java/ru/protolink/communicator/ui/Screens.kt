@@ -2684,22 +2684,7 @@ private fun MessengerChatPane(
                 }
             }
 
-            if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip) {
-                Text(
-                    text = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
-                        isChatLoading = showChatLoading,
-                        isContactsLoading = state.isContactsLoading
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF667781),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.White)
-                        .heightIn(min = 28.dp)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-
+            // MLS3: composer (textbox+Send) above reserved chat load/sync strip
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -2890,6 +2875,23 @@ private fun MessengerChatPane(
                         )
                     }
                 }
+            }
+
+            // MLS3: reserved chat load/sync strip under composer
+            if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip) {
+                Text(
+                    text = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
+                        isChatLoading = showChatLoading,
+                        isContactsLoading = state.isContactsLoading
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF667781),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.White)
+                        .heightIn(min = 28.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
     }
