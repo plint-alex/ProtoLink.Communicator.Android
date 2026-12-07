@@ -209,16 +209,45 @@ class CloudFolderDeleteTest {
     }
 
     @Test
-    fun deleteSingleRoot_callsDeleteEntityOnce() = runBlocking {
-        val order = mutableListOf<String>()
-        val deleted = linkedSetOf<String>()
-        CloudFolderDelete.deleteSingleRoot(
-            rootId = "root",
-            deleteEntity = { id -> order.add(id) },
-            deletedIds = deleted
-        )
-        assertThat(order).containsExactly("root")
-        assertThat(deleted).containsExactly("root")
+    fun deleteSingleRoot_callsDeleteEntityOnce() {
+        runBlocking {
+            val order = mutableListOf<String>()
+            val deleted = linkedSetOf<String>()
+            CloudFolderDelete.deleteSingleRoot(
+                rootId = "root",
+                deleteEntity = { id -> order.add(id) },
+                deletedIds = deleted
+            )
+            assertThat(order).containsExactly("root")
+            assertThat(deleted).containsExactly("root")
+        }
+    }
+
+    @Test
+    fun deleteKnownSubtreeProgressive_leafFirst_withProgress() {
+        runBlocking {
+            val tree = mapOf(
+                "root" to listOf(
+                    CloudFolderDelete.ChildRef("file1", CloudCodes.CLOUD_FILE),
+                    CloudFolderDelete.ChildRef("sub", CloudCodes.CLOUD_FOLDER)
+                ),
+                "sub" to listOf(CloudFolderDelete.ChildRef("file2", CloudCodes.CLOUD_FILE))
+            )
+            val order = mutableListOf<String>()
+            val progress = mutableListOf<Pair<Int, Int>>()
+            val deleted = linkedSetOf<String>()
+            CloudFolderDelete.deleteKnownSubtreeProgressive(
+                rootId = "root",
+                knownChildren = { id -> tree[id].orEmpty() },
+                deleteEntity = { id -> order.add(id) },
+                deletedIds = deleted,
+                reportProgress = { done, total -> progress.add(done to total) }
+            )
+            assertThat(order).containsExactly("file1", "file2", "sub", "root").inOrder()
+            assertThat(deleted).containsExactly("root", "file1", "sub", "file2")
+            assertThat(progress).contains(0 to 4)
+            assertThat(progress).contains(4 to 4)
+        }
     }
 
     @Test
@@ -240,63 +269,69 @@ class CloudFolderDeleteTest {
     }
 
     @Test
-    fun deleteFolderRecursive_depthFirst_filesThenFoldersThenSelf() = runBlocking {
-        val order = mutableListOf<String>()
-        val deleted = linkedSetOf<String>()
-        val tree = mapOf(
-            "root" to listOf(
-                CloudFolderDelete.ChildRef("file1", CloudCodes.CLOUD_FILE),
-                CloudFolderDelete.ChildRef("sub", CloudCodes.CLOUD_FOLDER),
-                CloudFolderDelete.ChildRef("junk", "SomeOtherCode"),
-                CloudFolderDelete.ChildRef("root", CloudCodes.CLOUD_FOLDER) // self-id skip
-            ),
-            "sub" to listOf(
-                CloudFolderDelete.ChildRef("file2", CloudCodes.CLOUD_FILE)
+    fun deleteFolderRecursive_depthFirst_filesThenFoldersThenSelf() {
+        runBlocking {
+            val order = mutableListOf<String>()
+            val deleted = linkedSetOf<String>()
+            val tree = mapOf(
+                "root" to listOf(
+                    CloudFolderDelete.ChildRef("file1", CloudCodes.CLOUD_FILE),
+                    CloudFolderDelete.ChildRef("sub", CloudCodes.CLOUD_FOLDER),
+                    CloudFolderDelete.ChildRef("junk", "SomeOtherCode"),
+                    CloudFolderDelete.ChildRef("root", CloudCodes.CLOUD_FOLDER) // self-id skip
+                ),
+                "sub" to listOf(
+                    CloudFolderDelete.ChildRef("file2", CloudCodes.CLOUD_FILE)
+                )
             )
-        )
-        CloudFolderDelete.deleteFolderRecursive(
-            folderId = "root",
-            listChildren = { id -> tree[id].orEmpty() },
-            deleteEntity = { id -> order.add(id) },
-            deletedIds = deleted
-        )
-        assertThat(order).containsExactly("file1", "file2", "sub", "root").inOrder()
-        assertThat(deleted).containsExactly("file1", "file2", "sub", "root").inOrder()
-        assertThat(order).doesNotContain("junk")
-    }
-
-    @Test
-    fun deleteFolderRecursive_nestedDepth_leafFirst() = runBlocking {
-        val order = mutableListOf<String>()
-        val tree = mapOf(
-            "root" to listOf(CloudFolderDelete.ChildRef("mid", CloudCodes.CLOUD_FOLDER)),
-            "mid" to listOf(CloudFolderDelete.ChildRef("leafFolder", CloudCodes.CLOUD_FOLDER)),
-            "leafFolder" to listOf(CloudFolderDelete.ChildRef("leafFile", CloudCodes.CLOUD_FILE))
-        )
-        CloudFolderDelete.deleteFolderRecursive(
-            folderId = "root",
-            listChildren = { id -> tree[id].orEmpty() },
-            deleteEntity = { id -> order.add(id) }
-        )
-        assertThat(order).containsExactly("leafFile", "leafFolder", "mid", "root").inOrder()
-    }
-
-    @Test
-    fun deleteFolderRecursive_listChildrenThrows_doesNotDeleteParent() = runBlocking {
-        val order = mutableListOf<String>()
-        var threw = false
-        try {
             CloudFolderDelete.deleteFolderRecursive(
                 folderId = "root",
-                listChildren = { error("simulated GetEntities 504") },
+                listChildren = { id -> tree[id].orEmpty() },
+                deleteEntity = { id -> order.add(id) },
+                deletedIds = deleted
+            )
+            assertThat(order).containsExactly("file1", "file2", "sub", "root").inOrder()
+            assertThat(deleted).containsExactly("file1", "file2", "sub", "root").inOrder()
+            assertThat(order).doesNotContain("junk")
+        }
+    }
+
+    @Test
+    fun deleteFolderRecursive_nestedDepth_leafFirst() {
+        runBlocking {
+            val order = mutableListOf<String>()
+            val tree = mapOf(
+                "root" to listOf(CloudFolderDelete.ChildRef("mid", CloudCodes.CLOUD_FOLDER)),
+                "mid" to listOf(CloudFolderDelete.ChildRef("leafFolder", CloudCodes.CLOUD_FOLDER)),
+                "leafFolder" to listOf(CloudFolderDelete.ChildRef("leafFile", CloudCodes.CLOUD_FILE))
+            )
+            CloudFolderDelete.deleteFolderRecursive(
+                folderId = "root",
+                listChildren = { id -> tree[id].orEmpty() },
                 deleteEntity = { id -> order.add(id) }
             )
-        } catch (e: IllegalStateException) {
-            threw = true
-            assertThat(e.message).contains("504")
+            assertThat(order).containsExactly("leafFile", "leafFolder", "mid", "root").inOrder()
         }
-        assertThat(threw).isTrue()
-        assertThat(order).isEmpty()
+    }
+
+    @Test
+    fun deleteFolderRecursive_listChildrenThrows_doesNotDeleteParent() {
+        runBlocking {
+            val order = mutableListOf<String>()
+            var threw = false
+            try {
+                CloudFolderDelete.deleteFolderRecursive(
+                    folderId = "root",
+                    listChildren = { error("simulated GetEntities 504") },
+                    deleteEntity = { id -> order.add(id) }
+                )
+            } catch (e: IllegalStateException) {
+                threw = true
+                assertThat(e.message).contains("504")
+            }
+            assertThat(threw).isTrue()
+            assertThat(order).isEmpty()
+        }
     }
 
     @Test

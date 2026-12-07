@@ -3,7 +3,7 @@ package ru.protolink.communicator.util
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
-/** Decision BF1 — Cancel/Retry chrome helpers (offline). */
+/** Decision BF1 / BF1-R — Cancel/Retry chrome helpers (offline). */
 class CloudBigFolderOpControlTest {
 
     @Test
@@ -15,7 +15,10 @@ class CloudBigFolderOpControlTest {
             "Waiting for sync lock…",
             "Force download…",
             "Force upload…",
-            "Deleting…"
+            "Deleting…",
+            "Deleting… 12/450",
+            "Mapping…",
+            "Mapped — syncing…"
         ).forEach { status ->
             assertThat(CloudBigFolderOpControl.isCancellableBusyStatus(status)).isTrue()
             assertThat(CloudBigFolderOpControl.isRetryableStatus(status)).isFalse()
@@ -44,7 +47,29 @@ class CloudBigFolderOpControlTest {
     }
 
     @Test
-    fun softBlockBusyMessage_mentionsCancel() {
+    fun softBlockBusyMessage_mentionsCancelAndMap() {
         assertThat(CloudBigFolderOpControl.SOFT_BLOCK_BUSY).contains("Cancel")
+        assertThat(CloudBigFolderOpControl.SOFT_BLOCK_BUSY).contains("Map")
+    }
+
+    @Test
+    fun shouldUseProgressiveDelete_aboveThreshold() {
+        assertThat(CloudBigFolderOpControl.shouldUseProgressiveDelete(1)).isFalse()
+        assertThat(
+            CloudBigFolderOpControl.shouldUseProgressiveDelete(
+                CloudBigFolderOpControl.PROGRESSIVE_DELETE_KNOWN_THRESHOLD
+            )
+        ).isFalse()
+        assertThat(
+            CloudBigFolderOpControl.shouldUseProgressiveDelete(
+                CloudBigFolderOpControl.PROGRESSIVE_DELETE_KNOWN_THRESHOLD + 1
+            )
+        ).isTrue()
+    }
+
+    @Test
+    fun formatDeletingProgress_showsCounts() {
+        assertThat(CloudBigFolderOpControl.formatDeletingProgress(0, 0)).isEqualTo("Deleting…")
+        assertThat(CloudBigFolderOpControl.formatDeletingProgress(3, 10)).isEqualTo("Deleting… 3/10")
     }
 }

@@ -456,6 +456,8 @@ class MainViewModel @Inject constructor(
     private val folderTreeCodes = mutableMapOf<String, String>()
     private var folderTreeRefreshJob: Job? = null
     private var folderTreeExpandJob: Job? = null
+    /** BF1-R: Cancel aborts in-flight Delete/Add mutation between progressive steps. */
+    private var userMutationJob: Job? = null
     private var folderTreeRootId: String? = null
     private val folderTreeChildren = linkedMapOf<String, List<CloudFolderTree.Node>>()
     private val folderTreeNames = mutableMapOf<String, String>()
@@ -3240,6 +3242,11 @@ class MainViewModel @Inject constructor(
             _state.update { it.copy(status = MapLocalFolderStrings.localMissing(uiLang())) }
             return
         }
+        // BF1-R: soft-block Map while exclusive Sync/Delete/Add holds the lane.
+        if (SyncFlight.isExclusiveLaneBusy()) {
+            _state.update { it.copy(status = CloudBigFolderOpControl.SOFT_BLOCK_BUSY) }
+            return
+        }
         val code = folderTreeCodes[folderId.lowercase()]
         if (CloudRootSelection.shouldRefuseMapping(code, folderId, knownCloudRootIds)) {
             _state.update {
@@ -3247,6 +3254,7 @@ class MainViewModel @Inject constructor(
             }
             return
         }
+        _state.update { it.copy(status = CloudBigFolderOpControl.MAPPING_STATUS) }
         val list = mappingStore.load().toMutableList()
         // One Cloud id and one local tree URI — drop stale dual maps (same Notes root → wrong id).
         list.removeAll {
@@ -3275,6 +3283,10 @@ class MainViewModel @Inject constructor(
      * discovery cannot block wizard chrome (AT-NMR-7 / AT-MAP-2).
      */
     fun requestAddLocalFolderWizard(prefilledLocalUri: String? = null) {
+        if (SyncFlight.isExclusiveLaneBusy()) {
+            _state.update { it.copy(status = CloudBigFolderOpControl.SOFT_BLOCK_BUSY) }
+            return
+        }
         if (!auth.isAuthenticated) {
             _state.update { it.copy(status = "Log in before mapping a folder", showSettings = true) }
             return
@@ -4044,7 +4056,8 @@ class MainViewModel @Inject constructor(
     }
 
     /**
-     * BF1 user Cancel: stop exclusive Sync/Force; local files stay (no empty-inventory wipe).
+     * BF1 / BF1-R user Cancel: abort in-flight Delete/Add mutation + exclusive Sync/Force;
+     * local files stay (no empty-inventory wipe).
      * Win CancelCloudOpAsync / CancelUserCloudOpAsync parity.
      */
     fun cancelCloudOp() {
@@ -4052,6 +4065,7 @@ class MainViewModel @Inject constructor(
             _state.update {
                 it.copy(status = CloudBigFolderOpControl.CANCELLING_STATUS, syncing = true)
             }
+            userMutationJob?.cancel()
             runCatching { SyncFlight.cancelUserCloudOp(15_000L) }
             _state.update { cur ->
                 val nextStatus =
@@ -5131,7 +5145,9 @@ class MainViewModel @Inject constructor(
         name: String,
         isFolder: Boolean,
         forAllShared: Boolean = false
-    ) = viewModelScope.launch {
+    ) {
+        userMutationJob?.cancel()
+        userMutationJob = viewModelScope.launch {
         val crumbIds = _state.value.breadcrumb.map { it.first }
         if (!CloudFolderDelete.canDeleteItem(
                 isVirtualEntry = false,
@@ -5181,18 +5197,32 @@ class MainViewModel @Inject constructor(
         var backgroundStarted = false
         try {
             _state.update { it.copy(status = "Deleting…") }
-            // Known local subtree (folder tree / sync-meta / listing) — purge after single-root
-            // DeleteEntity; do not N+1 GetEntities+DeleteEntity (Api cascade owns Cloud subtree).
-            val deletedIds = linkedSetOf<String>()
+            // Known local subtree — progressive when large (BF1-R); else single-root Api cascade.
+            val knownIds = linkedSetOf<String>()
             if (isFolder) {
-                collectKnownLocalSubtreeIds(id, deletedIds)
+                collectKnownLocalSubtreeIds(id, knownIds)
             } else {
-                deletedIds.add(id)
+                knownIds.add(id)
             }
+            val deletedIds = linkedSetOf<String>()
 
             if (forAllShared) {
                 api.deleteSharedForAll(DeleteSharedForAllRequest(entityId = id))
                 deletedIds.add(id)
+            } else if (isFolder && CloudBigFolderOpControl.shouldUseProgressiveDelete(knownIds.size)) {
+                CloudFolderDelete.deleteKnownSubtreeProgressive(
+                    rootId = id,
+                    knownChildren = { parentId -> enumerateKnownChildrenForDelete(parentId) },
+                    deleteEntity = { entityId ->
+                        api.deleteEntity(DeleteEntityRequest(entityId))
+                    },
+                    deletedIds = deletedIds,
+                    reportProgress = { done, total ->
+                        _state.update {
+                            it.copy(status = CloudBigFolderOpControl.formatDeletingProgress(done, total))
+                        }
+                    }
+                )
             } else {
                 CloudFolderDelete.deleteSingleRoot(
                     rootId = id,
@@ -5202,6 +5232,7 @@ class MainViewModel @Inject constructor(
                     deletedIds = deletedIds
                 )
             }
+            deletedIds.addAll(knownIds)
             outboundShareRootIds.remove(id.lowercase())
 
             // Soft Ready paints sync-meta when GetEntities empty — purge all cascade ids (Win).
@@ -5277,6 +5308,12 @@ class MainViewModel @Inject constructor(
                     SyncFlight.resumeCloudMutation()
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // AT-BF1-4: Cancel mid-flight — local disk intact; no optimistic purge as success.
+            _state.update {
+                it.copy(status = CloudBigFolderOpControl.CANCELLED_STATUS, syncing = false)
+            }
+            throw e
         } catch (e: Exception) {
             val http = e as? retrofit2.HttpException
             if (http?.code() == 403) {
@@ -5289,6 +5326,66 @@ class MainViewModel @Inject constructor(
                 SyncFlight.resumeCloudMutation()
             }
         }
+        }
+    }
+
+    /** Known children for progressive delete (folder-tree / sync-meta / listing) — no HTTP. */
+    private fun enumerateKnownChildrenForDelete(parentId: String): List<CloudFolderDelete.ChildRef> {
+        val list = ArrayList<CloudFolderDelete.ChildRef>()
+        folderTreeChildren.entries
+            .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
+            ?.value
+            ?.forEach { n ->
+                list.add(
+                    CloudFolderDelete.ChildRef(
+                        id = n.id,
+                        code = CloudCodes.CLOUD_FOLDER,
+                        typeEntityId = CloudEntityClassify.TYPE_CLOUD_FOLDER_ID
+                    )
+                )
+            }
+        runCatching {
+            mappingStore.load().flatMap { m ->
+                val mid = m.cloudFolderId.replace("-", "")
+                runCatching { metadataStore.getAll(mid) }.getOrDefault(emptyList())
+            }
+        }.getOrDefault(emptyList())
+            .filter {
+                it.parentRemoteId.isNotBlank() &&
+                    CloudFolderDelete.normalizeRemoteId(it.parentRemoteId) ==
+                    CloudFolderDelete.normalizeRemoteId(parentId)
+            }
+            .forEach { row ->
+                if (row.remoteId.isBlank()) return@forEach
+                list.add(
+                    CloudFolderDelete.ChildRef(
+                        id = row.remoteId,
+                        code = if (row.isFolder) CloudCodes.CLOUD_FOLDER else CloudCodes.CLOUD_FILE,
+                        typeEntityId = if (row.isFolder) {
+                            CloudEntityClassify.TYPE_CLOUD_FOLDER_ID
+                        } else {
+                            CloudEntityClassify.TYPE_CLOUD_FILE_ID
+                        }
+                    )
+                )
+            }
+        val listed = currentFolderId
+        if (listed != null && listed.equals(parentId, ignoreCase = true)) {
+            for (row in _state.value.cloudItems) {
+                list.add(
+                    CloudFolderDelete.ChildRef(
+                        id = row.id,
+                        code = if (row.isFolder) CloudCodes.CLOUD_FOLDER else CloudCodes.CLOUD_FILE,
+                        typeEntityId = if (row.isFolder) {
+                            CloudEntityClassify.TYPE_CLOUD_FOLDER_ID
+                        } else {
+                            CloudEntityClassify.TYPE_CLOUD_FILE_ID
+                        }
+                    )
+                )
+            }
+        }
+        return list
     }
 
     /**

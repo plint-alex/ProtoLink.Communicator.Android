@@ -1,15 +1,17 @@
 package ru.protolink.communicator.util
 
+import kotlinx.coroutines.ensureActive
 import ru.protolink.communicator.data.CloudCodes
 import ru.protolink.communicator.data.CloudEntityClassify
 import ru.protolink.communicator.data.CloudSyncMappingDto
 import ru.protolink.communicator.sync.ports.LocalFileSystem
+import kotlin.coroutines.coroutineContext
 
 /**
- * E10 Cloud folder/file delete — confirm copy, CanWrite gate helpers, single-root
- * DeleteEntity (Api cascade), local known-subtree collect for Soft Ready purge, and
- * mapped local-mirror cleanup (NFR-SYNC-1 soft-fail). Recursive deleteFolderRecursive
- * is offline unit-test only. Mirrors Windows CloudFolderDelete / CloudViewModel.DeleteAsync.
+ * E10 / BF1-R Cloud folder/file delete — small trees use single-root DeleteEntity (Api cascade);
+ * MyNotesFolder-class known subtrees use [deleteKnownSubtreeProgressive] with Cancel + progress.
+ * Local known-subtree collect for Soft Ready purge + mapped mirror cleanup (NFR-SYNC-1).
+ * Recursive deleteFolderRecursive is offline unit-test only. Mirrors Windows CloudFolderDelete.
  */
 object CloudFolderDelete {
     data class ChildRef(val id: String, val code: String?, val typeEntityId: String? = null)
@@ -255,8 +257,8 @@ object CloudFolderDelete {
     }
 
     /**
-     * Production delete: one DeleteEntity on [rootId]; Api cascade soft-hides the Cloud subtree.
-     * Adds [rootId] to [deletedIds]. Fail-closed: if delete throws, caller must not pretend gone.
+     * Production delete (small trees): one DeleteEntity on [rootId]; Api cascade soft-hides the Cloud subtree.
+     * Large trees: prefer [deleteKnownSubtreeProgressive] (BF1-R).
      */
     suspend fun deleteSingleRoot(
         rootId: String,
@@ -265,6 +267,64 @@ object CloudFolderDelete {
     ) {
         deleteEntity(rootId)
         deletedIds?.add(rootId)
+    }
+
+    /**
+     * BF1-R MyNotesFolder-scale delete: leaf-first DeleteEntity over known local subtree
+     * (no GetEntities walk). Progress + Cancel between items; folder cascade covers remote-only leftovers.
+     */
+    suspend fun deleteKnownSubtreeProgressive(
+        rootId: String,
+        knownChildren: (String) -> List<ChildRef>,
+        deleteEntity: suspend (String) -> Unit,
+        deletedIds: MutableCollection<String>? = null,
+        reportProgress: ((done: Int, total: Int) -> Unit)? = null
+    ) {
+        val order = buildLeafFirstKnownOrder(rootId, knownChildren)
+        val total = order.size
+        var done = 0
+        reportProgress?.invoke(done, total)
+        for (id in order) {
+            coroutineContext.ensureActive()
+            deleteEntity(id)
+            deletedIds?.add(id)
+            done++
+            reportProgress?.invoke(done, total)
+        }
+    }
+
+    /** Leaf-first order from local known children only (files before nested folders before parent). */
+    fun buildLeafFirstKnownOrder(
+        rootId: String,
+        knownChildren: (String) -> List<ChildRef>
+    ): List<String> {
+        val order = ArrayList<String>()
+        val visiting = LinkedHashSet<String>()
+
+        fun walk(nodeId: String) {
+            val nodeKey = normalizeRemoteId(nodeId)
+            if (!visiting.add(nodeKey)) return
+
+            val kids = runCatching { knownChildren(nodeId) }.getOrDefault(emptyList())
+            val files = ArrayList<String>()
+            val folders = ArrayList<String>()
+            for (c in kids) {
+                if (c.id.isBlank() || c.id.equals(nodeId, ignoreCase = true)) continue
+                when {
+                    CloudEntityClassify.isFile(c.typeEntityId, c.code) -> files.add(c.id)
+                    CloudEntityClassify.isFolder(c.typeEntityId, c.code) -> folders.add(c.id)
+                }
+            }
+            for (fileId in files) {
+                val key = normalizeRemoteId(fileId)
+                if (visiting.add(key)) order.add(fileId)
+            }
+            for (folderId in folders) walk(folderId)
+            order.add(nodeId)
+        }
+
+        walk(rootId)
+        return order
     }
 
     /**
