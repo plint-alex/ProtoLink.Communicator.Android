@@ -106,7 +106,8 @@ fun CloudPickerDialog(
                 val isFile = CloudEntityClassify.isFile(e.typeEntityId, e.code)
                 if (!isFolder && !isFile) return@mapNotNull null
                 val mime = EntityMeta.mimeType(e)
-                val name = EntityMeta.displayName(e)
+                // CSF1: same ResolveRowName pipeline as Cloud list — never lasting folder-{guid}.
+                val name = ru.protolink.communicator.util.CloudInteractiveListing.resolveRowName(e)
                 val subtitle = when {
                     isFolder -> "Folder"
                     MessengerAttachmentRender.looksLikeImageMime(mime) -> "File · image"

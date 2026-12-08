@@ -83,6 +83,25 @@ class CloudPathStripTest {
     }
 
     @Test
+    fun forPathStrip_andHeader_rejectSyntheticFolderLabel_csf1() {
+        val synthetic = "folder-${nested.replace("-", "")}"
+        val placeholder = CloudInteractiveListing.unresolvedFolderUiPlaceholder(nested)
+        val trail = listOf(
+            myCloud to "My Cloud",
+            docs to "Docs",
+            nested to synthetic
+        )
+        val strip = CloudPathStrip.forPathStrip(trail, myCloud)
+        assertThat(strip).hasSize(2)
+        assertThat(strip[1].name).isEqualTo(placeholder)
+        assertThat(strip[1].name.lowercase()).doesNotContain("folder-")
+        assertThat(CloudPathStrip.forEntityHeaderTitle(nested, synthetic, myCloud))
+            .isEqualTo(placeholder)
+        assertThat(CloudPathStrip.forEntityHeaderTitle(nested, nested, myCloud))
+            .isEqualTo(placeholder)
+    }
+
+    @Test
     fun forEntityHeaderTitle_virtualRoots_keepOwnTitles() {
         assertThat(
             CloudPathStrip.forEntityHeaderTitle(

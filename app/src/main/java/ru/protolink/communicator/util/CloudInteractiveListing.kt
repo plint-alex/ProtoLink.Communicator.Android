@@ -10,7 +10,8 @@ import ru.protolink.communicator.sync.model.SyncItemMeta
  * (Windows Services.Cloud.CloudInteractiveListing).
  *
  * First paint: values-light + smaller Take; names from Values when present else sync-meta leaf
- * else synthetic folder-/file-{id}. Sort folders first → updateTime desc → name.
+ * else (CSF1) short non-guid folder placeholder — never lasting folder-{id} in Cloud chrome.
+ * Files still use file-{id} from [EntityMeta.displayName]. Sort folders first → updateTime desc → name.
  */
 object CloudInteractiveListing {
     /** Win CloudApiService.InteractiveListingPageSize. */
@@ -43,7 +44,75 @@ object CloudInteractiveListing {
     }
 
     /**
-     * Prefer Values name; else sync-meta RelativePath leaf; else synthetic.
+     * Short non-guid UI stand-in when Name/Code/sync-meta are missing (CSF1).
+     * Same 8-hex leaf Soft Ready uses when RelativePath is empty.
+     */
+    fun unresolvedFolderUiPlaceholder(folderId: String): String {
+        val compact = folderId.replace("-", "").lowercase()
+        return if (compact.isEmpty()) "Folder" else compact.take(8)
+    }
+
+    /**
+     * True for Values-less folder-{id:N} or bare Guid-as-name matching [folderId] —
+     * never lasting in Cloud chrome (CSF1).
+     */
+    fun isSyntheticFolderUiLabel(folderId: String, name: String?): Boolean {
+        if (folderId.isBlank() || name.isNullOrBlank()) return false
+        val t = name.trim()
+        val compact = folderId.replace("-", "")
+        if (t.equals("folder-$compact", ignoreCase = true)) return true
+        val bare = t.replace("-", "")
+        return bare.equals(compact, ignoreCase = true) &&
+            (t.contains('-') || bare.length == 32)
+    }
+
+    /**
+     * Path-strip / header / crumb sanitizer: keep human names; replace synthetic folder
+     * labels with [unresolvedFolderUiPlaceholder].
+     */
+    fun sanitizeFolderUiName(folderId: String, name: String?): String {
+        if (name.isNullOrBlank()) return unresolvedFolderUiPlaceholder(folderId)
+        val t = name.trim()
+        return if (isSyntheticFolderUiLabel(folderId, t)) {
+            unresolvedFolderUiPlaceholder(folderId)
+        } else {
+            t
+        }
+    }
+
+    /**
+     * True when [name] is the CSF1 short placeholder (not a lasting human Name).
+     * Hydrate must not push this into the Folders tree as a “human” name.
+     */
+    fun isUnresolvedFolderPlaceholder(folderId: String, name: String?): Boolean =
+        !name.isNullOrBlank() &&
+            name.trim().equals(unresolvedFolderUiPlaceholder(folderId), ignoreCase = true)
+
+    /**
+     * Values-light alternate name: sync-meta leaf, then mapping CloudFolderName,
+     * then a non-synthetic UI name already known (listing hydrate).
+     */
+    fun resolveAlternateFolderName(
+        remoteId: String,
+        syncMetaLeafName: String?,
+        mappingCloudFolderName: String?,
+        knownUiName: String? = null
+    ): String? {
+        syncMetaLeafName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        mappingCloudFolderName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (!knownUiName.isNullOrBlank() &&
+            !isSyntheticFolderUiLabel(remoteId, knownUiName) &&
+            !isUnresolvedFolderPlaceholder(remoteId, knownUiName)
+        ) {
+            return knownUiName.trim()
+        }
+        return null
+    }
+
+    /**
+     * Prefer Values name; else sync-meta / mapping alternate; else for folders a short
+     * non-guid placeholder (CSF1 — never lasting folder-{id} in Cloud UI). Files still use
+     * file-{id} from [EntityMeta.displayName].
      * [syncMetaLeafNameByRemoteId] may be null (unmapped / no meta).
      */
     fun resolveRowName(
@@ -54,6 +123,12 @@ object CloudInteractiveListing {
         if (!isSyntheticDisplayName(entity, fromValues)) return fromValues
         val fromMeta = syncMetaLeafNameByRemoteId?.invoke(entity.id)?.trim()?.takeIf { it.isNotEmpty() }
         if (!fromMeta.isNullOrBlank()) return fromMeta
+        // CSF1: Cloud chrome must not lasting-paint folder-{guid}. Sync still uses EntityMeta.
+        if (CloudEntityClassify.isFolder(entity.typeEntityId, entity.code) &&
+            !CloudEntityClassify.isCloudRootCode(entity.code)
+        ) {
+            return unresolvedFolderUiPlaceholder(entity.id)
+        }
         return fromValues
     }
 

@@ -1,9 +1,10 @@
 package ru.protolink.communicator.util
 
 /**
- * CBR1 / CIT1 Cloud chrome display helpers.
+ * CBR1 / CIT1 / CSF1 Cloud chrome display helpers.
  * Path-strip and Entity/info header omit canonical My Cloud; internal trails stay intact.
  * SWM / SBM / Recent virtual heads are not My Cloud and stay painted.
+ * CSF1: never lasting folder-{guid} / bare Guid crumb or title text.
  * Parity with Windows CloudFolderNavigation.ForPathStrip / ForEntityHeaderTitle.
  */
 object CloudPathStrip {
@@ -22,13 +23,19 @@ object CloudPathStrip {
         if (start >= fullTrail.size) return emptyList()
         return fullTrail.mapIndexedNotNull { i, crumb ->
             if (i < start) null
-            else PathStripEntry(absoluteIndex = i, id = crumb.first, name = crumb.second)
+            else PathStripEntry(
+                absoluteIndex = i,
+                id = crumb.first,
+                // CSF1: never lasting folder-{guid} / bare Guid crumb text (keep crumb for nav).
+                name = CloudInteractiveListing.sanitizeFolderUiName(crumb.first, crumb.second)
+            )
         }
     }
 
     /**
      * CIT1: Entity/info header title — empty when the open entity is canonical My Cloud root.
      * Nested folders/files and SWM/SBM/Recent keep their names. Display omit only.
+     * CSF1: never lasting folder-{guid} / bare Guid title — short non-guid placeholder.
      */
     fun forEntityHeaderTitle(
         entityId: String?,
@@ -36,7 +43,9 @@ object CloudPathStrip {
         myCloudRootId: String?
     ): String {
         if (isCanonicalMyCloudEntity(entityId, name, myCloudRootId)) return ""
-        return name.orEmpty()
+        if (name.isNullOrBlank()) return ""
+        if (entityId.isNullOrBlank() || CloudVirtualNodes.isVirtual(entityId)) return name
+        return CloudInteractiveListing.sanitizeFolderUiName(entityId, name)
     }
 
     /** True when the head crumb is canonical My Cloud (by id, or EN/RU label when id unknown). */

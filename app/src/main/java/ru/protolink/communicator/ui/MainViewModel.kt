@@ -1075,6 +1075,94 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Win ResolveListingMetaName: sync-meta leaf → mapping CloudFolderName → known UI name.
+     * Used by Folders tree so CSF1 never sticks on folder-{id}. Prefer cheap mapping/list
+     * slots; only probe sync-meta stores when those are empty.
+     */
+    private fun resolveListingMetaName(remoteId: String): String? {
+        val mappings = mappingStore.load()
+        val mappingName = mappings
+            .firstOrNull { it.cloudFolderId.equals(remoteId, ignoreCase = true) }
+            ?.cloudFolderName
+        val listed = _state.value.cloudItems
+            .firstOrNull { it.isFolder && it.id.equals(remoteId, ignoreCase = true) }
+            ?.name
+        var leaf: String? = null
+        if (mappingName.isNullOrBlank() &&
+            (listed.isNullOrBlank() ||
+                CloudInteractiveListing.isSyntheticFolderUiLabel(remoteId, listed) ||
+                CloudInteractiveListing.isUnresolvedFolderPlaceholder(remoteId, listed))
+        ) {
+            for (m in mappings) {
+                val mappingId = m.cloudFolderId.replace("-", "")
+                val meta = runCatching { metadataStore.getAll(mappingId) }
+                    .getOrDefault(emptyList())
+                    .firstOrNull { it.remoteId.equals(remoteId, ignoreCase = true) }
+                if (meta != null) {
+                    leaf = CloudInteractiveListing.leafName(meta.relativePath)
+                        .takeIf { it.isNotEmpty() }
+                    break
+                }
+            }
+        }
+        return CloudInteractiveListing.resolveAlternateFolderName(
+            remoteId,
+            leaf,
+            mappingName,
+            listed
+        )
+    }
+
+    /**
+     * CSF1: after IncludeValues hydrate, push human Names into Folders tree + breadcrumbs
+     * / open-file header so residual folder-{guid} does not last.
+     */
+    private fun applyHydratedNamesToFolderTree(items: List<CloudItem>) {
+        val human = items
+            .filter { it.isFolder && it.name.isNotBlank() }
+            .filter {
+                !CloudInteractiveListing.isSyntheticFolderUiLabel(it.id, it.name) &&
+                    !CloudInteractiveListing.isUnresolvedFolderPlaceholder(it.id, it.name)
+            }
+            .map { it.id to it.name.trim() }
+        if (human.isEmpty()) return
+        if (CloudFolderTree.applyHumanNames(folderTreeNames, folderTreeChildren, human)) {
+            rebuildFolderTreeRows()
+        }
+        applyHydratedNamesToBreadcrumbsAndHeader(human)
+    }
+
+    private fun applyHydratedNamesToBreadcrumbsAndHeader(human: List<Pair<String, String>>) {
+        val map = linkedMapOf<String, String>()
+        for ((id, name) in human) {
+            if (id.isBlank() || name.isBlank()) continue
+            map[id] = name
+        }
+        if (map.isEmpty()) return
+        _state.update { s ->
+            var crumbsChanged = false
+            val nextCrumbs = s.breadcrumb.map { crumb ->
+                val n = map.entries.firstOrNull { it.key.equals(crumb.first, ignoreCase = true) }?.value
+                if (n != null && n != crumb.second) {
+                    crumbsChanged = true
+                    crumb.first to n
+                } else {
+                    crumb
+                }
+            }
+            val open = s.cloudOpenFile
+            val nextOpen = if (open != null) {
+                val n = map.entries.firstOrNull { it.key.equals(open.id, ignoreCase = true) }?.value
+                if (n != null && n != open.name) open.copy(name = n) else open
+            } else {
+                open
+            }
+            if (!crumbsChanged && nextOpen === open) s
+            else s.copy(breadcrumb = nextCrumbs, cloudOpenFile = nextOpen)
+        }
+    }
+
     private fun sortCloudListing(items: List<CloudItem>): List<CloudItem> =
         CloudInteractiveListing.dedupeById(items) { it.id }
             .sortedWith(
@@ -1225,6 +1313,7 @@ class MainViewModel @Inject constructor(
                     )
                 )
                 _state.update { it.copy(cloudItems = merged) }
+                applyHydratedNamesToFolderTree(merged)
                 persistCloudListingDiskAsap(folderId, merged)
                 Log.i("ProtoLinkCloud", "listing hydrate id=$folderId count=${merged.size}")
             }.onFailure { e ->
@@ -1247,9 +1336,15 @@ class MainViewModel @Inject constructor(
         if (PreferOnlineUiCache.shouldPaintCacheBeforeOnline(fromDisk.isNotEmpty())) {
             val painted = sortCloudListing(
                 fromDisk.map {
+                    // CSF1: old disk cache may still hold folder-{guid}; never lasting-paint it.
+                    val name = if (it.isFolder) {
+                        CloudInteractiveListing.sanitizeFolderUiName(it.id, it.name)
+                    } else {
+                        it.name
+                    }
                     CloudItem(
                         id = it.id,
-                        name = it.name,
+                        name = name,
                         isFolder = it.isFolder,
                         mimeType = it.mimeType,
                         updateTimeMillis = it.updateTimeUtcMillis
@@ -2394,12 +2489,15 @@ class MainViewModel @Inject constructor(
                 take = CloudInteractiveListing.PAGE_SIZE
             )
         )
+        // CSF1: ResolveRowName prefers Name→Code→sync-meta/mapping; never lasting folder-{id}.
         val folderKids = ArrayList<CloudFolderTree.Node>()
         for (e in list.filter { CloudFolderTree.isFolderTreeEntity(it.typeEntityId, it.code) }
-            .sortedBy { entityDisplayName(it).lowercase() }) {
+            .sortedBy {
+                CloudInteractiveListing.resolveRowName(it, ::resolveListingMetaName).lowercase()
+            }) {
             if (folderTreeFolderCount >= CloudFolderTree.DEFAULT_MAX_FOLDERS) break
             folderTreeCodes[e.id.lowercase()] = e.code ?: CloudCodes.CLOUD_FOLDER
-            val name = entityDisplayName(e)
+            val name = CloudInteractiveListing.resolveRowName(e, ::resolveListingMetaName)
             folderTreeNames[e.id] = name
             folderKids.add(CloudFolderTree.Node(e.id, name))
             folderTreeFolderCount++

@@ -405,4 +405,30 @@ class CloudFolderTreeTest {
         assertThat(rows[1].depth).isEqualTo(1)
         assertThat(rows[1].selected).isTrue()
     }
+
+    @Test
+    fun applyHumanNames_replacesSyntheticTreeLabel_andChildNode_csf1() {
+        val parent = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val child = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val synthetic = "folder-${child.replace("-", "")}"
+        val names = mutableMapOf(child to synthetic)
+        val children = mutableMapOf(
+            parent to listOf(CloudFolderTree.Node(child, synthetic))
+        )
+        assertThat(
+            CloudFolderTree.applyHumanNames(names, children, listOf(child to "Docs"))
+        ).isTrue()
+        assertThat(names[child]).isEqualTo("Docs")
+        assertThat(children[parent]!!.single().name).isEqualTo("Docs")
+        assertThat(
+            CloudFolderTree.applyHumanNames(names, children, listOf(child to "Docs"))
+        ).isFalse()
+        assertThat(
+            CloudFolderTree.applyHumanNames(
+                names,
+                children,
+                listOf("ffffffff-ffff-4fff-8fff-ffffffffffff" to "Ghost")
+            )
+        ).isFalse()
+    }
 }

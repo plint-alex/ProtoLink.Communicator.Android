@@ -48,6 +48,47 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun resolveRowName_fallsBackToShortPlaceholder_whenNoValuesOrMeta_csf1() {
+        val id = "99999999-8888-7777-6666-555555555555"
+        val e = EntityDto(id = id, code = CloudCodes.CLOUD_FOLDER, values = null)
+        val name = CloudInteractiveListing.resolveRowName(e) { null }
+        assertThat(name).isEqualTo(CloudInteractiveListing.unresolvedFolderUiPlaceholder(id))
+        assertThat(CloudInteractiveListing.isSyntheticDisplayName(e, name)).isFalse()
+        assertThat(CloudInteractiveListing.isSyntheticFolderUiLabel(id, name)).isFalse()
+        assertThat(name.lowercase()).doesNotContain("folder-")
+    }
+
+    @Test
+    fun sanitizeFolderUiName_rejectsSyntheticAndBareGuid_csf1() {
+        val id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val placeholder = CloudInteractiveListing.unresolvedFolderUiPlaceholder(id)
+        assertThat(CloudInteractiveListing.sanitizeFolderUiName(id, "Docs")).isEqualTo("Docs")
+        assertThat(
+            CloudInteractiveListing.sanitizeFolderUiName(id, "folder-${id.replace("-", "")}")
+        ).isEqualTo(placeholder)
+        assertThat(CloudInteractiveListing.sanitizeFolderUiName(id, id)).isEqualTo(placeholder)
+        assertThat(
+            CloudInteractiveListing.sanitizeFolderUiName(id, id.replace("-", ""))
+        ).isEqualTo(placeholder)
+        assertThat(
+            CloudInteractiveListing.isSyntheticFolderUiLabel(
+                id,
+                "folder-${id.replace("-", "")}"
+            )
+        ).isTrue()
+        assertThat(CloudInteractiveListing.isSyntheticFolderUiLabel(id, id)).isTrue()
+    }
+
+    @Test
+    fun resolveRowName_fileStillUsesSynthetic_whenNoValuesOrMeta() {
+        val id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        val e = EntityDto(id = id, code = CloudCodes.CLOUD_FILE, values = null)
+        val name = CloudInteractiveListing.resolveRowName(e) { null }
+        assertThat(name).isEqualTo("file-${id.replace("-", "")}")
+        assertThat(CloudInteractiveListing.isSyntheticDisplayName(e, name)).isTrue()
+    }
+
+    @Test
     fun listingComparator_foldersFirstThenNewerThenName() {
         data class Row(val folder: Boolean, val t: Long, val n: String)
         val rows = listOf(

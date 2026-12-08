@@ -281,4 +281,62 @@ object CloudFolderTree {
         prefix.addAll(treeAncestorsToSelected)
         return prefix
     }
+
+    /**
+     * After listing IncludeValues hydrate (or mapping Name resolve): replace synthetic
+     * folder-{id} labels in the values-light tree cache so Folders tree catches up
+     * without a wipe. Only updates ids already present in names or children. Win CSF1.
+     */
+    fun applyHumanNames(
+        namesById: MutableMap<String, String>,
+        childrenByParent: MutableMap<String, List<Node>>,
+        humanNames: Iterable<Pair<String, String>>
+    ): Boolean {
+        val map = linkedMapOf<String, String>()
+        for ((id, name) in humanNames) {
+            if (id.isBlank() || name.isBlank()) continue
+            map[id] = name.trim()
+        }
+        if (map.isEmpty()) return false
+
+        var changed = false
+        for ((id, name) in map) {
+            val inNames = namesById.keys.any { it.equals(id, ignoreCase = true) }
+            var inChildren = false
+            if (!inNames) {
+                for (kids in childrenByParent.values) {
+                    if (kids.any { it.id.equals(id, ignoreCase = true) }) {
+                        inChildren = true
+                        break
+                    }
+                }
+            }
+            if (!inNames && !inChildren) continue
+            val existingKey = namesById.keys.firstOrNull { it.equals(id, ignoreCase = true) }
+            if (existingKey != null && namesById[existingKey] == name) continue
+            if (existingKey != null) {
+                namesById[existingKey] = name
+            } else {
+                namesById[id] = name
+            }
+            changed = true
+        }
+        if (!changed) return false
+
+        for (parentId in childrenByParent.keys.toList()) {
+            val kids = childrenByParent[parentId] ?: continue
+            if (kids.isEmpty()) continue
+            var next: ArrayList<Node>? = null
+            for (i in kids.indices) {
+                val k = kids[i]
+                val n = map.entries.firstOrNull { it.key.equals(k.id, ignoreCase = true) }?.value
+                    ?: continue
+                if (k.name == n) continue
+                if (next == null) next = ArrayList(kids)
+                next[i] = Node(k.id, n)
+            }
+            if (next != null) childrenByParent[parentId] = next
+        }
+        return true
+    }
 }
