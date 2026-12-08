@@ -3,7 +3,7 @@ package ru.protolink.communicator.util
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
-/** CBR1 path-strip display omit — parity with Win CloudPathStripTests. */
+/** CBR1 path-strip + CIT1 Entity/info title omit — parity with Win CloudPathStripTests. */
 class CloudPathStripTest {
     private val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     private val docs = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -69,5 +69,48 @@ class CloudPathStripTest {
         assertThat(strip).hasSize(1)
         assertThat(strip[0].id).isEqualTo(recent)
         assertThat(strip[0].name).isEqualTo("Recent")
+    }
+
+    @Test
+    fun forEntityHeaderTitle_atMyCloudRoot_omitsCanonicalLabel() {
+        assertThat(CloudPathStrip.forEntityHeaderTitle(myCloud, "My Cloud", myCloud)).isEmpty()
+        assertThat(CloudPathStrip.forEntityHeaderTitle(myCloud, "Моё облако", myCloud)).isEmpty()
+    }
+
+    @Test
+    fun forEntityHeaderTitle_nestedFolder_keepsName() {
+        assertThat(CloudPathStrip.forEntityHeaderTitle(docs, "Docs", myCloud)).isEqualTo("Docs")
+    }
+
+    @Test
+    fun forEntityHeaderTitle_virtualRoots_keepOwnTitles() {
+        assertThat(
+            CloudPathStrip.forEntityHeaderTitle(
+                CloudVirtualNodes.SHARED_WITH_ME_ID,
+                "Shared with me",
+                myCloud
+            )
+        ).isEqualTo("Shared with me")
+        assertThat(
+            CloudPathStrip.forEntityHeaderTitle(
+                CloudVirtualNodes.SHARED_BY_ME_ID,
+                "Shared by me",
+                myCloud
+            )
+        ).isEqualTo("Shared by me")
+        assertThat(
+            CloudPathStrip.forEntityHeaderTitle(CloudVirtualNodes.RECENT_ID, "Recent", myCloud)
+        ).isEqualTo("Recent")
+    }
+
+    @Test
+    fun forEntityHeaderTitle_unresolvedRootId_omitsByCanonicalLabel() {
+        val unknown = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        assertThat(
+            CloudPathStrip.forEntityHeaderTitle(unknown, "My Cloud", myCloudRootId = null)
+        ).isEmpty()
+        assertThat(
+            CloudPathStrip.forEntityHeaderTitle(unknown, "Photos", myCloudRootId = null)
+        ).isEqualTo("Photos")
     }
 }

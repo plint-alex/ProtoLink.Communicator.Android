@@ -964,6 +964,15 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
     val folderName = openFile?.name
         ?: state.breadcrumb.lastOrNull()?.second
         ?: ru.protolink.communicator.util.ShareSheetCloudStrings.myCloud(lang)
+    // CIT1: omit canonical My Cloud from contents/header title (display only; entity name stays).
+    val headerEntityId = openFile?.id ?: state.breadcrumb.lastOrNull()?.first
+    val headerTitle = remember(headerEntityId, folderName, state.myCloudRootId) {
+        ru.protolink.communicator.util.CloudPathStrip.forEntityHeaderTitle(
+            headerEntityId,
+            folderName,
+            state.myCloudRootId
+        )
+    }
     val igSurface = Color(0xFFFAFAFA)
     val igBorder = Color(0xFFDBDBDB)
     val igAccent = Color(0xFF262626)
@@ -1083,24 +1092,28 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                     .border(1.5.dp, igBorder, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    folderName.take(1).uppercase(),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    color = igAccent
-                )
+                if (headerTitle.isNotEmpty()) {
+                    Text(
+                        headerTitle.take(1).uppercase(),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        color = igAccent
+                    )
+                }
             }
             Spacer(Modifier.width(14.dp))
             // width(0)+weight: classic Row horizontal flex (avoid vertical weight ambiguity).
             Column(Modifier.width(0.dp).weight(1f)) {
-                Text(
-                    folderName,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp,
-                    color = igAccent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (headerTitle.isNotEmpty()) {
+                    Text(
+                        headerTitle,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                        color = igAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     "${state.cloudItems.size} items · ${state.mappings.size} mapped",
                     style = MaterialTheme.typography.bodySmall,
