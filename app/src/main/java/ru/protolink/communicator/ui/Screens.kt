@@ -1386,6 +1386,9 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                     }
                 }
                 if (currentId != null && mappedIds.contains(currentId)) {
+                    TextButton(onClick = { vm.openMappedFolderOnDisk(currentId) }) {
+                        Text("Open on disk")
+                    }
                     TextButton(onClick = { vm.unmapFolder(currentId) }) {
                         Text(ru.protolink.communicator.util.ShareSheetCloudStrings.unmap(lang))
                     }
@@ -1721,13 +1724,33 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                                         color = Color(0xFF8E8E8E),
                                         textAlign = TextAlign.End
                                     )
-                                    // CMS1: unsynced affordance (Transferring / Pending delete / Failed).
-                                    if (ru.protolink.communicator.sync.model.CloudItemSyncStatus
-                                            .showsUnsyncedAffordance(item.syncPhase)
-                                    ) {
-                                        Text(
+                                    // CML1 presence glyph (Local only / Cloud only / Both) and/or CMS1 phase.
+                                    val presenceGlyph = item.presenceGlyph
+                                    val showCms1 = ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                                        .showsUnsyncedAffordance(item.syncPhase)
+                                    val badge = when {
+                                        item.presence ==
+                                            ru.protolink.communicator.util.CloudInteractiveListing
+                                                .CloudPresenceKind.LocalOnly ||
+                                            item.presence ==
+                                            ru.protolink.communicator.util.CloudInteractiveListing
+                                                .CloudPresenceKind.CloudOnly -> presenceGlyph
+                                        item.presence ==
+                                            ru.protolink.communicator.util.CloudInteractiveListing
+                                                .CloudPresenceKind.Both && showCms1 ->
                                             ru.protolink.communicator.sync.model.CloudItemSyncStatus
-                                                .badgeGlyph(item.syncPhase),
+                                                .badgeGlyph(item.syncPhase)
+                                        item.presence ==
+                                            ru.protolink.communicator.util.CloudInteractiveListing
+                                                .CloudPresenceKind.Both -> presenceGlyph
+                                        showCms1 ->
+                                            ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                                                .badgeGlyph(item.syncPhase)
+                                        else -> ""
+                                    }
+                                    if (badge.isNotEmpty()) {
+                                        Text(
+                                            badge,
                                             Modifier.width(18.dp),
                                             fontSize = 11.sp,
                                             color = Color(0xFF8E8E8E),
@@ -1739,6 +1762,22 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                                     expanded = showMenu,
                                     onDismissRequest = { itemMenuId = null }
                                 ) {
+                                    if (item.isFolder && (
+                                            mappedIds.contains(item.id) ||
+                                                vm.canOpenMappedFolderOnDisk(currentId) ||
+                                                item.presence !=
+                                                ru.protolink.communicator.util.CloudInteractiveListing
+                                                    .CloudPresenceKind.Unknown
+                                            )
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open on disk") },
+                                            onClick = {
+                                                itemMenuId = null
+                                                vm.openCloudItemOnDisk(item)
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text(ShareSheetStrings.copyLink(lang)) },
                                         onClick = {

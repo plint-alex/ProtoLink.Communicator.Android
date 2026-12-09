@@ -261,6 +261,149 @@ object CloudInteractiveListing {
     fun <T> preferApiOrSoftReady(apiRows: List<T>, softReadyRows: List<T>): List<T> =
         if (apiRows.isNotEmpty()) apiRows else softReadyRows
 
+    /** CML1 presence: on disk only / on cloud only / both sides. */
+    enum class CloudPresenceKind {
+        Unknown,
+        LocalOnly,
+        CloudOnly,
+        Both
+    }
+
+    /** Immediate local-disk / SAF child under a mapped folder (CML1). */
+    data class LocalDiskChild(
+        val leafName: String,
+        val isFolder: Boolean,
+        val lastWriteEpochMs: Long = 0L
+    )
+
+    /** One union row after matching cloud kids ∪ local disk kids by leaf name. */
+    data class MappedUnionMatch<T>(
+        val leafName: String,
+        val isFolder: Boolean,
+        val presence: CloudPresenceKind,
+        val cloudRow: T?,
+        val local: LocalDiskChild?
+    )
+
+    fun presenceLabel(presence: CloudPresenceKind): String = when (presence) {
+        CloudPresenceKind.LocalOnly -> "Local only"
+        CloudPresenceKind.CloudOnly -> "Cloud only"
+        CloudPresenceKind.Both -> "On disk + cloud"
+        CloudPresenceKind.Unknown -> ""
+    }
+
+    fun presenceGlyph(presence: CloudPresenceKind): String = when (presence) {
+        CloudPresenceKind.LocalOnly -> "⌂"
+        CloudPresenceKind.CloudOnly -> "☁"
+        CloudPresenceKind.Both -> "⇄"
+        CloudPresenceKind.Unknown -> ""
+    }
+
+    /**
+     * Deterministic provisional UI id for a local-only child (relative path under the map).
+     * Must not be posted as CreateEntity.
+     */
+    fun provisionalLocalId(relativePathUnderMap: String): String {
+        val norm = relativePathUnderMap.replace('\\', '/').trim('/').lowercase()
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+            .digest("cml1:$norm".toByteArray(Charsets.UTF_8))
+        // Fixed CML1 marker + 14 hash bytes → UUID-shaped string.
+        val bytes = ByteArray(16)
+        System.arraycopy(digest, 0, bytes, 0, 16)
+        bytes[0] = 0xC1.toByte()
+        bytes[1] = 0x01
+        fun hex(b: Byte) = "%02x".format(b)
+        return buildString(36) {
+            append(hex(bytes[0])); append(hex(bytes[1])); append(hex(bytes[2])); append(hex(bytes[3]))
+            append('-')
+            append(hex(bytes[4])); append(hex(bytes[5]))
+            append('-')
+            append(hex(bytes[6])); append(hex(bytes[7]))
+            append('-')
+            append(hex(bytes[8])); append(hex(bytes[9]))
+            append('-')
+            for (i in 10 until 16) append(hex(bytes[i]))
+        }
+    }
+
+    fun isProvisionalLocalId(id: String): Boolean {
+        if (id.isBlank()) return false
+        val compact = id.replace("-", "").lowercase()
+        return compact.length >= 4 && compact.startsWith("c101")
+    }
+
+    /**
+     * CML1: union cloud/graph children with local-disk children by leaf name (case-insensitive).
+     * Unmapped callers pass empty local → presence stays Unknown only when both empty;
+     * when local empty and cloud non-empty each row is CloudOnly (caller may clear when unmapped).
+     */
+    fun <T> mergeMappedLocalUnion(
+        cloudRows: List<T>,
+        nameOf: (T) -> String,
+        isFolderOf: (T) -> Boolean,
+        localChildren: List<LocalDiskChild>
+    ): List<MappedUnionMatch<T>> {
+        if (cloudRows.isEmpty() && localChildren.isEmpty()) return emptyList()
+
+        val localByName = linkedMapOf<String, LocalDiskChild>()
+        for (local in localChildren) {
+            val key = local.leafName.trim()
+            if (key.isEmpty()) continue
+            localByName.putIfAbsent(key.lowercase(), local)
+        }
+
+        val matchedLocal = hashSetOf<String>()
+        val result = ArrayList<MappedUnionMatch<T>>(cloudRows.size + localByName.size)
+
+        for (cloud in cloudRows) {
+            val leaf = nameOf(cloud).trim()
+            if (leaf.isEmpty()) continue
+            val isFolder = isFolderOf(cloud)
+            val local = localByName[leaf.lowercase()]
+            if (local != null) {
+                matchedLocal.add(leaf.lowercase())
+                result.add(
+                    MappedUnionMatch(
+                        leafName = leaf,
+                        isFolder = isFolder,
+                        presence = CloudPresenceKind.Both,
+                        cloudRow = cloud,
+                        local = local
+                    )
+                )
+            } else {
+                result.add(
+                    MappedUnionMatch(
+                        leafName = leaf,
+                        isFolder = isFolder,
+                        presence = CloudPresenceKind.CloudOnly,
+                        cloudRow = cloud,
+                        local = null
+                    )
+                )
+            }
+        }
+
+        for ((key, local) in localByName) {
+            if (key in matchedLocal) continue
+            result.add(
+                MappedUnionMatch(
+                    leafName = local.leafName,
+                    isFolder = local.isFolder,
+                    presence = CloudPresenceKind.LocalOnly,
+                    cloudRow = null,
+                    local = local
+                )
+            )
+        }
+
+        return result.sortedWith(
+            compareByDescending<MappedUnionMatch<T>> { it.isFolder }
+                .thenByDescending { it.local?.lastWriteEpochMs ?: 0L }
+                .thenBy { it.leafName.lowercase() }
+        )
+    }
+
     /**
      * CLOUD_BROWSE_HUB_CHROME_INSTEAD_OF_MAP_KIDS: hub listing always includes ≥3 virtual
      * siblings (Shared with me / Shared by me / Recent) and ≤6 rows total. Mapped folder

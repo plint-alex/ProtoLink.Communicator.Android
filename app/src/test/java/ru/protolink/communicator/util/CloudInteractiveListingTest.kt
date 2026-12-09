@@ -402,6 +402,70 @@ class CloudInteractiveListingTest {
         ).isFalse()
     }
 
+    @Test
+    fun mergeMappedLocalUnion_localOnly_cloudOnly_both() {
+        data class Row(val name: String, val isFolder: Boolean)
+        val cloud = listOf(
+            Row("both.txt", false),
+            Row("cloud-only.md", false),
+            Row("SharedFolder", true)
+        )
+        val local = listOf(
+            CloudInteractiveListing.LocalDiskChild("both.txt", false),
+            CloudInteractiveListing.LocalDiskChild("local-only.bin", false),
+            CloudInteractiveListing.LocalDiskChild("LocalFolder", true)
+        )
+        val merged = CloudInteractiveListing.mergeMappedLocalUnion(
+            cloudRows = cloud,
+            nameOf = { it.name },
+            isFolderOf = { it.isFolder },
+            localChildren = local
+        )
+        assertThat(merged).hasSize(5)
+        assertThat(
+            merged.any {
+                it.leafName == "both.txt" &&
+                    it.presence == CloudInteractiveListing.CloudPresenceKind.Both &&
+                    it.cloudRow != null &&
+                    it.local != null
+            }
+        ).isTrue()
+        assertThat(
+            merged.any {
+                it.leafName == "cloud-only.md" &&
+                    it.presence == CloudInteractiveListing.CloudPresenceKind.CloudOnly
+            }
+        ).isTrue()
+        assertThat(
+            merged.any {
+                it.leafName == "local-only.bin" &&
+                    it.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly &&
+                    it.cloudRow == null
+            }
+        ).isTrue()
+        assertThat(
+            merged.any {
+                it.leafName == "LocalFolder" &&
+                    it.isFolder &&
+                    it.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly
+            }
+        ).isTrue()
+    }
+
+    @Test
+    fun provisionalLocalId_stableAndDetectable() {
+        val a = CloudInteractiveListing.provisionalLocalId("Protolink.ru/docs")
+        val b = CloudInteractiveListing.provisionalLocalId("Protolink.ru\\docs")
+        assertThat(a).isEqualTo(b)
+        assertThat(CloudInteractiveListing.isProvisionalLocalId(a)).isTrue()
+        assertThat(CloudInteractiveListing.isProvisionalLocalId("898c1453-4034-4b9f-96f6-430b4ceca476"))
+            .isFalse()
+        assertThat(CloudInteractiveListing.presenceGlyph(CloudInteractiveListing.CloudPresenceKind.LocalOnly))
+            .isEqualTo("⌂")
+        assertThat(CloudInteractiveListing.presenceLabel(CloudInteractiveListing.CloudPresenceKind.CloudOnly))
+            .isEqualTo("Cloud only")
+    }
+
     private fun parseUpdateMillis(update: String?): Long {
         if (update.isNullOrBlank()) return 0L
         return runCatching { Instant.parse(update).toEpochMilli() }.getOrDefault(0L)

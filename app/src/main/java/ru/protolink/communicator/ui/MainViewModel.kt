@@ -22,6 +22,7 @@ import ru.protolink.communicator.data.MessengerDiskCache
 import ru.protolink.communicator.data.MessengerNotifier
 import ru.protolink.communicator.data.MessengerReadStore
 import ru.protolink.communicator.data.NotesSiblingFiles
+import android.provider.DocumentsContract
 import ru.protolink.communicator.data.NotesTreeBuilder
 import ru.protolink.communicator.data.SafTreeLister
 import ru.protolink.communicator.data.SettingsStore
@@ -174,8 +175,31 @@ data class CloudItem(
     /** CMS1 sync phase token (CloudItemSyncStatus); empty = unknown/legacy. */
     val syncPhase: String = "",
     /** CIP2 facts: exact EN CMS1 label when phase known. */
-    val syncStatusLabel: String = ""
-)
+    val syncStatusLabel: String = "",
+    /** CML1 presence under a mapped folder (Unknown when unmapped / E8). */
+    val presence: CloudInteractiveListing.CloudPresenceKind =
+        CloudInteractiveListing.CloudPresenceKind.Unknown,
+    /** True when [id] is a CML1 provisional local-only UI key (not an Api entity). */
+    val isLocalProvisional: Boolean = false,
+    /** Relative path under the map root for provisional / Open on disk nested browse. */
+    val localRelativePath: String? = null
+) {
+    val presenceLabel: String get() = CloudInteractiveListing.presenceLabel(presence)
+    val presenceGlyph: String get() = CloudInteractiveListing.presenceGlyph(presence)
+    val rowStatusToolTip: String
+        get() {
+            val p = presenceLabel
+            if (p.isEmpty()) return syncStatusLabel
+            return if (ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                    .showsUnsyncedAffordance(syncPhase) ||
+                presence == CloudInteractiveListing.CloudPresenceKind.Both
+            ) {
+                "$p · $syncStatusLabel"
+            } else {
+                p
+            }
+        }
+}
 
 /** Persistent Folders tree row (AT-PC1 / AT-PC8 / E9b). */
 data class CloudFolderTreeRow(
@@ -1246,31 +1270,177 @@ class MainViewModel @Inject constructor(
 
     /** Values-light pages only (structure-complete). Soft Ready when API empty — Win Ready paint. */
     private suspend fun loadCloudFolderChildrenLight(folderId: String): List<CloudItem> {
-        val metaLeaf = syncMetaLeafLookup(folderId)
-        val pageSize = CloudInteractiveListing.PAGE_SIZE
-        val maxPages = CloudInteractiveListing.MAX_PAGES
-        val light = ArrayList<EntityDto>()
-        var skip = 0
-        for (page in 0 until maxPages) {
-            val batch = api.getEntities(
-                GetEntitiesRequest(
-                    parentIds = listOf(folderId),
-                    includeValues = false,
-                    skip = skip,
-                    take = pageSize
+        // CML1: provisional local-only folder — skip GetEntities (not an Api id).
+        val apiOrSoft = if (CloudInteractiveListing.isProvisionalLocalId(folderId)) {
+            emptyList()
+        } else {
+            val metaLeaf = syncMetaLeafLookup(folderId)
+            val pageSize = CloudInteractiveListing.PAGE_SIZE
+            val maxPages = CloudInteractiveListing.MAX_PAGES
+            val light = ArrayList<EntityDto>()
+            var skip = 0
+            for (page in 0 until maxPages) {
+                val batch = api.getEntities(
+                    GetEntitiesRequest(
+                        parentIds = listOf(folderId),
+                        includeValues = false,
+                        skip = skip,
+                        take = pageSize
+                    )
                 )
+                if (batch.isEmpty()) break
+                light.addAll(batch)
+                if (batch.size < pageSize) break
+                skip += pageSize
+            }
+            val apiItems = sortCloudListing(
+                light.mapNotNull { cloudChildItem(it, metaLeaf) }
+                    .filter { !isDeletedRemoteId(it.id) }
             )
-            if (batch.isEmpty()) break
-            light.addAll(batch)
-            if (batch.size < pageSize) break
-            skip += pageSize
+            // Soft Ready when GetEntities returned empty (Win TryApplySyncMetaSoftReady).
+            CloudInteractiveListing.preferApiOrSoftReady(apiItems, softReadyCloudItems(folderId))
         }
-        val apiItems = sortCloudListing(
-            light.mapNotNull { cloudChildItem(it, metaLeaf) }
-                .filter { !isDeletedRemoteId(it.id) }
+        // CML1: mapped folder → local disk ∪ cloud/graph children + presence.
+        return applyMappedLocalUnion(folderId, apiOrSoft)
+    }
+
+    /**
+     * CML1: when listed folder is under a mapping, union Api/Soft Ready kids with local
+     * SAF/File children (match by leaf name). Unmapped → unchanged (E8).
+     */
+    private fun applyMappedLocalUnion(folderId: String, cloudRows: List<CloudItem>): List<CloudItem> {
+        if (CloudVirtualNodes.isVirtual(folderId)) return cloudRows
+        val breadcrumb = _state.value.breadcrumb
+        val mappings = mappingStore.load()
+        val mirror = resolveListedFolderMirror(folderId, breadcrumb, mappings)
+        if (mirror == null) {
+            return cloudRows.map {
+                it.copy(
+                    presence = CloudInteractiveListing.CloudPresenceKind.Unknown,
+                    isLocalProvisional = false,
+                    localRelativePath = null
+                )
+            }
+        }
+
+        val localKids = runCatching {
+            localFs.listImmediate(mirror.rootUri, mirror.relativePath)
+                .map {
+                    CloudInteractiveListing.LocalDiskChild(
+                        leafName = it.relativePath.substringAfterLast('/').ifBlank {
+                            it.relativePath
+                        },
+                        isFolder = it.isFolder,
+                        lastWriteEpochMs = 0L
+                    )
+                }
+                .filter { it.leafName.isNotBlank() }
+        }.getOrDefault(emptyList())
+
+        if (localKids.isEmpty() && cloudRows.isEmpty()) return cloudRows
+
+        val mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
+        val matches = CloudInteractiveListing.mergeMappedLocalUnion(
+            cloudRows = cloudRows,
+            nameOf = { it.name },
+            isFolderOf = { it.isFolder },
+            localChildren = localKids
         )
-        // Soft Ready when GetEntities returned empty (Win TryApplySyncMetaSoftReady).
-        return CloudInteractiveListing.preferApiOrSoftReady(apiItems, softReadyCloudItems(folderId))
+
+        return matches.mapNotNull { m ->
+            when (m.presence) {
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly -> {
+                    val local = m.local ?: return@mapNotNull null
+                    val rel = if (mapRelPrefix.isEmpty()) local.leafName
+                    else "$mapRelPrefix/${local.leafName}"
+                    val id = CloudInteractiveListing.provisionalLocalId(rel)
+                    CloudItem(
+                        id = id,
+                        name = local.leafName,
+                        isFolder = local.isFolder,
+                        typeLabel = if (local.isFolder) "Folder" else "File",
+                        sizeDisplay = "—",
+                        dateDisplay = "",
+                        updateTimeMillis = local.lastWriteEpochMs,
+                        syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingMeta,
+                        syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                            .labelForPhase(
+                                ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingMeta
+                            ),
+                        presence = CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                        isLocalProvisional = true,
+                        localRelativePath = rel
+                    )
+                }
+                else -> {
+                    val cloud = m.cloudRow ?: return@mapNotNull null
+                    val phase = when {
+                        m.presence == CloudInteractiveListing.CloudPresenceKind.Both &&
+                            cloud.syncPhase.isBlank() ->
+                            ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseSynced
+                        m.presence == CloudInteractiveListing.CloudPresenceKind.CloudOnly &&
+                            cloud.syncPhase.isBlank() ->
+                            ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingMeta
+                        else -> cloud.syncPhase
+                    }
+                    cloud.copy(
+                        presence = m.presence,
+                        isLocalProvisional = false,
+                        syncPhase = phase,
+                        syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                            .labelForPhase(phase)
+                    )
+                }
+            }
+        }.let { sortCloudListing(it) }
+    }
+
+    /**
+     * Resolve SAF/file mirror for the *listed* Cloud folder (Win TryGetSyncedMirror).
+     * Null when unmapped — E8 browse stays Api-only.
+     */
+    private fun resolveListedFolderMirror(
+        folderId: String,
+        breadcrumb: List<Pair<String, String>>,
+        mappings: List<CloudSyncMappingDto>
+    ): CloudFolderDelete.MirrorTarget? {
+        val mappedRoot = mappings.firstOrNull {
+            it.cloudFolderId.equals(folderId, ignoreCase = true) && it.localPath.isNotBlank()
+        }
+        if (mappedRoot != null) {
+            return CloudFolderDelete.MirrorTarget(
+                rootUri = mappedRoot.localPath,
+                relativePath = "",
+                isMappedRoot = true
+            )
+        }
+
+        var mapIndex = -1
+        var mapping: CloudSyncMappingDto? = null
+        for (i in breadcrumb.indices.reversed()) {
+            val id = breadcrumb[i].first
+            val m = mappings.firstOrNull {
+                it.cloudFolderId.equals(id, ignoreCase = true) && it.localPath.isNotBlank()
+            }
+            if (m != null) {
+                mapping = m
+                mapIndex = i
+                break
+            }
+        }
+        if (mapping == null) return null
+
+        val folderIndex = breadcrumb.indexOfFirst { it.first.equals(folderId, ignoreCase = true) }
+        if (folderIndex < 0 || folderIndex < mapIndex) return null
+        val segments = ArrayList<String>()
+        for (j in (mapIndex + 1)..folderIndex) {
+            segments.add(breadcrumb[j].second)
+        }
+        return CloudFolderDelete.MirrorTarget(
+            rootUri = mapping.localPath,
+            relativePath = segments.joinToString("/").trim('/'),
+            isMappedRoot = false
+        )
     }
 
     /**
@@ -1284,6 +1454,8 @@ class MainViewModel @Inject constructor(
         loadGen: Int,
         lightItems: List<CloudItem>
     ) {
+        // CML1: provisional local-only browse has no Api Values page.
+        if (CloudInteractiveListing.isProvisionalLocalId(folderId)) return
         val hydrateGen = listingHydrateGeneration.incrementAndGet()
         viewModelScope.launch {
             runCatching {
@@ -1346,11 +1518,21 @@ class MainViewModel @Inject constructor(
                         )
                     }
                 val merged = sortCloudListing(
-                    CloudInteractiveListing.mergeHydrateUnionById(
-                        light = lightForMerge,
-                        hydrated = hydratedItems,
-                        id = { it.id },
-                        merge = { _, h -> h }
+                    applyMappedLocalUnion(
+                        folderId,
+                        CloudInteractiveListing.mergeHydrateUnionById(
+                            light = lightForMerge,
+                            hydrated = hydratedItems,
+                            id = { it.id },
+                            merge = { lightRow: CloudItem, hydratedRow: CloudItem ->
+                                // Keep CML1 presence from Ready paint when hydrate row lacks it.
+                                hydratedRow.copy(
+                                    presence = lightRow.presence,
+                                    isLocalProvisional = lightRow.isLocalProvisional,
+                                    localRelativePath = lightRow.localRelativePath
+                                )
+                            }
+                        )
                     )
                 )
                 _state.update { it.copy(cloudItems = merged) }
@@ -1421,7 +1603,10 @@ class MainViewModel @Inject constructor(
         cloudListingDiskCache.saveAsap(
             folderId,
             items
-                .filter { !it.isVirtualEntry }
+                .filter {
+                    !it.isVirtualEntry && !it.isLocalProvisional &&
+                        !CloudInteractiveListing.isProvisionalLocalId(it.id)
+                }
                 .map {
                     CloudListingDiskCache.CachedListingItem(
                         id = it.id,
@@ -1455,6 +1640,7 @@ class MainViewModel @Inject constructor(
     /** Full light+hydrate for callers that need a snapshot (entity open / breadcrumb restore). */
     private suspend fun loadCloudFolderChildren(folderId: String): List<CloudItem> {
         var items = loadCloudFolderChildrenLight(folderId)
+        if (CloudInteractiveListing.isProvisionalLocalId(folderId)) return items
         runCatching {
             val metaLeaf = syncMetaLeafLookup(folderId)
             val pageSize = CloudInteractiveListing.PAGE_SIZE
@@ -1478,11 +1664,20 @@ class MainViewModel @Inject constructor(
             if (hydrated.isNotEmpty()) {
                 val hydratedItems = hydrated.mapNotNull { cloudChildItem(it, metaLeaf) }
                 items = sortCloudListing(
-                    CloudInteractiveListing.mergeHydrateUnionById(
-                        light = items,
-                        hydrated = hydratedItems,
-                        id = { it.id },
-                        merge = { _, h -> h }
+                    applyMappedLocalUnion(
+                        folderId,
+                        CloudInteractiveListing.mergeHydrateUnionById(
+                            light = items,
+                            hydrated = hydratedItems,
+                            id = { it.id },
+                            merge = { lightRow: CloudItem, hydratedRow: CloudItem ->
+                                hydratedRow.copy(
+                                    presence = lightRow.presence,
+                                    isLocalProvisional = lightRow.isLocalProvisional,
+                                    localRelativePath = lightRow.localRelativePath
+                                )
+                            }
+                        )
                     )
                 )
             }
@@ -4192,6 +4387,104 @@ class MainViewModel @Inject constructor(
                 mappings = list,
                 status = "Unmapped “${removed.cloudFolderName.ifBlank { cloudFolderId.take(8) }}”"
             )
+        }
+    }
+
+    /**
+     * CML1: true when current listed folder (or [folderId]) is under a mapping with a known
+     * local/SAF root — Open on disk affordance. Unmapped → false (menu hidden).
+     */
+    fun canOpenMappedFolderOnDisk(folderId: String? = currentFolderId): Boolean {
+        val id = folderId?.takeIf { it.isNotBlank() } ?: return false
+        if (CloudVirtualNodes.isVirtual(id)) return false
+        return resolveListedFolderMirror(id, _state.value.breadcrumb, mappingStore.load()) != null
+    }
+
+    /**
+     * CML1 Open on disk: reveal/open mapped SAF tree / document UI when the platform allows.
+     * Soft-fails with an honest status when the path/URI cannot be opened.
+     */
+    fun openMappedFolderOnDisk(folderId: String? = currentFolderId) {
+        val id = folderId?.takeIf { it.isNotBlank() }
+        if (id == null) {
+            _state.update { it.copy(status = "Not mapped") }
+            return
+        }
+        val mirror = resolveListedFolderMirror(id, _state.value.breadcrumb, mappingStore.load())
+        if (mirror == null || mirror.rootUri.isBlank()) {
+            _state.update { it.copy(status = "Not mapped") }
+            return
+        }
+        val opened = runCatching {
+            val tree = android.net.Uri.parse(mirror.rootUri)
+            val docId = if (mirror.relativePath.isBlank()) {
+                DocumentsContract.getTreeDocumentId(tree)
+            } else {
+                NotesTreeBuilder.folderDocumentId(tree, mirror.relativePath)
+            }
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                addFlags(
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                )
+            }
+            appContext.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!opened) {
+            _state.update {
+                it.copy(status = "Open on disk unavailable on this device")
+            }
+        }
+    }
+
+    /** CML1: Open on disk for a listed folder row under the current map (AT-CML1-3). */
+    fun openCloudItemOnDisk(item: CloudItem) {
+        if (!item.isFolder || item.isVirtualEntry) {
+            _state.update { it.copy(status = "Not mapped") }
+            return
+        }
+        val mappings = mappingStore.load()
+        // Mapped root row.
+        val mappedRoot = mappings.firstOrNull {
+            it.cloudFolderId.equals(item.id, ignoreCase = true) && it.localPath.isNotBlank()
+        }
+        if (mappedRoot != null) {
+            openMappedFolderOnDisk(item.id)
+            return
+        }
+        val mirror = CloudFolderDelete.resolveMirrorTarget(
+            itemId = item.id,
+            itemName = item.name,
+            breadcrumb = _state.value.breadcrumb,
+            mappings = mappings
+        )
+        if (mirror == null) {
+            _state.update { it.copy(status = "Not mapped") }
+            return
+        }
+        val opened = runCatching {
+            val tree = android.net.Uri.parse(mirror.rootUri)
+            val docId = if (mirror.relativePath.isBlank()) {
+                DocumentsContract.getTreeDocumentId(tree)
+            } else {
+                NotesTreeBuilder.folderDocumentId(tree, mirror.relativePath)
+            }
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                addFlags(
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                )
+            }
+            appContext.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!opened) {
+            _state.update { it.copy(status = "Open on disk unavailable on this device") }
         }
     }
 
