@@ -18,7 +18,12 @@ data class SyncItemMeta(
     val sizeBytes: Long,
     val remoteUpdateTime: Instant? = null,
     /** SHA-256 hex of file bytes at last sync; empty until first hash seed. */
-    val contentHash: String = ""
+    val contentHash: String = "",
+    /**
+     * CMS1 durable sync phase token ([CloudItemSyncStatus]).
+     * Empty = legacy Synced (pre-CMS1 rows).
+     */
+    val syncPhase: String = ""
 )
 
 data class FsEntry(

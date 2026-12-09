@@ -170,7 +170,11 @@ data class CloudItem(
     /** Explorer Date when cheap (updateTime). */
     val dateDisplay: String = "",
     /** Sort key — Win CloudInteractiveListing UpdateTime. */
-    val updateTimeMillis: Long = 0L
+    val updateTimeMillis: Long = 0L,
+    /** CMS1 sync phase token (CloudItemSyncStatus); empty = unknown/legacy. */
+    val syncPhase: String = "",
+    /** CIP2 facts: exact EN CMS1 label when phase known. */
+    val syncStatusLabel: String = ""
 )
 
 /** Persistent Folders tree row (AT-PC1 / AT-PC8 / E9b). */
@@ -509,6 +513,10 @@ class MainViewModel @Inject constructor(
      * Win CloudViewModel._deletedRemoteIds (normalized dash-insensitive).
      */
     private val deletedRemoteIds =
+        java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** CMS1: confirmed deletes awaiting remote success (Pending delete honesty). */
+    private val pendingDeleteIds =
         java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** E12: outbound Shared-by-me root ids (lowercase) for me/all detect without re-probe. */
@@ -1027,6 +1035,12 @@ class MainViewModel @Inject constructor(
         val name = CloudInteractiveListing.resolveRowName(e, syncMetaLeafNameByRemoteId)
         val updateMillis = ChatTime.parseMillis(e.updateTime)
         val date = ChatTime.formatListMeta(updateMillis)
+        val phase = resolveCloudItemSyncPhase(e.id)
+        val statusLabel = if (phase.isNotBlank()) {
+            ru.protolink.communicator.sync.model.CloudItemSyncStatus.labelForPhase(phase)
+        } else {
+            ""
+        }
         return when {
             CloudEntityClassify.isFolder(e.typeEntityId, e.code) -> {
                 folderTreeCodes[e.id.lowercase()] = e.code ?: CloudCodes.CLOUD_FOLDER
@@ -1037,7 +1051,9 @@ class MainViewModel @Inject constructor(
                     typeLabel = "Folder",
                     sizeDisplay = "—",
                     dateDisplay = date,
-                    updateTimeMillis = updateMillis
+                    updateTimeMillis = updateMillis,
+                    syncPhase = phase,
+                    syncStatusLabel = statusLabel
                 )
             }
             CloudEntityClassify.isFile(e.typeEntityId, e.code) -> {
@@ -1048,15 +1064,25 @@ class MainViewModel @Inject constructor(
                     name = name,
                     isFolder = false,
                     mimeType = mime,
-                    subtitle = typeCue,
+                    subtitle = if (statusLabel.isNotBlank()) "$typeCue · $statusLabel" else typeCue,
                     typeLabel = typeCue,
                     sizeDisplay = "—",
                     dateDisplay = date,
-                    updateTimeMillis = updateMillis
+                    updateTimeMillis = updateMillis,
+                    syncPhase = phase,
+                    syncStatusLabel = statusLabel
                 )
             }
             else -> null
         }
+    }
+
+    private fun resolveCloudItemSyncPhase(remoteId: String): String {
+        if (pendingDeleteIds.contains(CloudFolderDelete.normalizeRemoteId(remoteId))) {
+            return ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingDelete
+        }
+        val meta = runCatching { metadataStore.findByRemoteId(remoteId) }.getOrNull()
+        return meta?.syncPhase.orEmpty()
     }
 
     private fun syncMetaLeafLookup(folderId: String): ((String) -> String?)? {
@@ -1179,15 +1205,27 @@ class MainViewModel @Inject constructor(
             .firstOrNull { it.cloudFolderId.equals(folderId, ignoreCase = true) }
             ?: return emptyList()
         val mappingId = mapping.cloudFolderId.replace("-", "")
+        val metaKids = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
+            .filter { !isDeletedRemoteId(it.remoteId) }
+        val phaseById = metaKids.associateBy(
+            { it.remoteId.replace("-", "").lowercase() },
+            { it.syncPhase }
+        )
         val soft = CloudInteractiveListing.buildSoftReadyRows(
             folderRemoteId = folderId,
-            children = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
-                .filter { !isDeletedRemoteId(it.remoteId) },
+            children = metaKids,
             maxRows = CloudInteractiveListing.MAX_ROWS
         )
         return soft
             .filter { !isDeletedRemoteId(it.id) }
             .map { row ->
+                val phase = phaseById[row.id.replace("-", "").lowercase()].orEmpty()
+                val pending = pendingDeleteIds.contains(CloudFolderDelete.normalizeRemoteId(row.id))
+                val effectivePhase = if (pending) {
+                    ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingDelete
+                } else {
+                    phase
+                }
                 CloudItem(
                     id = row.id,
                     name = row.name,
@@ -1195,7 +1233,10 @@ class MainViewModel @Inject constructor(
                     typeLabel = if (row.isFolder) "Folder" else "File",
                     sizeDisplay = "—",
                     dateDisplay = ChatTime.formatListMeta(row.updateTimeMillis),
-                    updateTimeMillis = row.updateTimeMillis
+                    updateTimeMillis = row.updateTimeMillis,
+                    syncPhase = effectivePhase,
+                    syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                        .labelForPhase(effectivePhase)
                 )
             }
     }
@@ -5304,7 +5345,21 @@ class MainViewModel @Inject constructor(
         SyncFlight.suspendCloudMutation()
         var backgroundStarted = false
         try {
-            _state.update { it.copy(status = "Deleting…") }
+            // CMS1: Pending delete honesty immediately; browse stays free while DeleteEntity runs.
+            val pendingKey = CloudFolderDelete.normalizeRemoteId(id)
+            pendingDeleteIds.add(pendingKey)
+            _state.update { st ->
+                st.copy(
+                    status = "Deleting…",
+                    cloudItems = st.cloudItems.map { row ->
+                        if (!row.id.equals(id, ignoreCase = true)) row
+                        else row.copy(
+                            syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingDelete,
+                            syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PendingDelete
+                        )
+                    }
+                )
+            }
             // Known local subtree — progressive when large (BF1-R); else single-root Api cascade.
             val knownIds = linkedSetOf<String>()
             if (isFolder) {
@@ -5389,6 +5444,7 @@ class MainViewModel @Inject constructor(
             }
 
             // Chrome Done = Api + local purge (Win optimistic). Soft Ready / loadCloudFolder background.
+            pendingDeleteIds.remove(pendingKey)
             val statusOk = CloudFolderDelete.deletedStatus(uiLang(), name)
             _state.update { st ->
                 st.copy(
@@ -5418,11 +5474,24 @@ class MainViewModel @Inject constructor(
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // AT-BF1-4: Cancel mid-flight — local disk intact; no optimistic purge as success.
+            pendingDeleteIds.remove(CloudFolderDelete.normalizeRemoteId(id))
             _state.update {
                 it.copy(status = CloudBigFolderOpControl.CANCELLED_STATUS, syncing = false)
             }
             throw e
         } catch (e: Exception) {
+            pendingDeleteIds.remove(CloudFolderDelete.normalizeRemoteId(id))
+            _state.update { st ->
+                st.copy(
+                    cloudItems = st.cloudItems.map { row ->
+                        if (!row.id.equals(id, ignoreCase = true)) row
+                        else row.copy(
+                            syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseFailed,
+                            syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus.Failed
+                        )
+                    }
+                )
+            }
             val http = e as? retrofit2.HttpException
             if (http?.code() == 403) {
                 _state.update { it.copy(status = CloudFolderDelete.permissionDenied(uiLang())) }

@@ -1119,6 +1119,33 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF8E8E8E)
                 )
+                // CMS1 CIP2: selected/open item sync status (facts only).
+                val openSync = openFile?.let { of ->
+                    state.cloudItems.firstOrNull { it.id.equals(of.id, ignoreCase = true) }
+                        ?.syncStatusLabel
+                }
+                val folderSync = if (openFile == null) {
+                    currentId?.let { cid ->
+                        state.cloudItems.firstOrNull { it.id.equals(cid, ignoreCase = true) }
+                            ?.syncStatusLabel
+                            ?: if (mappedIds.any { it.equals(cid, ignoreCase = true) }) {
+                                ru.protolink.communicator.sync.model.CloudItemSyncStatus.Synced
+                            } else {
+                                null
+                            }
+                    }
+                } else {
+                    null
+                }
+                val syncLabel = openSync?.takeIf { it.isNotBlank() }
+                    ?: folderSync?.takeIf { it.isNotBlank() }
+                if (!syncLabel.isNullOrBlank()) {
+                    Text(
+                        "Sync · $syncLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF8E8E8E)
+                    )
+                }
             }
             if (canShareCurrent) {
                 IconButton(onClick = { vm.copyCanonicalLink(currentId) }) {
@@ -1694,6 +1721,19 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                                         color = Color(0xFF8E8E8E),
                                         textAlign = TextAlign.End
                                     )
+                                    // CMS1: unsynced affordance (Transferring / Pending delete / Failed).
+                                    if (ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                                            .showsUnsyncedAffordance(item.syncPhase)
+                                    ) {
+                                        Text(
+                                            ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                                                .badgeGlyph(item.syncPhase),
+                                            Modifier.width(18.dp),
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF8E8E8E),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                                 DropdownMenu(
                                     expanded = showMenu,

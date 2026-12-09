@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import ru.protolink.communicator.sync.model.CloudItemSyncStatus
 import ru.protolink.communicator.sync.model.FsEntry
 import ru.protolink.communicator.sync.model.LocalChange
 import ru.protolink.communicator.sync.model.RemoteChange
@@ -398,10 +399,10 @@ class SyncEngine(
     }
 
     /**
-     * Seed store from remote and pull missing / empty local files.
+     * CMS1: seed sync-meta from remote listing before getFile, then pull missing bytes.
      * Per-item size/hash must NOT call [LocalFileSystem.snapshot] (full-tree walk + hash) —
      * that is O(n²) on large/polluted Notes roots and dies after mkdir-only stubs (Win hashes
-     * only the written file). Match Windows BootstrapFromRemoteAsync.
+     * only the written file). Match Windows SeedInventory + MaterializeTransferring.
      */
     private suspend fun bootstrapFromRemote(mapping: SyncMapping) {
         val located = mutableListOf<RemoteChangeClassifier.RemoteLocated>()
@@ -417,38 +418,82 @@ class SyncEngine(
                     if (!fs.exists(mapping.localRootPath, loc.relativePath)) {
                         fs.createDirectory(mapping.localRootPath, loc.relativePath)
                     }
-                } else {
-                    val missing = !fs.exists(mapping.localRootPath, loc.relativePath)
-                    // Bootstrap has no meta baseline — prefer cloud content so devices share one tree.
-                    val remoteBytes = remote.downloadFile(loc.entry.id)
-                    if (remoteBytes != null && remoteBytes.isNotEmpty()) {
-                        if (missing) {
+                    store.upsert(
+                        SyncItemMeta(
+                            mappingId = mapping.id,
+                            remoteId = loc.entry.id,
+                            parentRemoteId = loc.entry.parentId,
+                            relativePath = loc.relativePath,
+                            isFolder = true,
+                            sizeBytes = 0L,
+                            contentHash = "",
+                            remoteUpdateTime = loc.entry.updateTime,
+                            syncPhase = CloudItemSyncStatus.PhaseSynced
+                        )
+                    )
+                    continue
+                }
+
+                val missing = !fs.exists(mapping.localRootPath, loc.relativePath)
+                // CMS1: Transferring meta before getFile so Soft Ready can list the name.
+                if (missing) {
+                    store.upsert(
+                        SyncItemMeta(
+                            mappingId = mapping.id,
+                            remoteId = loc.entry.id,
+                            parentRemoteId = loc.entry.parentId,
+                            relativePath = loc.relativePath,
+                            isFolder = false,
+                            sizeBytes = loc.entry.sizeBytes ?: 0L,
+                            contentHash = "",
+                            remoteUpdateTime = loc.entry.updateTime,
+                            syncPhase = CloudItemSyncStatus.PhaseTransferring
+                        )
+                    )
+                }
+
+                // Bootstrap has no meta baseline — prefer cloud content so devices share one tree.
+                val remoteBytes = remote.downloadFile(loc.entry.id)
+                if (remoteBytes != null && remoteBytes.isNotEmpty()) {
+                    if (missing) {
+                        fs.writeFile(mapping.localRootPath, loc.relativePath, remoteBytes)
+                        fileBytes = remoteBytes
+                    } else {
+                        val localBytes = fs.readFile(mapping.localRootPath, loc.relativePath)
+                        val localHash = ContentHashUtil.sha256Hex(localBytes)
+                        val remoteHash = ContentHashUtil.sha256Hex(remoteBytes)
+                        if (!localHash.equals(remoteHash, ignoreCase = true)) {
                             fs.writeFile(mapping.localRootPath, loc.relativePath, remoteBytes)
                             fileBytes = remoteBytes
                         } else {
-                            val localBytes = fs.readFile(mapping.localRootPath, loc.relativePath)
-                            val localHash = ContentHashUtil.sha256Hex(localBytes)
-                            val remoteHash = ContentHashUtil.sha256Hex(remoteBytes)
-                            if (!localHash.equals(remoteHash, ignoreCase = true)) {
-                                fs.writeFile(mapping.localRootPath, loc.relativePath, remoteBytes)
-                                fileBytes = remoteBytes
-                            } else {
-                                fileBytes = localBytes
-                            }
+                            fileBytes = localBytes
                         }
-                    } else if (missing) {
-                        if (remoteBytes == null) {
-                            SyncRemoteDownload.logFailed(
-                                "BootstrapFromRemote", loc.relativePath, loc.entry.id
-                            )
-                        }
-                        continue
-                    } else {
-                        fileBytes = runCatching {
-                            fs.readFile(mapping.localRootPath, loc.relativePath)
-                        }.getOrNull()
-                        if (fileBytes == null) continue
                     }
+                } else if (missing) {
+                    if (remoteBytes == null) {
+                        SyncRemoteDownload.logFailed(
+                            "BootstrapFromRemote", loc.relativePath, loc.entry.id
+                        )
+                        store.upsert(
+                            SyncItemMeta(
+                                mappingId = mapping.id,
+                                remoteId = loc.entry.id,
+                                parentRemoteId = loc.entry.parentId,
+                                relativePath = loc.relativePath,
+                                isFolder = false,
+                                sizeBytes = loc.entry.sizeBytes ?: 0L,
+                                contentHash = "",
+                                remoteUpdateTime = loc.entry.updateTime,
+                                syncPhase = CloudItemSyncStatus.PhaseFailed
+                            )
+                        )
+                    }
+                    continue
+                } else {
+                    fileBytes = runCatching {
+                        fs.readFile(mapping.localRootPath, loc.relativePath)
+                    }.getOrNull()
+                    if (fileBytes == null) continue
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -458,6 +503,21 @@ class SyncEngine(
                     loc.entry.id,
                     e.message ?: e.javaClass.simpleName
                 )
+                if (!loc.entry.isFolder) {
+                    store.upsert(
+                        SyncItemMeta(
+                            mappingId = mapping.id,
+                            remoteId = loc.entry.id,
+                            parentRemoteId = loc.entry.parentId,
+                            relativePath = loc.relativePath,
+                            isFolder = false,
+                            sizeBytes = loc.entry.sizeBytes ?: 0L,
+                            contentHash = "",
+                            remoteUpdateTime = loc.entry.updateTime,
+                            syncPhase = CloudItemSyncStatus.PhaseFailed
+                        )
+                    )
+                }
                 continue
             }
             val fsSize = when {
@@ -479,7 +539,8 @@ class SyncEngine(
                     isFolder = loc.entry.isFolder,
                     sizeBytes = fsSize,
                     contentHash = hash,
-                    remoteUpdateTime = loc.entry.updateTime
+                    remoteUpdateTime = loc.entry.updateTime,
+                    syncPhase = CloudItemSyncStatus.PhaseSynced
                 )
             )
         }
@@ -921,6 +982,8 @@ class SyncEngine(
         for (rm in removes) {
             coroutineContext.ensureActive()
             val removedPath = PathUtil.normalize(rm.meta.relativePath)
+            // CMS1: Transferring/Pending meta without local bytes must not DeleteEntity.
+            if (CloudItemSyncStatus.isAwaitingLocalBytes(rm.meta.syncPhase)) continue
             // SAF peculiarity: ApplyRemote may have just materialized this path while File
             // snapshot still lags — do not DeleteEntity the same-pass download (Win CreateDirectory
             // is immediately visible so this guard is a no-op there).
