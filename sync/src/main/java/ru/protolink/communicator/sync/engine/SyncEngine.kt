@@ -31,6 +31,39 @@ class SyncEngine(
     private val localClassifier: LocalChangeClassifier = LocalChangeClassifier(),
     private val remoteClassifier: RemoteChangeClassifier = RemoteChangeClassifier()
 ) {
+    /** CDC1: honor Delete-confirm abort gate on getFile (soft-null; siblings continue). */
+    private suspend fun downloadFile(entityId: String): ByteArray? {
+        if (CloudTransferAbortGate.isAborted(entityId)) return null
+        CloudTransferAbortGate.beginItem(entityId)
+        try {
+            return remote.downloadFile(entityId)
+        } catch (e: CancellationException) {
+            if (CloudTransferAbortGate.isAborted(entityId)) return null
+            throw e
+        } finally {
+            CloudTransferAbortGate.endItem(entityId)
+        }
+    }
+
+    /** CDC1: honor Delete-confirm abort gate on AddFile upload (no-op when aborted). */
+    private suspend fun uploadFile(
+        entityId: String,
+        name: String,
+        bytes: ByteArray,
+        mimeType: String
+    ) {
+        if (CloudTransferAbortGate.isAborted(entityId)) return
+        CloudTransferAbortGate.beginItem(entityId)
+        try {
+            remote.uploadFile(entityId, name, bytes, mimeType)
+        } catch (e: CancellationException) {
+            if (CloudTransferAbortGate.isAborted(entityId)) return
+            throw e
+        } finally {
+            CloudTransferAbortGate.endItem(entityId)
+        }
+    }
+
     companion object {
         /**
          * Per-item getFile budget (Win RemoteDownloadBudget 45s). One hung download must not
@@ -267,7 +300,7 @@ class SyncEngine(
 
             // Empty / tiny stubs: prefer remote when cloud likely has real content.
             if (localSize == 0L || (localSize < 64L && (located.entry.sizeBytes ?: 0L) > localSize)) {
-                val bytes = remote.downloadFile(meta.remoteId)
+                val bytes = downloadFile(meta.remoteId)
                 if (bytes != null && bytes.isNotEmpty()) {
                     try {
                         fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
@@ -326,7 +359,7 @@ class SyncEngine(
             // Always download remote bytes and compare hashes. Never forge remoteHash from
             // meta or upload when remote content is unknown.
             // null = failed/not-found → soft-fail this item; isEmpty() is legitimate empty content.
-            val remoteBytes = remote.downloadFile(meta.remoteId)
+            val remoteBytes = downloadFile(meta.remoteId)
             if (remoteBytes == null) {
                 SyncRemoteDownload.logFailed("ApplyComparePhase", path, meta.remoteId)
                 continue
@@ -354,7 +387,7 @@ class SyncEngine(
                                 remoteHash = remoteHash
                             )
                         }
-                        remote.uploadFile(meta.remoteId, name, localBytes, mimeOf(name))
+                        uploadFile(meta.remoteId, name, localBytes, mimeOf(name))
                         store.upsert(
                             meta.copy(
                                 sizeBytes = localBytes.size.toLong(),
@@ -453,7 +486,22 @@ class SyncEngine(
                 }
 
                 // Bootstrap has no meta baseline — prefer cloud content so devices share one tree.
-                val remoteBytes = remote.downloadFile(loc.entry.id)
+                val remoteBytes = downloadFile(loc.entry.id)
+                // CDC1: Delete aborted this id — leave Transferring/Pending; do not paint Failed.
+                if (CloudTransferAbortGate.isAborted(loc.entry.id)) {
+                    if (missing &&
+                        CloudDeleteCancelTransfers.shouldDiscardIncompletePartial(
+                            isFolder = false,
+                            syncPhase = CloudItemSyncStatus.PhaseTransferring,
+                            localFileExists = fs.exists(mapping.localRootPath, loc.relativePath)
+                        )
+                    ) {
+                        runCatching {
+                            fs.delete(mapping.localRootPath, loc.relativePath, isFolder = false)
+                        }
+                    }
+                    continue
+                }
                 if (remoteBytes != null && remoteBytes.isNotEmpty()) {
                     if (missing) {
                         fs.writeFile(mapping.localRootPath, loc.relativePath, remoteBytes)
@@ -688,7 +736,7 @@ class SyncEngine(
                     val localLooksStub =
                         bytes.isEmpty() || (bytes.size < 64 && remoteSize != null && remoteSize > bytes.size)
                     if (localLooksStub) {
-                        val cloud = remote.downloadFile(existingRemote.entry.id)
+                        val cloud = downloadFile(existingRemote.entry.id)
                         if (cloud != null && cloud.isNotEmpty()) {
                             try {
                                 fs.writeFile(mapping.localRootPath, a.entry.relativePath, cloud)
@@ -719,7 +767,7 @@ class SyncEngine(
                     }
                     // Adopt existing remote id: converge by content hash (never upload because size unknown).
                     // null = failed/not-found → soft-fail this item; isEmpty() is legitimate empty content.
-                    val cloud = remote.downloadFile(existingRemote.entry.id)
+                    val cloud = downloadFile(existingRemote.entry.id)
                     if (cloud == null) {
                         SyncRemoteDownload.logFailed(
                             "ApplyLocalPhase.Added", path, existingRemote.entry.id
@@ -736,7 +784,7 @@ class SyncEngine(
                             )
                         ) {
                             SyncDirectionDecide.Action.Write -> {
-                                remote.uploadFile(existingRemote.entry.id, name, bytes, mimeOf(name))
+                                uploadFile(existingRemote.entry.id, name, bytes, mimeOf(name))
                                 store.upsert(
                                     SyncItemMeta(
                                         mappingId = mapping.id,
@@ -843,7 +891,7 @@ class SyncEngine(
                     if (!a.entry.isFolder) {
                         val bytes = fs.readFile(mapping.localRootPath, a.entry.relativePath)
                         if (bytes.isEmpty()) continue
-                        remote.uploadFile(id, name, bytes, mimeOf(name))
+                        uploadFile(id, name, bytes, mimeOf(name))
                     }
                     val addHash = if (a.entry.isFolder) {
                         ""
@@ -941,7 +989,7 @@ class SyncEngine(
                     } else {
                         val name = PathUtil.nameOf(u.meta.relativePath)
                         val bytes = fs.readFile(mapping.localRootPath, u.meta.relativePath)
-                        remote.uploadFile(u.meta.remoteId, name, bytes, mimeOf(name))
+                        uploadFile(u.meta.remoteId, name, bytes, mimeOf(name))
                         store.upsert(
                             u.meta.copy(
                                 sizeBytes = u.newSize,
@@ -1049,7 +1097,7 @@ class SyncEngine(
                             c.meta.isFolder -> null
                             fs.exists(mapping.localRootPath, c.meta.relativePath) ->
                                 fs.readFile(mapping.localRootPath, c.meta.relativePath)
-                            else -> remote.downloadFile(c.meta.remoteId)
+                            else -> downloadFile(c.meta.remoteId)
                         }
                         if (fs.exists(mapping.localRootPath, c.meta.relativePath)) {
                             fs.delete(mapping.localRootPath, c.meta.relativePath, c.meta.isFolder)
@@ -1126,7 +1174,7 @@ class SyncEngine(
                             )
                         } else {
                             // Win DownloadBytesOrNullAsync ?? Empty + WriteAllBytes (incl. empty).
-                            val bytes = remote.downloadFile(c.remote.id)
+                            val bytes = downloadFile(c.remote.id)
                             if (bytes == null) {
                                 SyncRemoteDownload.logFailed(
                                     "ApplyRemotePhase.Added", c.relativePath, c.remote.id
@@ -1210,7 +1258,7 @@ class SyncEngine(
                     // Win: FileInfo.Length one path — not full-tree snapshot per Updated item.
                     val localLen = fs.fileLengthBytes(mapping.localRootPath, c.meta.relativePath)
                     if (localLen != null && localLen != c.meta.sizeBytes) continue
-                    val bytes = remote.downloadFile(c.remote.id) ?: continue
+                    val bytes = downloadFile(c.remote.id) ?: continue
                     if (bytes.isEmpty()) continue
                     fs.writeFile(mapping.localRootPath, c.meta.relativePath, bytes)
                     store.upsert(
@@ -1306,7 +1354,7 @@ class SyncEngine(
                     remoteUpdateTime = located.entry.updateTime
                 )
             } else {
-                val bytes = remote.downloadFile(located.entry.id)
+                val bytes = downloadFile(located.entry.id)
                 if (bytes == null) {
                     SyncRemoteDownload.logFailed(
                         "WalkRemote.ProgressiveAdded", path, located.entry.id
@@ -2122,7 +2170,7 @@ class SyncEngine(
                 if (!p.isFolder && CloudBatchCreate.shouldUseBatch(pending.size)) {
                     val bytes = p.fileBytes ?: continue
                     if (bytes.isEmpty()) continue
-                    remote.uploadFile(id, p.name, bytes, mimeOf(p.name))
+                    uploadFile(id, p.name, bytes, mimeOf(p.name))
                 }
                 val addHash = if (p.isFolder) {
                     ""
@@ -2186,7 +2234,7 @@ class SyncEngine(
             .firstOrNull { PathUtil.normalize(it.relativePath) == path && !it.isFolder }
         val siblingCache = mutableMapOf<String, List<RemoteEntry>>()
         val remoteId = if (existing != null) {
-            remote.uploadFile(existing.remoteId, name, bytes, mimeOf(name))
+            uploadFile(existing.remoteId, name, bytes, mimeOf(name))
             existing.remoteId
         } else {
             val (reuse, listingOk) = resolveExistingSibling(
@@ -2205,7 +2253,7 @@ class SyncEngine(
                         relativePath = path
                     )
                 SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt -> {
-                    remote.uploadFile(reuse!!.id, name, bytes, mimeOf(name))
+                    uploadFile(reuse!!.id, name, bytes, mimeOf(name))
                     reuse.id
                 }
                 SameNamedCloudSibling.MatchBeforeCreateDecision.Create ->
@@ -2235,7 +2283,7 @@ class SyncEngine(
         val loc = located.firstOrNull {
             PathUtil.normalize(it.relativePath) == path && !it.entry.isFolder
         } ?: throw SyncException("Remote file missing for conflict resolve.", relativePath = path)
-        val bytes = remote.downloadFile(loc.entry.id)
+        val bytes = downloadFile(loc.entry.id)
             ?: throw SyncException("Force download failed: remote file missing.", relativePath = path)
         if (bytes.isEmpty()) {
             throw SyncException("Force download returned empty file.", relativePath = path)
@@ -2344,7 +2392,7 @@ class SyncEngine(
             val hash = ContentHashUtil.sha256Hex(bytes)
             val remoteId = try {
                 if (existing != null) {
-                    remote.uploadFile(existing.remoteId, name, bytes, mimeOf(name))
+                    uploadFile(existing.remoteId, name, bytes, mimeOf(name))
                     existing.remoteId
                 } else {
                     val (reuseFile, fileListingOk) = resolveExistingSibling(
@@ -2364,7 +2412,7 @@ class SyncEngine(
                         fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
                         reuseFile != null
                     ) {
-                        remote.uploadFile(reuseFile.id, name, bytes, mimeOf(name))
+                        uploadFile(reuseFile.id, name, bytes, mimeOf(name))
                         reuseFile.id
                     } else {
                         remote.addFile(parentId, name, bytes, mimeOf(name)).also {
@@ -2911,7 +2959,7 @@ class SyncEngine(
             return 0
         }
         val bytes = try {
-            remote.downloadFile(loc.entry.id)
+            downloadFile(loc.entry.id)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             // getFile is Response-based (null on 5xx) but keep soft-fail if a future path throws.

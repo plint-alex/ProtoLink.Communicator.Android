@@ -5341,31 +5341,42 @@ class MainViewModel @Inject constructor(
             return@launch
         }
 
+        // Known local subtree — progressive when large (BF1-R); else single-root Api cascade.
+        // CDC1: collect before Pending delete / abort so folder descendants cancel at confirm.
+        val knownIds = linkedSetOf<String>()
+        if (isFolder) {
+            collectKnownLocalSubtreeIds(id, knownIds)
+        } else {
+            knownIds.add(id)
+        }
+
         // Win SuspendMappedRootWatchers — AutoPush must not recreate soft-hidden tree from local.
         SyncFlight.suspendCloudMutation()
         var backgroundStarted = false
         try {
             // CMS1: Pending delete honesty immediately; browse stays free while DeleteEntity runs.
+            // CDC1: abort in-flight upload/download for deleted id + known descendants at confirm.
             val pendingKey = CloudFolderDelete.normalizeRemoteId(id)
-            pendingDeleteIds.add(pendingKey)
+            for (kid in knownIds) {
+                pendingDeleteIds.add(CloudFolderDelete.normalizeRemoteId(kid))
+            }
+            ru.protolink.communicator.sync.engine.CloudTransferAbortGate.abortTransfers(knownIds)
+            discardIncompletePartialsForAbortedIds(knownIds)
             _state.update { st ->
                 st.copy(
                     status = "Deleting…",
                     cloudItems = st.cloudItems.map { row ->
-                        if (!row.id.equals(id, ignoreCase = true)) row
+                        val rowKey = CloudFolderDelete.normalizeRemoteId(row.id)
+                        val aborted = knownIds.any {
+                            CloudFolderDelete.normalizeRemoteId(it) == rowKey
+                        }
+                        if (!aborted) row
                         else row.copy(
                             syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingDelete,
                             syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PendingDelete
                         )
                     }
                 )
-            }
-            // Known local subtree — progressive when large (BF1-R); else single-root Api cascade.
-            val knownIds = linkedSetOf<String>()
-            if (isFolder) {
-                collectKnownLocalSubtreeIds(id, knownIds)
-            } else {
-                knownIds.add(id)
             }
             val deletedIds = linkedSetOf<String>()
 
@@ -5444,7 +5455,11 @@ class MainViewModel @Inject constructor(
             }
 
             // Chrome Done = Api + local purge (Win optimistic). Soft Ready / loadCloudFolder background.
+            for (kid in knownIds) {
+                pendingDeleteIds.remove(CloudFolderDelete.normalizeRemoteId(kid))
+            }
             pendingDeleteIds.remove(pendingKey)
+            ru.protolink.communicator.sync.engine.CloudTransferAbortGate.clearAborted(deletedIds)
             val statusOk = CloudFolderDelete.deletedStatus(uiLang(), name)
             _state.update { st ->
                 st.copy(
@@ -5474,12 +5489,18 @@ class MainViewModel @Inject constructor(
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // AT-BF1-4: Cancel mid-flight — local disk intact; no optimistic purge as success.
+            for (kid in knownIds) {
+                pendingDeleteIds.remove(CloudFolderDelete.normalizeRemoteId(kid))
+            }
             pendingDeleteIds.remove(CloudFolderDelete.normalizeRemoteId(id))
             _state.update {
                 it.copy(status = CloudBigFolderOpControl.CANCELLED_STATUS, syncing = false)
             }
             throw e
         } catch (e: Exception) {
+            for (kid in knownIds) {
+                pendingDeleteIds.remove(CloudFolderDelete.normalizeRemoteId(kid))
+            }
             pendingDeleteIds.remove(CloudFolderDelete.normalizeRemoteId(id))
             _state.update { st ->
                 st.copy(
@@ -5503,6 +5524,33 @@ class MainViewModel @Inject constructor(
                 SyncFlight.resumeCloudMutation()
             }
         }
+        }
+    }
+
+    /**
+     * CDC1: discard incomplete download partials for aborted ids only (Transferring/Pending meta).
+     * Never wipe Synced siblings / whole-tree.
+     */
+    private fun discardIncompletePartialsForAbortedIds(abortedIds: Collection<String>) {
+        if (abortedIds.isEmpty()) return
+        val aborted = abortedIds.map {
+            ru.protolink.communicator.sync.engine.CloudTransferAbortGate.normalizeId(it)
+        }.toHashSet()
+        val mappings = runCatching { mappingStore.load() }.getOrDefault(emptyList())
+        for (map in mappings) {
+            if (map.localPath.isBlank()) continue
+            val mid = map.cloudFolderId.replace("-", "")
+            val rows = runCatching { metadataStore.getAll(mid) }.getOrDefault(emptyList())
+                .map {
+                    ru.protolink.communicator.sync.engine.CloudDeleteCancelTransfers.MetaRow(
+                        remoteId = it.remoteId,
+                        relativePath = it.relativePath,
+                        isFolder = it.isFolder,
+                        syncPhase = it.syncPhase
+                    )
+                }
+            ru.protolink.communicator.sync.engine.CloudDeleteCancelTransfers
+                .discardIncompletePartialsForIds(localFs, map.localPath, rows, aborted)
         }
     }
 
