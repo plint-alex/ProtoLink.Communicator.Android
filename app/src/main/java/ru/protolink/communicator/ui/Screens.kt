@@ -1487,6 +1487,15 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (row.showPresence) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = row.presenceGlyph,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF8E8E8E),
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }

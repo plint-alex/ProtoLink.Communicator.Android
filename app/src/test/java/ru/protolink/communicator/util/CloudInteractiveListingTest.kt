@@ -466,6 +466,47 @@ class CloudInteractiveListingTest {
             .isEqualTo("Cloud only")
     }
 
+    @Test
+    fun mergeMappedLocalFolderTreeKids_localOnly_cloudOnly_both_ignoresFiles() {
+        val bothId = "11111111-2222-3333-4444-555555555555"
+        val cloudId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val cloud = listOf(
+            bothId to "SharedFolder",
+            cloudId to "CloudOnlyFolder"
+        )
+        val local = listOf(
+            CloudInteractiveListing.LocalDiskChild("SharedFolder", true),
+            CloudInteractiveListing.LocalDiskChild("LocalOnlyFolder", true),
+            CloudInteractiveListing.LocalDiskChild("local-only.bin", false)
+        )
+        val merged = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
+            cloudFolderKids = cloud,
+            localChildren = local,
+            mapRelPrefix = "map-root"
+        )
+        assertThat(merged).hasSize(3)
+        assertThat(
+            merged.any {
+                it.id == bothId &&
+                    it.name == "SharedFolder" &&
+                    it.presence == CloudInteractiveListing.CloudPresenceKind.Both
+            }
+        ).isTrue()
+        assertThat(
+            merged.any {
+                it.id == cloudId &&
+                    it.name == "CloudOnlyFolder" &&
+                    it.presence == CloudInteractiveListing.CloudPresenceKind.CloudOnly
+            }
+        ).isTrue()
+        val localOnly = merged.single { it.name == "LocalOnlyFolder" }
+        assertThat(localOnly.presence)
+            .isEqualTo(CloudInteractiveListing.CloudPresenceKind.LocalOnly)
+        assertThat(CloudInteractiveListing.isProvisionalLocalId(localOnly.id)).isTrue()
+        assertThat(localOnly.localRelativePath).isEqualTo("map-root/LocalOnlyFolder")
+        assertThat(merged.none { it.name == "local-only.bin" }).isTrue()
+    }
+
     private fun parseUpdateMillis(update: String?): Long {
         if (update.isNullOrBlank()) return 0L
         return runCatching { Instant.parse(update).toEpochMilli() }.getOrDefault(0L)

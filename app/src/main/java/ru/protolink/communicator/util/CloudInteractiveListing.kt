@@ -404,6 +404,59 @@ object CloudInteractiveListing {
         )
     }
 
+    /** CTV1: one Folders-tree child after mapped local∪cloud folder merge (files ignored). */
+    data class FolderTreeUnionRow(
+        val id: String,
+        val name: String,
+        val presence: CloudPresenceKind,
+        val localRelativePath: String?
+    )
+
+    /**
+     * CTV1: union GetEntities folder kids with local-disk/SAF *folders* under a mapping.
+     * Local-only → provisional UI id by relative path (same CML1 marker). Unmapped callers
+     * must skip this helper (E8 / Unknown). File local kids are ignored (tree is folders-only).
+     */
+    fun mergeMappedLocalFolderTreeKids(
+        cloudFolderKids: List<Pair<String, String>>,
+        localChildren: List<LocalDiskChild>,
+        mapRelPrefix: String
+    ): List<FolderTreeUnionRow> {
+        val folderLocals = localChildren.filter { it.isFolder }
+        if (cloudFolderKids.isEmpty() && folderLocals.isEmpty()) return emptyList()
+
+        data class CloudFolderRow(val id: String, val name: String)
+        val matches = mergeMappedLocalUnion(
+            cloudRows = cloudFolderKids.map { CloudFolderRow(it.first, it.second) },
+            nameOf = { it.name },
+            isFolderOf = { true },
+            localChildren = folderLocals
+        )
+
+        val prefix = mapRelPrefix.replace('\\', '/').trim('/')
+        return matches.mapNotNull { m ->
+            if (!m.isFolder) return@mapNotNull null
+            if (m.presence == CloudPresenceKind.LocalOnly) {
+                val local = m.local ?: return@mapNotNull null
+                val rel = if (prefix.isEmpty()) local.leafName else "$prefix/${local.leafName}"
+                FolderTreeUnionRow(
+                    id = provisionalLocalId(rel),
+                    name = local.leafName,
+                    presence = CloudPresenceKind.LocalOnly,
+                    localRelativePath = rel
+                )
+            } else {
+                val cloud = m.cloudRow ?: return@mapNotNull null
+                FolderTreeUnionRow(
+                    id = cloud.id,
+                    name = cloud.name,
+                    presence = m.presence,
+                    localRelativePath = null
+                )
+            }
+        }
+    }
+
     /**
      * CLOUD_BROWSE_HUB_CHROME_INSTEAD_OF_MAP_KIDS: hub listing always includes ≥3 virtual
      * siblings (Shared with me / Shared by me / Recent) and ≤6 rows total. Mapped folder

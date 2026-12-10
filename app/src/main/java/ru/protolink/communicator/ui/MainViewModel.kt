@@ -209,8 +209,16 @@ data class CloudFolderTreeRow(
     val selected: Boolean,
     val isExpanded: Boolean = false,
     val canExpand: Boolean = false,
-    val isLoading: Boolean = false
-)
+    val isLoading: Boolean = false,
+    /** CML1/CTV1 presence under a mapped folder (Unknown when unmapped / E8). */
+    val presence: CloudInteractiveListing.CloudPresenceKind =
+        CloudInteractiveListing.CloudPresenceKind.Unknown
+) {
+    val presenceLabel: String get() = CloudInteractiveListing.presenceLabel(presence)
+    val presenceGlyph: String get() = CloudInteractiveListing.presenceGlyph(presence)
+    val showPresence: Boolean
+        get() = presence != CloudInteractiveListing.CloudPresenceKind.Unknown
+}
 
 /** Open CloudFile preview (AT-PC2 / AT-PC4). */
 data class CloudOpenFile(
@@ -491,6 +499,13 @@ class MainViewModel @Inject constructor(
     private var folderTreeRootId: String? = null
     private val folderTreeChildren = linkedMapOf<String, List<CloudFolderTree.Node>>()
     private val folderTreeNames = mutableMapOf<String, String>()
+    /** CTV1: CML1 presence for Folders-tree rows under a map (Unknown = unmapped / E8). */
+    private val folderTreePresence =
+        mutableMapOf<String, CloudInteractiveListing.CloudPresenceKind>()
+    /** CTV1: SAF/file mirror for a tree folder id (mapped / provisional). */
+    private val folderTreeMirror = mutableMapOf<String, CloudFolderDelete.MirrorTarget>()
+    /** CTV1: relative path under map root for provisional local-only tree ids. */
+    private val folderTreeLocalRelPath = mutableMapOf<String, String>()
     private val folderTreeExpanded = mutableSetOf<String>()
     private val folderTreeLoaded = mutableSetOf<String>()
     private val folderTreeLoading = mutableSetOf<String>()
@@ -2740,6 +2755,24 @@ class MainViewModel @Inject constructor(
             folderTreeLoaded.add(parentId)
             return
         }
+        val priorKids = folderTreeChildren.entries
+            .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
+            ?.value
+
+        // CTV1: provisional local-only tree folder — no Api id; list nested local folders only.
+        if (CloudInteractiveListing.isProvisionalLocalId(parentId)) {
+            val localOnly = buildMappedLocalOnlyFolderTreeKids(parentId)
+            val keptLocal = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorKids, localOnly)
+            if (localOnly.isNotEmpty() && keptLocal !== priorKids) {
+                folderTreeFolderCount =
+                    (folderTreeFolderCount + localOnly.size)
+                        .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
+            }
+            folderTreeChildren[parentId] = keptLocal
+            folderTreeLoaded.add(parentId)
+            return
+        }
+
         // Smaller Take after Ready paint — avoid Take=200 IncludeValues contending with
         // listing hydrate under sync GetEntities flood (Win InteractiveListingPageSize).
         val list = api.getEntities(
@@ -2750,9 +2783,6 @@ class MainViewModel @Inject constructor(
             )
         )
         // CSF1: ResolveRowName prefers Name→Code→sync-meta/mapping; never lasting folder-{id}.
-        val priorKids = folderTreeChildren.entries
-            .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
-            ?.value
         val folderKids = ArrayList<CloudFolderTree.Node>()
         for (e in list.filter { CloudFolderTree.isFolderTreeEntity(it.typeEntityId, it.code) }
             .sortedBy {
@@ -2766,14 +2796,211 @@ class MainViewModel @Inject constructor(
             folderTreeFolderCount++
         }
         // CTD1: empty GetEntities mid Soft Ready/Sync must not blank E9g → collapse Folders panel.
-        val kept = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorKids, folderKids)
+        var kept = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorKids, folderKids)
         if (kept !== folderKids) {
             // Kept prior real kids — undo count bumps from this empty/partial pass.
             folderTreeFolderCount =
                 (folderTreeFolderCount - folderKids.size).coerceAtLeast(0)
         }
+        // CTV1: under a mapping, union local-disk/SAF folders + presence.
+        val beforeMergeCount = kept.size
+        kept = applyMappedLocalUnionToFolderTreeKids(parentId, kept)
+        val addedLocalOnly = (kept.size - beforeMergeCount).coerceAtLeast(0)
+        if (addedLocalOnly > 0) {
+            folderTreeFolderCount =
+                (folderTreeFolderCount + addedLocalOnly)
+                    .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
+        }
         folderTreeChildren[parentId] = kept
         folderTreeLoaded.add(parentId)
+    }
+
+    /** CTV1: resolve SAF/file mirror for a Folders-tree parent (mapped / cached / breadcrumb). */
+    private fun resolveTreeFolderMirror(folderId: String): CloudFolderDelete.MirrorTarget? {
+        folderTreeMirror.entries
+            .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+            ?.value
+            ?.let { return it }
+
+        val mappings = mappingStore.load()
+        val selfMap = mappings.firstOrNull {
+            it.cloudFolderId.equals(folderId, ignoreCase = true) && it.localPath.isNotBlank()
+        }
+        if (selfMap != null) {
+            val mirror = CloudFolderDelete.MirrorTarget(
+                rootUri = selfMap.localPath,
+                relativePath = "",
+                isMappedRoot = true
+            )
+            folderTreeMirror[folderId] = mirror
+            return mirror
+        }
+
+        if (CloudInteractiveListing.isProvisionalLocalId(folderId)) {
+            val rel = folderTreeLocalRelPath.entries
+                .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+                ?.value
+                ?.replace('\\', '/')
+                ?.trim('/')
+            if (!rel.isNullOrBlank()) {
+                val rootMap = mappings.firstOrNull { it.localPath.isNotBlank() } ?: return null
+                val mirror = CloudFolderDelete.MirrorTarget(
+                    rootUri = rootMap.localPath,
+                    relativePath = rel,
+                    isMappedRoot = false
+                )
+                folderTreeMirror[folderId] = mirror
+                return mirror
+            }
+        }
+
+        val fromListing = resolveListedFolderMirror(
+            folderId,
+            _state.value.breadcrumb,
+            mappings
+        )
+        if (fromListing != null) {
+            folderTreeMirror[folderId] = fromListing
+            return fromListing
+        }
+
+        val parentEntry = folderTreeChildren.entries.firstOrNull { (_, kids) ->
+            kids.any { it.id.equals(folderId, ignoreCase = true) }
+        } ?: return null
+        val parentMirror = resolveTreeFolderMirror(parentEntry.key) ?: return null
+        val leaf = folderTreeNames.entries
+            .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val childRel = listOf(parentMirror.relativePath, leaf)
+            .filter { it.isNotBlank() }
+            .joinToString("/")
+            .replace('\\', '/')
+            .trim('/')
+        val mirror = CloudFolderDelete.MirrorTarget(
+            rootUri = parentMirror.rootUri,
+            relativePath = childRel,
+            isMappedRoot = false
+        )
+        folderTreeMirror[folderId] = mirror
+        return mirror
+    }
+
+    /**
+     * CTV1: under a mapping, merge local-disk/SAF folders into Folders-tree kids and stamp presence.
+     * Unmapped → clear presence (E8). Missing path / SAF soft-fails empty local (NFR-SYNC-1).
+     */
+    private fun applyMappedLocalUnionToFolderTreeKids(
+        parentId: String,
+        cloudKids: List<CloudFolderTree.Node>
+    ): List<CloudFolderTree.Node> {
+        val mirror = resolveTreeFolderMirror(parentId)
+        if (mirror == null) {
+            for (n in cloudKids) {
+                folderTreePresence.keys
+                    .filter { it.equals(n.id, ignoreCase = true) }
+                    .forEach { folderTreePresence.remove(it) }
+            }
+            return cloudKids
+        }
+
+        val localKids = runCatching {
+            localFs.listImmediate(mirror.rootUri, mirror.relativePath)
+                .map {
+                    CloudInteractiveListing.LocalDiskChild(
+                        leafName = it.relativePath.substringAfterLast('/').ifBlank {
+                            it.relativePath
+                        },
+                        isFolder = it.isFolder,
+                        lastWriteEpochMs = 0L
+                    )
+                }
+                .filter { it.leafName.isNotBlank() }
+        }.getOrDefault(emptyList())
+
+        val mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
+        val union = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
+            cloudFolderKids = cloudKids.map { it.id to it.name },
+            localChildren = localKids,
+            mapRelPrefix = mapRelPrefix
+        )
+
+        val result = ArrayList<CloudFolderTree.Node>(union.size)
+        for (row in union) {
+            folderTreeNames[row.id] = row.name
+            folderTreeCodes.putIfAbsent(row.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+            folderTreePresence[row.id] = row.presence
+            if (!row.localRelativePath.isNullOrBlank()) {
+                folderTreeLocalRelPath[row.id] = row.localRelativePath
+            }
+            val childRel = listOf(mirror.relativePath, row.name)
+                .filter { it.isNotBlank() }
+                .joinToString("/")
+                .replace('\\', '/')
+                .trim('/')
+            folderTreeMirror[row.id] = CloudFolderDelete.MirrorTarget(
+                rootUri = mirror.rootUri,
+                relativePath = childRel,
+                isMappedRoot = false
+            )
+            // Mapped cloud folder that is itself a map root keeps its LocalPath.
+            val selfMap = mappingStore.load().firstOrNull {
+                it.cloudFolderId.equals(row.id, ignoreCase = true) && it.localPath.isNotBlank()
+            }
+            if (selfMap != null) {
+                folderTreeMirror[row.id] = CloudFolderDelete.MirrorTarget(
+                    rootUri = selfMap.localPath,
+                    relativePath = "",
+                    isMappedRoot = true
+                )
+            }
+            result.add(CloudFolderTree.Node(row.id, row.name))
+        }
+        return result
+    }
+
+    /** CTV1: expand a provisional local-only tree folder — nested local folders only. */
+    private fun buildMappedLocalOnlyFolderTreeKids(parentId: String): List<CloudFolderTree.Node> {
+        val mirror = resolveTreeFolderMirror(parentId) ?: return emptyList()
+        val localKids = runCatching {
+            localFs.listImmediate(mirror.rootUri, mirror.relativePath)
+                .map {
+                    CloudInteractiveListing.LocalDiskChild(
+                        leafName = it.relativePath.substringAfterLast('/').ifBlank {
+                            it.relativePath
+                        },
+                        isFolder = it.isFolder,
+                        lastWriteEpochMs = 0L
+                    )
+                }
+                .filter { it.leafName.isNotBlank() }
+        }.getOrDefault(emptyList())
+        val mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
+        val union = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
+            cloudFolderKids = emptyList(),
+            localChildren = localKids,
+            mapRelPrefix = mapRelPrefix
+        )
+        return union.map { row ->
+            folderTreeNames[row.id] = row.name
+            folderTreeCodes.putIfAbsent(row.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+            folderTreePresence[row.id] = row.presence
+            if (!row.localRelativePath.isNullOrBlank()) {
+                folderTreeLocalRelPath[row.id] = row.localRelativePath
+            }
+            val childRel = listOf(mirror.relativePath, row.name)
+                .filter { it.isNotBlank() }
+                .joinToString("/")
+                .replace('\\', '/')
+                .trim('/')
+            folderTreeMirror[row.id] = CloudFolderDelete.MirrorTarget(
+                rootUri = mirror.rootUri,
+                relativePath = childRel,
+                isMappedRoot = false
+            )
+            CloudFolderTree.Node(row.id, row.name)
+        }
     }
 
     private fun rebuildFolderTreeRows() {
@@ -2829,6 +3056,10 @@ class MainViewModel @Inject constructor(
         _state.update { s ->
             s.copy(
                 cloudFolderTree = visible.map { row ->
+                    val presence = folderTreePresence.entries
+                        .firstOrNull { it.key.equals(row.id, ignoreCase = true) }
+                        ?.value
+                        ?: CloudInteractiveListing.CloudPresenceKind.Unknown
                     CloudFolderTreeRow(
                         id = row.id,
                         name = row.name,
@@ -2836,7 +3067,8 @@ class MainViewModel @Inject constructor(
                         selected = row.selected,
                         isExpanded = row.isExpanded,
                         canExpand = row.canExpand,
-                        isLoading = row.isLoading
+                        isLoading = row.isLoading,
+                        presence = presence
                     )
                 }
             )
@@ -2846,6 +3078,9 @@ class MainViewModel @Inject constructor(
     private fun resetFolderTreeCache() {
         folderTreeChildren.clear()
         folderTreeNames.clear()
+        folderTreePresence.clear()
+        folderTreeMirror.clear()
+        folderTreeLocalRelPath.clear()
         folderTreeExpanded.clear()
         folderTreeLoaded.clear()
         folderTreeLoading.clear()
