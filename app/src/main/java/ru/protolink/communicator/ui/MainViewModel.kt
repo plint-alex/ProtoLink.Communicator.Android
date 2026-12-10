@@ -2674,7 +2674,22 @@ class MainViewModel @Inject constructor(
                 return@launch
             }
             try {
-                resetFolderTreeCache()
+                // CTF1: same-root navigate must not wipe Folders chrome (MyNotesFolder flash).
+                val priorRootId = folderTreeRootId
+                val sameRoot = CloudFolderTree.keepChildrenAcrossRefresh(priorRootId, rootId)
+                val baselineExpanded = CloudFolderTree.expandSetForRefresh(
+                    priorRootId,
+                    rootId,
+                    folderTreeExpanded.toList()
+                )
+                if (sameRoot) {
+                    folderTreeLoaded.clear()
+                    folderTreeLoading.clear()
+                    folderTreeExpanded.add(rootId)
+                } else {
+                    resetFolderTreeCache()
+                    folderTreeExpanded.addAll(baselineExpanded)
+                }
                 val crumbName = _state.value.breadcrumb.firstOrNull { pair ->
                     pair.first.equals(rootId, ignoreCase = true)
                 }?.second
@@ -2699,8 +2714,18 @@ class MainViewModel @Inject constructor(
                     clearFolderTree()
                     return@launch
                 }
-                // Root expanded so direct children show; children start collapsed (AT-CE9).
-                folderTreeExpanded.add(rootId)
+                // Union expands (Toggle may have landed during await); reload expanded kids.
+                for (id in CloudFolderTree.unionExpandSets(
+                    baselineExpanded,
+                    folderTreeExpanded.toList(),
+                    rootId
+                )) {
+                    folderTreeExpanded.add(id)
+                }
+                for (id in folderTreeExpanded.toList()) {
+                    if (id.equals(rootId, ignoreCase = true)) continue
+                    ensureFolderTreeChildrenLoaded(id)
+                }
                 folderTreeRootId = rootId
                 rebuildFolderTreeRows()
             } catch (_: Exception) {

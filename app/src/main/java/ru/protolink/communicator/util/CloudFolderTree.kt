@@ -236,6 +236,52 @@ object CloudFolderTree {
     }
 
     /**
+     * Same-root mid-session refresh must keep prior children/names so ProjectVisible stays
+     * populated while Loaded is cleared and Ensure re-fetches (Win KeepChildrenAcrossRefresh).
+     * Hard-clearing children first made CTF1 MyNotesFolder flash on folder click.
+     */
+    fun keepChildrenAcrossRefresh(previousRootId: String?, newRootId: String?): Boolean {
+        if (previousRootId.isNullOrBlank() || newRootId.isNullOrBlank()) return false
+        return previousRootId.equals(newRootId, ignoreCase = true)
+    }
+
+    /**
+     * Mid-session listing refresh: keep prior expands when the tree root is unchanged.
+     * First paint / new root → only the new root (E9b collapse-from-start).
+     */
+    fun expandSetForRefresh(
+        previousRootId: String?,
+        newRootId: String,
+        previousExpanded: Collection<String>?
+    ): Set<String> {
+        if (newRootId.isBlank()) return emptySet()
+        if (!previousRootId.isNullOrBlank()
+            && previousRootId.equals(newRootId, ignoreCase = true)
+            && !previousExpanded.isNullOrEmpty()
+        ) {
+            val kept = previousExpanded.toMutableSet()
+            kept.add(newRootId)
+            return kept
+        }
+        return setOf(newRootId)
+    }
+
+    /**
+     * Union a refresh baseline with expands committed while refresh awaited (lazy Toggle race).
+     */
+    fun unionExpandSets(
+        baseline: Collection<String>?,
+        live: Collection<String>?,
+        rootId: String
+    ): Set<String> {
+        val set = linkedSetOf<String>()
+        if (baseline != null) set.addAll(baseline)
+        if (live != null) set.addAll(live)
+        if (rootId.isNotBlank()) set.add(rootId)
+        return set
+    }
+
+    /**
      * Walk flat tree rows (depth order) back from [selectedId] to the tree root.
      * Empty when the id is not in the rows. Parity with Windows CloudFolderNavigation.
      */

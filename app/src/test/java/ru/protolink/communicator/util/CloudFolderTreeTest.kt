@@ -431,4 +431,29 @@ class CloudFolderTreeTest {
             )
         ).isFalse()
     }
+
+    @Test
+    fun keepChildrenAcrossRefresh_ctf1_sameRootKeepsChrome() {
+        val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val other = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        assertThat(CloudFolderTree.keepChildrenAcrossRefresh(myCloud, myCloud)).isTrue()
+        assertThat(CloudFolderTree.keepChildrenAcrossRefresh(myCloud.uppercase(), myCloud)).isTrue()
+        assertThat(CloudFolderTree.keepChildrenAcrossRefresh(myCloud, other)).isFalse()
+        assertThat(CloudFolderTree.keepChildrenAcrossRefresh(null, myCloud)).isFalse()
+        assertThat(CloudFolderTree.keepChildrenAcrossRefresh(myCloud, null)).isFalse()
+    }
+
+    @Test
+    fun expandSetForRefresh_ctf1_sameRootKeepsExpands() {
+        val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val notes = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val prior = setOf(myCloud, notes)
+        val kept = CloudFolderTree.expandSetForRefresh(myCloud, myCloud, prior)
+        assertThat(kept).contains(myCloud)
+        assertThat(kept).contains(notes)
+        val fresh = CloudFolderTree.expandSetForRefresh(null, myCloud, prior)
+        assertThat(fresh).containsExactly(myCloud)
+        val flipped = CloudFolderTree.expandSetForRefresh(notes, myCloud, prior)
+        assertThat(flipped).containsExactly(myCloud)
+    }
 }
