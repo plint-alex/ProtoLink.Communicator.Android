@@ -2784,12 +2784,18 @@ class MainViewModel @Inject constructor(
         val treeRootCode = folderTreeCodes.entries
             .firstOrNull { it.key.equals(treeRoot, ignoreCase = true) }
             ?.value
+        val rootName = folderTreeNames.entries
+            .firstOrNull { it.key.equals(treeRoot, ignoreCase = true) }
+            ?.value
+            ?: _state.value.breadcrumb.firstOrNull { it.first.equals(treeRoot, ignoreCase = true) }
+                ?.second
         val omitWrapper = CloudFolderTree.omitBrowseParentWrapper(
             treeRootId = treeRoot,
             myCloudRootId = cloudRootId,
             treeRootIsCloudRoot = CloudEntityClassify.isCloudRootCode(treeRootCode)
                 || treeRoot.equals(cloudRootId, ignoreCase = true),
-            knownCloudRootIds = knownCloudRootIds
+            knownCloudRootIds = knownCloudRootIds,
+            treeRootName = rootName
         )
         val visible = if (omitWrapper) {
             // E9g: My Cloud children as sequential depth-0 stacked trees (no wrapper row).
@@ -2802,12 +2808,8 @@ class MainViewModel @Inject constructor(
                 loadingIds = folderTreeLoading
             )
         } else {
-            val rootName = folderTreeNames.entries
-                .firstOrNull { it.key.equals(treeRoot, ignoreCase = true) }
-                ?.value
-                ?: "Cloud"
             CloudFolderTree.projectVisible(
-                root = CloudFolderTree.Node(treeRoot, rootName),
+                root = CloudFolderTree.Node(treeRoot, rootName ?: "Cloud"),
                 childrenByParent = folderTreeChildren,
                 expandedIds = folderTreeExpanded,
                 loadedParentIds = folderTreeLoaded,

@@ -243,6 +243,28 @@ class CloudFolderTreeTest {
                 knownCloudRootIds = listOf(other)
             )
         ).isTrue()
+        // CFL1: EN/RU My Cloud label before canonical id — no lone wrapper flash.
+        assertThat(
+            CloudFolderTree.omitBrowseParentWrapper(
+                other,
+                myCloudRootId = null,
+                treeRootName = "My Cloud"
+            )
+        ).isTrue()
+        assertThat(
+            CloudFolderTree.omitBrowseParentWrapper(
+                other,
+                myCloudRootId = null,
+                treeRootName = "Моё облако"
+            )
+        ).isTrue()
+        assertThat(
+            CloudFolderTree.omitBrowseParentWrapper(
+                other,
+                myCloudRootId = null,
+                treeRootName = "Notes"
+            )
+        ).isFalse()
     }
 
     @Test

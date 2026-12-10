@@ -28,10 +28,6 @@ object ShareSheetCloudStrings {
     fun photos(lang: String?): String =
         if (isRussian(lang)) "Фото" else "Photos"
 
-    /** Persistent folder tree heading (AT-PC1 / AT-PC8). */
-    fun foldersTree(lang: String?): String =
-        if (isRussian(lang)) "Папки" else "Folders"
-
     /** C6 Recent hub row (EN/RU). */
     fun recent(lang: String?): String =
         if (isRussian(lang)) "Недавние" else "Recent"

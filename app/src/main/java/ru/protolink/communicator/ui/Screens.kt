@@ -1413,18 +1413,12 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
         // (no nested LazyColumn weight). Tree keeps verticalScroll Column (already PASS).
         @Composable
         fun CloudFolderTreePane(paneModifier: Modifier) {
+            // CFL1: no “Folders”/«Папки» heading — tree rows only.
             Column(
                 paneModifier
                     .background(igSurface)
                     .verticalScroll(rememberScrollState())
             ) {
-                    Text(
-                        ru.protolink.communicator.util.ShareSheetCloudStrings.foldersTree(lang),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF8E8E8E)
-                    )
                     state.cloudFolderTree.forEach { row ->
                         // Expand + open are sibling click targets (not nested) so name taps
                         // reliably open the folder (AT-CE3) and chevron still toggles (AT-CE9…11).

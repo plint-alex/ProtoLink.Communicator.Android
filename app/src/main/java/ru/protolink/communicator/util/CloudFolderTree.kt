@@ -202,22 +202,31 @@ object CloudFolderTree {
     }
 
     /**
-     * E9g: Folders left panel omits the My Cloud / CloudRoot wrapper when it is the tree root.
+     * E9g / CFL1: Folders left panel omits the My Cloud / CloudRoot wrapper when it is the tree root.
      * [treeRootIsCloudRoot] / [knownCloudRootIds] keep omit true when crumb CloudRoot id drifts
      * from in-memory [myCloudRootId] after open-child / Up (AT-CE21 FAIL class).
+     * [treeRootName] EN/RU My Cloud label covers cold/early paint before canonical id (CFL1-L).
      */
     fun omitBrowseParentWrapper(
         treeRootId: String?,
         myCloudRootId: String?,
         treeRootIsCloudRoot: Boolean = false,
-        knownCloudRootIds: Collection<String> = emptyList()
+        knownCloudRootIds: Collection<String> = emptyList(),
+        treeRootName: String? = null
     ): Boolean {
         if (treeRootId.isNullOrBlank()) return false
         if (!myCloudRootId.isNullOrBlank() && treeRootId.equals(myCloudRootId, ignoreCase = true)) {
             return true
         }
         if (treeRootIsCloudRoot) return true
-        return knownCloudRootIds.any { it.equals(treeRootId, ignoreCase = true) }
+        if (knownCloudRootIds.any { it.equals(treeRootId, ignoreCase = true) }) return true
+        return isMyCloudDisplayLabel(treeRootName)
+    }
+
+    /** EN/RU My Cloud labels when canonical root id is still unresolved (CBR1/CIT1/CFL1). */
+    fun isMyCloudDisplayLabel(name: String?): Boolean {
+        if (name.isNullOrBlank()) return false
+        return name.equals("My Cloud", ignoreCase = true) || name == "Моё облако"
     }
 
     /** Remove [folderId] and all known descendants from the expanded set. */
