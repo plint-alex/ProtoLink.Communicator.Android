@@ -29,10 +29,14 @@ object CloudItemSyncStatus {
     fun isFullySynced(phase: String?): Boolean =
         phase.isNullOrBlank() || phase.equals(PhaseSynced, ignoreCase = true)
 
-    /** Meta painted but local bytes not settled — must not Local Removed → DeleteEntity. */
+    /**
+     * Meta painted but local bytes not settled — must not Local Removed → DeleteEntity.
+     * MSR1: sticky [PhaseFailed] re-awaits materialize/repair (same class as Transferring).
+     */
     fun isAwaitingLocalBytes(phase: String?): Boolean =
         phase.equals(PhasePendingMeta, ignoreCase = true) ||
-            phase.equals(PhaseTransferring, ignoreCase = true)
+            phase.equals(PhaseTransferring, ignoreCase = true) ||
+            phase.equals(PhaseFailed, ignoreCase = true)
 
     fun showsUnsyncedAffordance(phase: String?): Boolean = !isFullySynced(phase)
 

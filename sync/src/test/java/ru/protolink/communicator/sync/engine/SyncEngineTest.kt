@@ -3019,6 +3019,90 @@ class SyncEngineTest {
     }
 
     /**
+     * MSR1: empty local over non-empty remote must soft-fail continue (NFR-SYNC-1) —
+     * never SyncException-abort the Compare pass; sibling uploads still land.
+     */
+    @Test
+    fun comparePhase_emptyLocalOverNonEmptyRemote_softFailsAndContinuesSibling() = runTest {
+        val (store, fs, inner) = harness()
+        fs.writeFile(root, "keep.html", "keep-local-v2-body".toByteArray())
+        fs.writeFile(root, "empty.html", "seed-non-empty".toByteArray())
+        SyncEngine(store, fs, inner).reconcileAll(listOf(mapping))
+        val keepId = store.getAll("m1").first { it.relativePath == "keep.html" }.remoteId
+        val emptyId = store.getAll("m1").first { it.relativePath == "empty.html" }.remoteId
+        val remoteBody = "remote-non-empty-body"
+        inner.uploadFile(emptyId, "empty.html", remoteBody.toByteArray(), "text/html")
+        store.upsert(
+            store.getAll("m1").first { it.relativePath == "keep.html" }.copy(
+                contentHash = ContentHashUtil.sha256Hex("keep-remote-old".toByteArray()),
+                sizeBytes = 1,
+                remoteUpdateTime = Instant.EPOCH
+            )
+        )
+        store.upsert(
+            store.getAll("m1").first { it.relativePath == "empty.html" }.copy(
+                contentHash = ContentHashUtil.sha256Hex(remoteBody.toByteArray()),
+                sizeBytes = remoteBody.length.toLong(),
+                remoteUpdateTime = Instant.EPOCH
+            )
+        )
+        // decideByHash Write: local empty ≠ remote that matches meta.
+        fs.writeFile(root, "keep.html", "keep-local-v2-body".toByteArray())
+        fs.writeFile(root, "empty.html", ByteArray(0))
+
+        SyncEngine(store, fs, inner).reconcileAll(listOf(mapping))
+
+        assertThat(String(inner.get(keepId)!!.bytes!!)).isEqualTo("keep-local-v2-body")
+        assertThat(String(inner.get(emptyId)!!.bytes!!)).isEqualTo(remoteBody)
+        assertThat(store.getAll("m1").first { it.relativePath == "keep.html" }.contentHash)
+            .isEqualTo(ContentHashUtil.sha256Hex("keep-local-v2-body".toByteArray()))
+    }
+
+    /** MSR1: sticky Failed meta re-awaits getFile on next reconcile (Materialize parity). */
+    @Test
+    fun reconcile_stickyFailed_rematerializesOnNextPass() = runTest {
+        val (store, fs, remote) = harness()
+        val body = "repaired-body".toByteArray()
+        remote.seedFile("fail-f", "cloud-root", "fail.txt", body)
+        store.upsert(
+            SyncItemMeta(
+                mappingId = mapping.id,
+                remoteId = "fail-f",
+                parentRemoteId = "cloud-root",
+                relativePath = "fail.txt",
+                isFolder = false,
+                sizeBytes = body.size.toLong(),
+                contentHash = "",
+                remoteUpdateTime = Instant.now(),
+                syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseFailed
+            )
+        )
+        // Warm meta so bootstrap is skipped; materialize must heal Failed.
+        store.upsert(
+            SyncItemMeta(
+                mappingId = mapping.id,
+                remoteId = "warm-f",
+                parentRemoteId = "cloud-root",
+                relativePath = "warm.txt",
+                isFolder = false,
+                sizeBytes = 1,
+                contentHash = "aa",
+                remoteUpdateTime = Instant.now(),
+                syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseSynced
+            )
+        )
+        remote.seedFile("warm-f", "cloud-root", "warm.txt", "x".toByteArray())
+        fs.writeFile(root, "warm.txt", "x".toByteArray())
+
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+
+        assertThat(fs.exists(root, "fail.txt")).isTrue()
+        assertThat(String(fs.readFile(root, "fail.txt"))).isEqualTo("repaired-body")
+        assertThat(store.getAll("m1").first { it.relativePath == "fail.txt" }.syncPhase)
+            .isEqualTo(ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseSynced)
+    }
+
+    /**
      * Live 1.0.64 FORCE_SYNC_LOCK_TIMEOUT: compare-phase item loops must honour Job cancel
      * so SyncFlight Force can unlock ≪120s (Win ThrowIfCancellationRequested parity).
      */

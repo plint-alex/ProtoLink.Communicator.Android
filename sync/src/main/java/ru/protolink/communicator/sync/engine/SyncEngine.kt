@@ -205,6 +205,8 @@ class SyncEngine(
                 enrichedRemote,
                 dirty
             )
+            // CMS1 + MSR1: Transferring / sticky Failed meta still need getFile (Win Materialize parity).
+            materializeTransferringFiles(mapping)
             val remoteForMapping = enrichedRemote.filter { it.mappingId == mapping.id }
             // Sync Walk stops at Agents folder — ApplyLocal must skip the whole Agents tree
             // (not only queues) or Agents/docs looks local-Added and re-uploads forever
@@ -379,24 +381,25 @@ class SyncEngine(
                     SyncDirectionDecide.Action.Write -> {
                         val name = PathUtil.nameOf(meta.relativePath)
                         val localBytes = fs.readFile(mapping.localRootPath, path)
+                        // MSR1 / NFR-SYNC-1: empty-local refuse must soft-fail continue — never
+                        // SyncException-abort the whole Compare pass (siblings keep converging).
                         if (localBytes.isEmpty() && (located.entry.sizeBytes ?: 0L) > 0L) {
-                            throw SyncException(
-                                "Refusing to upload empty local file over non-empty remote.",
-                                relativePath = path,
-                                localHash = localHash,
-                                remoteHash = remoteHash
+                            android.util.Log.w(
+                                "ProtoLinkSync",
+                                "soft-fail empty local over non-empty remote: $path"
                             )
+                        } else {
+                            uploadFile(meta.remoteId, name, localBytes, mimeOf(name))
+                            store.upsert(
+                                meta.copy(
+                                    sizeBytes = localBytes.size.toLong(),
+                                    contentHash = localHash,
+                                    remoteUpdateTime = Instant.now()
+                                )
+                            )
+                            dirty.add(path)
+                            writes++
                         }
-                        uploadFile(meta.remoteId, name, localBytes, mimeOf(name))
-                        store.upsert(
-                            meta.copy(
-                                sizeBytes = localBytes.size.toLong(),
-                                contentHash = localHash,
-                                remoteUpdateTime = Instant.now()
-                            )
-                        )
-                        dirty.add(path)
-                        writes++
                     }
                     SyncDirectionDecide.Action.Read -> {
                         fs.writeFile(mapping.localRootPath, meta.relativePath, remoteBytes)
@@ -694,10 +697,12 @@ class SyncEngine(
             val existingRemote = remoteByPath[path]
             // PreferExisting/path matched a sibling, but meta already maps that RemoteId
             // elsewhere — refuse create (null-and-fallthrough minted same-name siblings).
+            // MSR1: ghost meta (local path gone) is released so adopt can proceed.
             if (existingRemote != null &&
                 SyncMetaRemoteIdUniqueness.wouldCollapse(
                     store.getAll(mapping.id), mapping.id, path, existingRemote.entry.id
-                )
+                ) &&
+                !tryReleaseGhostRemoteIdConflict(mapping, path, existingRemote.entry.id)
             ) {
                 android.util.Log.w(
                     "ProtoLinkSync",
@@ -869,9 +874,16 @@ class SyncEngine(
                 SyncMetaRemoteIdUniqueness.wouldCollapse(
                     store.getAll(mapping.id), mapping.id, path, reuse.id
                 )
-            val beforeCreate = SameNamedCloudSibling.decideMatchBeforeCreate(
+            var beforeCreate = SameNamedCloudSibling.decideMatchBeforeCreate(
                 reuse, listingOk, collapseReuse
             )
+            if (beforeCreate == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip &&
+                collapseReuse &&
+                reuse != null &&
+                tryReleaseGhostRemoteIdConflict(mapping, path, reuse.id)
+            ) {
+                beforeCreate = SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt
+            }
             if (beforeCreate == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) {
                 android.util.Log.w(
                     "ProtoLinkSync",
@@ -890,8 +902,10 @@ class SyncEngine(
                     val id = reuse.id
                     if (!a.entry.isFolder) {
                         val bytes = fs.readFile(mapping.localRootPath, a.entry.relativePath)
-                        if (bytes.isEmpty()) continue
-                        uploadFile(id, name, bytes, mimeOf(name))
+                        // Empty local: still adopt meta; skip upload over possibly non-empty body.
+                        if (bytes.isNotEmpty()) {
+                            uploadFile(id, name, bytes, mimeOf(name))
+                        }
                     }
                     val addHash = if (a.entry.isFolder) {
                         ""
@@ -933,8 +947,7 @@ class SyncEngine(
                         }
                         throw e
                     }
-                    // Never push an empty / editor stub when we are about to adopt cloud content.
-                    if (bytes.isEmpty()) continue
+                    // MSR1: empty local files still get cloud meta (recursive completeness).
                     val tempId = java.util.UUID.randomUUID().toString()
                     pendingCreates += PendingLocalCreate(
                         tempId = tempId,
@@ -2054,6 +2067,111 @@ class SyncEngine(
     }
 
     /**
+     * MSR1: PreferExisting WouldCollapse when another meta path claims the RemoteId but that
+     * local path is gone (ghost) — drop ghost rows so Adopt can proceed.
+     */
+    private fun tryReleaseGhostRemoteIdConflict(
+        mapping: SyncMapping,
+        relativePath: String,
+        remoteId: String
+    ): Boolean {
+        val conflicts = SyncMetaRemoteIdUniqueness.conflictingRows(
+            store.getAll(mapping.id), mapping.id, relativePath, remoteId
+        )
+        if (conflicts.isEmpty()) return false
+        var released = 0
+        for (ghost in conflicts) {
+            if (fs.exists(mapping.localRootPath, ghost.relativePath)) continue
+            store.delete(mapping.id, ghost.relativePath)
+            released++
+            android.util.Log.i(
+                "ProtoLinkSync",
+                "MSR1 release ghost meta '${ghost.relativePath}' for RemoteId $remoteId → adopt '$relativePath'"
+            )
+        }
+        return released > 0 &&
+            !SyncMetaRemoteIdUniqueness.wouldCollapse(
+                store.getAll(mapping.id), mapping.id, relativePath, remoteId
+            )
+    }
+
+    /**
+     * CMS1 + MSR1: download bytes for Transferring / Pending meta / sticky Failed file rows.
+     * Soft-fails per item (NFR-SYNC-1); re-awaits Failed so corrupt/incomplete does not stick.
+     * Win MaterializeTransferringFilesAsync parity.
+     */
+    private suspend fun materializeTransferringFiles(mapping: SyncMapping) {
+        for (meta in store.getAll(mapping.id)) {
+            coroutineContext.ensureActive()
+            if (meta.isFolder) continue
+            if (!CloudItemSyncStatus.isAwaitingLocalBytes(meta.syncPhase)) continue
+            if (CloudTransferAbortGate.isAborted(meta.remoteId)) {
+                if (CloudDeleteCancelTransfers.shouldDiscardIncompletePartial(
+                        isFolder = false,
+                        syncPhase = meta.syncPhase,
+                        localFileExists = fs.exists(mapping.localRootPath, meta.relativePath)
+                    )
+                ) {
+                    runCatching {
+                        fs.delete(mapping.localRootPath, meta.relativePath, isFolder = false)
+                    }
+                }
+                continue
+            }
+            if (fs.exists(mapping.localRootPath, meta.relativePath)) {
+                val hashed = ContentHashUtil.trySha256Hex {
+                    fs.readFile(mapping.localRootPath, meta.relativePath)
+                }
+                if (hashed != null) {
+                    val len = fs.fileLengthBytes(mapping.localRootPath, meta.relativePath) ?: 0L
+                    store.upsert(
+                        meta.copy(
+                            sizeBytes = len,
+                            contentHash = hashed,
+                            syncPhase = CloudItemSyncStatus.PhaseSynced
+                        )
+                    )
+                }
+                continue
+            }
+            try {
+                val bytes = downloadFile(meta.remoteId)
+                if (CloudTransferAbortGate.isAborted(meta.remoteId)) continue
+                if (bytes == null) {
+                    SyncRemoteDownload.logFailed(
+                        "MaterializeTransferring",
+                        PathUtil.normalize(meta.relativePath),
+                        meta.remoteId
+                    )
+                    store.upsert(meta.copy(syncPhase = CloudItemSyncStatus.PhaseFailed))
+                    continue
+                }
+                fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
+                store.upsert(
+                    meta.copy(
+                        sizeBytes = bytes.size.toLong(),
+                        contentHash = if (bytes.isNotEmpty()) {
+                            ContentHashUtil.sha256Hex(bytes)
+                        } else {
+                            ""
+                        },
+                        syncPhase = CloudItemSyncStatus.PhaseSynced
+                    )
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                SyncRemoteDownload.logMaterializeFailed(
+                    "MaterializeTransferring",
+                    meta.relativePath,
+                    meta.remoteId,
+                    e.message ?: e.javaClass.simpleName
+                )
+                store.upsert(meta.copy(syncPhase = CloudItemSyncStatus.PhaseFailed))
+            }
+        }
+    }
+
+    /**
      * Match-before-create: walk list first, then live parent listChildren (cached).
      * Match null + listingOk false → soft-fail (do not create a possible duplicate).
      */
@@ -2169,7 +2287,7 @@ class SyncEngine(
             try {
                 if (!p.isFolder && CloudBatchCreate.shouldUseBatch(pending.size)) {
                     val bytes = p.fileBytes ?: continue
-                    if (bytes.isEmpty()) continue
+                    // Empty body still uploads (honest cloud meta for nested local-only).
                     uploadFile(id, p.name, bytes, mimeOf(p.name))
                 }
                 val addHash = if (p.isFolder) {
@@ -2351,9 +2469,16 @@ class SyncEngine(
                     SyncMetaRemoteIdUniqueness.wouldCollapse(
                         store.getAll(mapping.id), mapping.id, path, reuseFolder.id
                     )
-                val folderDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
+                var folderDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
                     reuseFolder, folderListingOk, collapseFolder
                 )
+                if (folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip &&
+                    collapseFolder &&
+                    reuseFolder != null &&
+                    tryReleaseGhostRemoteIdConflict(mapping, path, reuseFolder.id)
+                ) {
+                    folderDecision = SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt
+                }
                 if (folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) continue
                 val id = if (
                     folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
@@ -2402,9 +2527,16 @@ class SyncEngine(
                         SyncMetaRemoteIdUniqueness.wouldCollapse(
                             store.getAll(mapping.id), mapping.id, path, reuseFile.id
                         )
-                    val fileDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
+                    var fileDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
                         reuseFile, fileListingOk, collapseFile
                     )
+                    if (fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip &&
+                        collapseFile &&
+                        reuseFile != null &&
+                        tryReleaseGhostRemoteIdConflict(mapping, path, reuseFile.id)
+                    ) {
+                        fileDecision = SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt
+                    }
                     if (fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) {
                         continue
                     }

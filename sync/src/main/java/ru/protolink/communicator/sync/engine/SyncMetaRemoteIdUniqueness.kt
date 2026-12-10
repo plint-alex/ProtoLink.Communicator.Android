@@ -28,6 +28,28 @@ object SyncMetaRemoteIdUniqueness {
     }
 
     /**
+     * MSR1: meta rows that already claim [remoteId] under a different path (WouldCollapse peers).
+     * Caller may release ghosts when the local FS path is gone.
+     */
+    fun conflictingRows(
+        existing: Iterable<SyncItemMeta>,
+        mappingId: String,
+        relativePath: String,
+        remoteId: String
+    ): List<SyncItemMeta> {
+        if (remoteId.isBlank() || mappingId.isBlank()) return emptyList()
+        val path = PathUtil.normalize(relativePath)
+        val out = ArrayList<SyncItemMeta>()
+        for (m in existing) {
+            if (!m.remoteId.equals(remoteId, ignoreCase = true)) continue
+            if (!m.mappingId.equals(mappingId, ignoreCase = true)) continue
+            if (PathUtil.normalize(m.relativePath) == path) continue
+            out.add(m)
+        }
+        return out
+    }
+
+    /**
      * Parent for a local create/rename/ForcePush: empty parent path → map root;
      * non-empty missing parent → null (caller must skip — do not hoist under map root,
      * which flattens nested disk folders to Cloud root and can PreferExisting-match

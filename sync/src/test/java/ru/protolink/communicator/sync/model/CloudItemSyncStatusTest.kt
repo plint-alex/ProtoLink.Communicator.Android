@@ -24,6 +24,9 @@ class CloudItemSyncStatusTest {
             .isTrue()
         assertThat(CloudItemSyncStatus.isAwaitingLocalBytes(CloudItemSyncStatus.PhasePendingMeta))
             .isTrue()
+        // MSR1: sticky Failed re-awaits materialize (same class as Transferring).
+        assertThat(CloudItemSyncStatus.isAwaitingLocalBytes(CloudItemSyncStatus.PhaseFailed))
+            .isTrue()
         assertThat(CloudItemSyncStatus.isAwaitingLocalBytes(CloudItemSyncStatus.PhaseSynced))
             .isFalse()
         assertThat(CloudItemSyncStatus.isAwaitingLocalBytes(""))
