@@ -1722,11 +1722,10 @@ class MainViewModel @Inject constructor(
         val name = ShareSheetCloudStrings.myCloud(lang)
         currentFolderId = root
         clearCloudFileOpen()
+        // CTD1: keep last-good Folders chrome through Soft Ready/Sync refresh — do not blank
+        // cloudFolderTree here (E9d collapse mid-load). Virtual Locations still clear below.
         _state.update {
-            it.copy(
-                breadcrumb = CloudBrowseRoot.myCloudCrumb(root, name),
-                cloudFolderTree = emptyList()
-            )
+            it.copy(breadcrumb = CloudBrowseRoot.myCloudCrumb(root, name))
         }
         loadCloudFolder(root)
     }
@@ -2751,6 +2750,9 @@ class MainViewModel @Inject constructor(
             )
         )
         // CSF1: ResolveRowName prefers Name→Code→sync-meta/mapping; never lasting folder-{id}.
+        val priorKids = folderTreeChildren.entries
+            .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
+            ?.value
         val folderKids = ArrayList<CloudFolderTree.Node>()
         for (e in list.filter { CloudFolderTree.isFolderTreeEntity(it.typeEntityId, it.code) }
             .sortedBy {
@@ -2763,7 +2765,14 @@ class MainViewModel @Inject constructor(
             folderKids.add(CloudFolderTree.Node(e.id, name))
             folderTreeFolderCount++
         }
-        folderTreeChildren[parentId] = folderKids
+        // CTD1: empty GetEntities mid Soft Ready/Sync must not blank E9g → collapse Folders panel.
+        val kept = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorKids, folderKids)
+        if (kept !== folderKids) {
+            // Kept prior real kids — undo count bumps from this empty/partial pass.
+            folderTreeFolderCount =
+                (folderTreeFolderCount - folderKids.size).coerceAtLeast(0)
+        }
+        folderTreeChildren[parentId] = kept
         folderTreeLoaded.add(parentId)
     }
 

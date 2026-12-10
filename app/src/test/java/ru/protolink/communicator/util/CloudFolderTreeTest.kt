@@ -478,4 +478,37 @@ class CloudFolderTreeTest {
         val flipped = CloudFolderTree.expandSetForRefresh(notes, myCloud, prior)
         assertThat(flipped).containsExactly(myCloud)
     }
+
+    @Test
+    fun preferIncomingFolderKidsOrKeepPrior_ctd1_emptyApiKeepsRealPrior() {
+        val notes = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val prior = listOf(CloudFolderTree.Node(notes, "Notes"))
+        val kept = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(prior, emptyList())
+        assertThat(kept).isSameInstanceAs(prior)
+        assertThat(kept).hasSize(1)
+        assertThat(kept[0].id).isEqualTo(notes)
+
+        val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val map = mapOf(myCloud to kept)
+        val rows = CloudFolderTree.projectVisibleStackedChildren(
+            browseParentId = myCloud,
+            childrenByParent = map,
+            expandedIds = setOf(myCloud),
+            loadedParentIds = setOf(myCloud),
+            selectedId = null
+        )
+        assertThat(rows).hasSize(1)
+        assertThat(rows[0].id).isEqualTo(notes)
+    }
+
+    @Test
+    fun preferIncomingFolderKidsOrKeepPrior_ctd1_nonEmptyIncomingWins() {
+        val softOnly = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val fromApi = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val prior = listOf(CloudFolderTree.Node(softOnly, "MyNotesFolder"))
+        val incoming = listOf(CloudFolderTree.Node(fromApi, "User_Test_1"))
+        val next = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(prior, incoming)
+        assertThat(next).isSameInstanceAs(incoming)
+        assertThat(next.none { it.id.equals(softOnly, ignoreCase = true) }).isTrue()
+    }
 }

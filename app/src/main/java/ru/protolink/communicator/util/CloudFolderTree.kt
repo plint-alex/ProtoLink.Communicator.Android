@@ -255,6 +255,21 @@ object CloudFolderTree {
     }
 
     /**
+     * CTD1: empty Api refresh must not wipe last-good folder kids (E9g zero rows → panel gone).
+     * Non-empty incoming always wins (CTF1 Api drop of mapping Soft Ready orphans).
+     */
+    fun preferIncomingFolderKidsOrKeepPrior(
+        priorKids: List<Node>?,
+        incomingKids: List<Node>?
+    ): List<Node> {
+        val incoming = incomingKids.orEmpty()
+        if (incoming.isNotEmpty()) return incoming
+        val prior = priorKids.orEmpty()
+        if (prior.any { it.id.isNotBlank() }) return prior
+        return incoming
+    }
+
+    /**
      * Mid-session listing refresh: keep prior expands when the tree root is unchanged.
      * First paint / new root → only the new root (E9b collapse-from-start).
      */
