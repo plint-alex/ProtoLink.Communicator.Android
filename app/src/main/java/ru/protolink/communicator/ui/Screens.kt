@@ -160,14 +160,14 @@ import android.webkit.JavascriptInterface
 @Composable
 fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     val state by vm.state.collectAsState()
-    // Cold start: signed-in → Messenger; unsigned → Notes (#messenger-startup-priority / #notes-without-login).
+    // Cold start: signed-in → Messenger; unsigned → Quick store (QS1 / #notes-without-login).
     var shellBootstrapped by remember { mutableStateOf(false) }
     var wasAuthenticated by remember { mutableStateOf(false) }
-    var tab by remember { mutableIntStateOf(AuthShellGate.NOTES_TAB) }
+    var tab by remember { mutableIntStateOf(AuthShellGate.QUICK_STORE_TAB) }
     var showAuthFlow by remember { mutableStateOf(false) }
     val config = LocalConfiguration.current
     val compactWidth = config.screenWidthDp < 600
-    val notesEditing = tab == AuthShellGate.NOTES_TAB && state.selectedNotePath != null
+    val notesEditing = tab == AuthShellGate.QUICK_STORE_TAB && state.selectedNotePath != null
     val messengerInChat = tab == AuthShellGate.MESSENGER_TAB && state.selectedContact != null
     // On phones, hide chrome while in chat/editor so content + keyboard get full height.
     val hideBottomBar = compactWidth && (notesEditing || messengerInChat)
@@ -211,14 +211,8 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
         wasAuthenticated = state.authenticated
     }
 
-    LaunchedEffect(state.preferCloudTabNonce) {
-        if (state.preferCloudTabNonce <= 0) return@LaunchedEffect
-        if (AuthShellGate.shouldPromptLoginForTab(state.authenticated, AuthShellGate.CLOUD_TAB)) {
-            promptLogin()
-            return@LaunchedEffect
-        }
-        tab = AuthShellGate.CLOUD_TAB
-    }
+    // QS1: preferCloudTabNonce no longer hops tabs — Quick store already hosts E6 wizard.
+    // Keep nonce for Settings deep-link callers; stay on Quick store when wizard opens.
 
     LaunchedEffect(state.preferMessengerTabNonce) {
         if (state.preferMessengerTabNonce <= 0) return@LaunchedEffect
@@ -242,7 +236,7 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> vm.setAppForeground(true)
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
                     // Capture live HTML before background; VM also flushes pending on setAppForeground(false).
-                    if (currentTab == AuthShellGate.NOTES_TAB && currentNotesSelected != null) {
+                    if (currentTab == AuthShellGate.QUICK_STORE_TAB && currentNotesSelected != null) {
                         flushNotesUnsaved(currentNotesWebView, appScope, vm)
                     }
                     vm.setAppForeground(false)
@@ -268,7 +262,7 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
         if (!state.authenticated || state.mappings.isEmpty()) return@LaunchedEffect
         activity?.intent?.let { ru.protolink.communicator.PendingDebugIntent.consumeFrom(it) }
         if (!ru.protolink.communicator.PendingDebugIntent.takeForceDownload()) return@LaunchedEffect
-        tab = 2
+        tab = AuthShellGate.QUICK_STORE_TAB
         vm.forceDownloadAllMappedNow()
     }
 
@@ -279,19 +273,19 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
             val act = activity ?: continue
             ru.protolink.communicator.PendingDebugIntent.consumeCreateNoteFile(act.applicationContext)
             if (ru.protolink.communicator.PendingDebugIntent.hasPendingCreateNote()) {
-                tab = 1
+                tab = AuthShellGate.QUICK_STORE_TAB
                 vm.consumePendingDebugCreateNote()
             }
             ru.protolink.communicator.PendingDebugIntent.consumeDeleteNoteFile(act.applicationContext)
             if (ru.protolink.communicator.PendingDebugIntent.hasPendingDeleteNote()) {
-                tab = 1
+                tab = AuthShellGate.QUICK_STORE_TAB
                 vm.consumePendingDebugDeleteNote()
             }
         }
     }
 
-    // Notes-without-login: do not hard-return AuthFlow before Notes tabs.
-    // Messenger/Cloud prompt AuthFlow; Settings gear still available for API URL / Sign in.
+    // Notes-without-login / QS1: do not hard-return AuthFlow before Quick store.
+    // Messenger prompts AuthFlow; Settings gear still available for API URL / Sign in.
     if (showAuthFlow && !state.authenticated) {
         AuthFlowScreen(
             vm = vm,
@@ -480,7 +474,7 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                                     if (tab != AuthShellGate.MESSENGER_TAB && compactWidth) {
                                         vm.clearSelectedContact()
                                     }
-                                    // NBS1 AT-NBS-2: leave Notes surface → flush before tab change.
+                                    // NBS1 AT-NBS-2: leave Quick store Notes pane → flush before tab change.
                                     switchTabFlushingNotes(
                                         target = AuthShellGate.MESSENGER_TAB,
                                         currentTab = tab,
@@ -491,28 +485,18 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                                 },
                                 icon = { Icon(Icons.Default.Message, null) }, label = { Text("Messenger") })
                             NavigationBarItem(
-                                selected = tab == AuthShellGate.NOTES_TAB,
-                                onClick = { tab = AuthShellGate.NOTES_TAB },
-                                icon = { Icon(Icons.Default.Note, null) }, label = { Text("Notes") })
-                            NavigationBarItem(
-                                selected = tab == AuthShellGate.CLOUD_TAB,
+                                selected = tab == AuthShellGate.QUICK_STORE_TAB,
                                 onClick = {
-                                    if (AuthShellGate.shouldPromptLoginForTab(
-                                            state.authenticated, AuthShellGate.CLOUD_TAB
-                                        )
-                                    ) {
-                                        promptLogin()
-                                        return@NavigationBarItem
-                                    }
                                     switchTabFlushingNotes(
-                                        target = AuthShellGate.CLOUD_TAB,
+                                        target = AuthShellGate.QUICK_STORE_TAB,
                                         currentTab = tab,
                                         web = notesWebView,
                                         scope = appScope,
                                         vm = vm
                                     ) { tab = it }
                                 },
-                                icon = { Icon(Icons.Default.Cloud, null) }, label = { Text("Cloud") })
+                                icon = { Icon(Icons.Default.Folder, null) },
+                                label = { Text("Quick store") })
                         }
                     }
                     if (showStatus) {
@@ -564,13 +548,11 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
         ) {
             when (tab) {
                 AuthShellGate.MESSENGER_TAB -> MessengerScreen(vm, state, compactWidth = compactWidth)
-                AuthShellGate.NOTES_TAB -> NotesScreen(
+                AuthShellGate.QUICK_STORE_TAB -> CloudScreen(
                     vm,
                     state,
-                    compactWidth = compactWidth,
-                    onWebViewChanged = { notesWebView = it }
+                    onNotesWebViewChanged = { notesWebView = it }
                 )
-                AuthShellGate.CLOUD_TAB -> CloudScreen(vm, state)
             }
         }
     }
@@ -919,8 +901,18 @@ private fun TgSettingsRow(
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun CloudScreen(vm: MainViewModel, state: UiState) {
+fun CloudScreen(
+    vm: MainViewModel,
+    state: UiState,
+    onNotesWebViewChanged: (WebView?) -> Unit = {}
+) {
     val context = LocalContext.current
+    val notesScope = rememberCoroutineScope()
+    var notesWebViewRef by remember { mutableStateOf<WebView?>(null) }
+    fun bindNotesWebView(web: WebView?) {
+        notesWebViewRef = web
+        onNotesWebViewChanged(web)
+    }
     var wizardLocalUri by remember { mutableStateOf<String?>(null) }
     val pickTreeForCurrentMap = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -1039,6 +1031,11 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
     val canShareCurrent = currentId != null && !isVirtualCurrent
     // E9h: narrow stack — cold = Folders tree; open folder → contents; Back → tree.
     var narrowPanel by remember { mutableStateOf(CloudNarrowShell.coldOpenPanel()) }
+    val qsNotesMode = state.quickStoreNotesMode
+    val showQsNotesPane =
+        ru.protolink.communicator.navigation.QuickStoreNotesPaneVisibility.showNotesPane(qsNotesMode)
+    val showQsFolderList =
+        ru.protolink.communicator.navigation.QuickStoreNotesPaneVisibility.showFolderList(qsNotesMode)
 
     BoxWithConstraints(
         Modifier
@@ -1049,7 +1046,8 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
     val hasTreeRows = state.cloudFolderTree.isNotEmpty()
     val showTreePanel = CloudNarrowShell.showTreePanel(isNarrowShell, narrowPanel, hasTreeRows)
     val showContentsPanel =
-        CloudNarrowShell.showContentsPanel(isNarrowShell, narrowPanel, hasTreeRows)
+        CloudNarrowShell.showContentsPanel(isNarrowShell, narrowPanel, hasTreeRows) &&
+            showQsFolderList
     val showBackToTree =
         CloudNarrowShell.shouldShowBackToTree(isNarrowShell, narrowPanel, hasTreeRows)
     BackHandler(
@@ -1847,8 +1845,53 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                 }
             }
         }
+        @Composable
+        fun QuickStoreNotesHost(paneModifier: Modifier) {
+            if (!showQsNotesPane || state.selectedNotePath == null) return
+            NotesEditorPane(
+                title = state.selectedNotePath.orEmpty(),
+                content = state.notesContent,
+                documentId = state.selectedNoteDocumentId,
+                siblingFiles = state.notesSiblingFiles,
+                showBack = false,
+                onBack = { web, sc -> flushNoteAndLeave(web, sc, vm) },
+                onScheduleSave = { html -> vm.scheduleSaveSelectedNote(html) },
+                onNewNote = { vm.requestCreateNoteFromEditor() },
+                onDeleteNote = { vm.requestDeleteCurrentNote() },
+                onOpenSibling = { vm.openNotesSiblingFile(it) },
+                onRefreshSiblings = { vm.refreshNotesSiblingFiles() },
+                webViewRef = { bindNotesWebView(it) },
+                getWebView = { notesWebViewRef },
+                scope = notesScope,
+                modifier = paneModifier
+            )
+        }
+
+        @Composable
+        fun QuickStoreDetailColumn(columnModifier: Modifier) {
+            Column(columnModifier) {
+                if (showQsNotesPane && state.selectedNotePath != null) {
+                    QuickStoreNotesHost(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(if (showContentsPanel) 0.48f else 1f)
+                    )
+                    if (showContentsPanel) {
+                        Divider(color = igBorder, thickness = 0.5.dp)
+                    }
+                }
+                if (showContentsPanel) {
+                    CloudContentsPane(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(if (showQsNotesPane && state.selectedNotePath != null) 0.52f else 1f)
+                    )
+                }
+            }
+        }
+
         when {
-            showTreePanel && showContentsPanel -> {
+            showTreePanel && (showContentsPanel || showQsNotesPane) -> {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     CloudFolderTreePane(Modifier.width(168.dp).fillMaxHeight())
                     Divider(
@@ -1858,17 +1901,58 @@ fun CloudScreen(vm: MainViewModel, state: UiState) {
                             .fillMaxHeight()
                             .width(0.5.dp)
                     )
-                    CloudContentsPane(Modifier.weight(1f).fillMaxHeight())
+                    QuickStoreDetailColumn(Modifier.weight(1f).fillMaxHeight())
                 }
             }
             showTreePanel -> {
                 CloudFolderTreePane(Modifier.weight(1f).fillMaxWidth())
             }
-            showContentsPanel -> {
-                // Messenger: Box(weight) + LazyColumn(fillMaxSize); header height capped above.
-                CloudContentsPane(Modifier.weight(1f).fillMaxWidth())
+            showContentsPanel || showQsNotesPane -> {
+                QuickStoreDetailColumn(Modifier.weight(1f).fillMaxWidth())
             }
         }
+    }
+
+    if (state.notesReloadPrompt) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissNotesReloadPrompt() },
+            title = { Text("Note changed on disk") },
+            text = {
+                Text("This note was updated while you have unsaved edits. Reload from disk or keep your edits?")
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmNotesReloadFromDisk() }) { Text("Reload") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissNotesReloadPrompt() }) { Text("Keep edits") }
+            }
+        )
+    }
+    state.pendingCreateNote?.let { pending ->
+        NewNoteDialog(vm = vm, pending = pending)
+    }
+    state.pendingDeleteNote?.let { pending ->
+        val body = if (pending.hasChildren) {
+            "Delete “${pending.name}” and all notes inside? This cannot be undone."
+        } else {
+            "Delete “${pending.name}”? This cannot be undone."
+        }
+        AlertDialog(
+            onDismissRequest = { vm.dismissDeleteNote() },
+            title = { Text("Delete note") },
+            text = { Text(body) },
+            confirmButton = {
+                TextButton(
+                    onClick = { vm.confirmDeleteNote() },
+                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissDeleteNote() }) { Text("Cancel") }
+            }
+        )
     }
 
     ProtoLinkShareSheetHost(vm = vm, state = state, lang = lang)
@@ -4405,7 +4489,7 @@ private fun switchTabFlushingNotes(
     vm: MainViewModel,
     setTab: (Int) -> Unit
 ) {
-    if (currentTab != AuthShellGate.NOTES_TAB || currentTab == target) {
+    if (currentTab != AuthShellGate.QUICK_STORE_TAB || currentTab == target) {
         setTab(target)
         return
     }

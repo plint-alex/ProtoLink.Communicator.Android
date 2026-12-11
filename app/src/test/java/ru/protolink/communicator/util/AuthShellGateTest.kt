@@ -3,43 +3,41 @@ package ru.protolink.communicator.util
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
-/** Offline coverage for Notes-without-login shell gate (#notes-without-login). */
+/** Offline coverage for QS1 Quick store / Notes-without-login shell gate. */
 class AuthShellGateTest {
     @Test
-    fun tabRequiresLogin_onlyMessengerAndCloud() {
+    fun tabRequiresLogin_onlyMessenger() {
         assertThat(AuthShellGate.tabRequiresLogin(AuthShellGate.MESSENGER_TAB)).isTrue()
-        assertThat(AuthShellGate.tabRequiresLogin(AuthShellGate.CLOUD_TAB)).isTrue()
+        assertThat(AuthShellGate.tabRequiresLogin(AuthShellGate.QUICK_STORE_TAB)).isFalse()
         assertThat(AuthShellGate.tabRequiresLogin(AuthShellGate.NOTES_TAB)).isFalse()
+        assertThat(AuthShellGate.tabRequiresLogin(AuthShellGate.CLOUD_TAB)).isFalse()
     }
 
     @Test
-    fun shouldPromptLoginForTab_whenUnsignedMessengerOrCloud() {
+    fun shouldPromptLoginForTab_whenUnsignedMessengerOnly() {
         assertThat(AuthShellGate.shouldPromptLoginForTab(false, AuthShellGate.MESSENGER_TAB)).isTrue()
-        assertThat(AuthShellGate.shouldPromptLoginForTab(false, AuthShellGate.CLOUD_TAB)).isTrue()
-        assertThat(AuthShellGate.shouldPromptLoginForTab(false, AuthShellGate.NOTES_TAB)).isFalse()
+        assertThat(AuthShellGate.shouldPromptLoginForTab(false, AuthShellGate.QUICK_STORE_TAB)).isFalse()
+        assertThat(AuthShellGate.shouldPromptLoginForTab(false, AuthShellGate.CLOUD_TAB)).isFalse()
         assertThat(AuthShellGate.shouldPromptLoginForTab(true, AuthShellGate.MESSENGER_TAB)).isFalse()
-        assertThat(AuthShellGate.shouldPromptLoginForTab(true, AuthShellGate.CLOUD_TAB)).isFalse()
+        assertThat(AuthShellGate.shouldPromptLoginForTab(true, AuthShellGate.QUICK_STORE_TAB)).isFalse()
     }
 
     @Test
-    fun resolveTabAfterAuthChange_bouncesLoginTabsToNotesWhenUnsigned() {
+    fun resolveTabAfterAuthChange_bouncesMessengerToQuickStoreWhenUnsigned() {
         assertThat(
             AuthShellGate.resolveTabAfterAuthChange(false, AuthShellGate.MESSENGER_TAB)
-        ).isEqualTo(AuthShellGate.NOTES_TAB)
+        ).isEqualTo(AuthShellGate.QUICK_STORE_TAB)
         assertThat(
-            AuthShellGate.resolveTabAfterAuthChange(false, AuthShellGate.CLOUD_TAB)
-        ).isEqualTo(AuthShellGate.NOTES_TAB)
-        assertThat(
-            AuthShellGate.resolveTabAfterAuthChange(false, AuthShellGate.NOTES_TAB)
-        ).isEqualTo(AuthShellGate.NOTES_TAB)
+            AuthShellGate.resolveTabAfterAuthChange(false, AuthShellGate.QUICK_STORE_TAB)
+        ).isEqualTo(AuthShellGate.QUICK_STORE_TAB)
         assertThat(
             AuthShellGate.resolveTabAfterAuthChange(true, AuthShellGate.MESSENGER_TAB)
         ).isEqualTo(AuthShellGate.MESSENGER_TAB)
     }
 
     @Test
-    fun unsignedDefaultTab_isNotes() {
-        assertThat(AuthShellGate.unsignedDefaultTab()).isEqualTo(AuthShellGate.NOTES_TAB)
+    fun unsignedDefaultTab_isQuickStore() {
+        assertThat(AuthShellGate.unsignedDefaultTab()).isEqualTo(AuthShellGate.QUICK_STORE_TAB)
     }
 
     @Test
@@ -48,16 +46,21 @@ class AuthShellGateTest {
     }
 
     @Test
-    fun resolveInitialTab_signedInMessenger_unsignedNotes() {
+    fun resolveInitialTab_signedInMessenger_unsignedQuickStore() {
         assertThat(AuthShellGate.resolveInitialTab(true)).isEqualTo(AuthShellGate.MESSENGER_TAB)
-        assertThat(AuthShellGate.resolveInitialTab(false)).isEqualTo(AuthShellGate.NOTES_TAB)
+        assertThat(AuthShellGate.resolveInitialTab(false)).isEqualTo(AuthShellGate.QUICK_STORE_TAB)
     }
 
     @Test
-    fun resolveTabAfterAuthChange_keepsNotesWhenSignedIn() {
-        // Intentional Notes while signed-in must not bounce to Messenger on auth refresh.
+    fun resolveTabAfterAuthChange_keepsQuickStoreWhenSignedIn() {
         assertThat(
-            AuthShellGate.resolveTabAfterAuthChange(true, AuthShellGate.NOTES_TAB)
-        ).isEqualTo(AuthShellGate.NOTES_TAB)
+            AuthShellGate.resolveTabAfterAuthChange(true, AuthShellGate.QUICK_STORE_TAB)
+        ).isEqualTo(AuthShellGate.QUICK_STORE_TAB)
+    }
+
+    @Test
+    fun legacyAliases_pointAtQuickStore() {
+        assertThat(AuthShellGate.NOTES_TAB).isEqualTo(AuthShellGate.QUICK_STORE_TAB)
+        assertThat(AuthShellGate.CLOUD_TAB).isEqualTo(AuthShellGate.QUICK_STORE_TAB)
     }
 }

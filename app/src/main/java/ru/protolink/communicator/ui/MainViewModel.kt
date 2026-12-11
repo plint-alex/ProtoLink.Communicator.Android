@@ -38,6 +38,9 @@ import ru.protolink.communicator.data.api.ProtoLinkApi
 import ru.protolink.communicator.data.api.SearchEntitiesRequest
 import ru.protolink.communicator.data.api.SendCommandRequest
 import ru.protolink.communicator.data.api.UpdateEntityRequest
+import ru.protolink.communicator.navigation.QuickStoreNotesChild
+import ru.protolink.communicator.navigation.QuickStoreNotesPaneMode
+import ru.protolink.communicator.navigation.QuickStoreNotesPaneVisibility
 import ru.protolink.communicator.sync.engine.ContentHashUtil
 import ru.protolink.communicator.sync.engine.SyncEngine
 import ru.protolink.communicator.sync.model.SyncMapping
@@ -409,6 +412,13 @@ data class UiState(
     val selectedNoteIndexUri: String? = null,
     /** E5/E5a Folder files under the open note (direct-child files only; empty → hide panel). */
     val notesSiblingFiles: List<NotesSiblingFiles.SiblingFile> = emptyList(),
+    /** QS1 / AT-QS1-4: Notes pane vs contents list for the open Quick store folder. */
+    val quickStoreNotesMode: QuickStoreNotesPaneMode = QuickStoreNotesPaneMode.HideNotes,
+    /**
+     * QS1: SAF tree URI used by the embedded Notes pane (mapping localPath).
+     * Save/siblings prefer this over NotesRootSettings when set.
+     */
+    val quickStoreNotesTreeUri: String? = null,
     val showSettings: Boolean = false,
     val syncing: Boolean = false,
     val forceRunning: Boolean = false,
@@ -425,7 +435,10 @@ data class UiState(
     val shareSheet: ShareSheetUiState = ShareSheetUiState(),
     /** Bumped when Notes lazy share-affordance cache changes (tree glyphs). */
     val notesShareAffordanceEpoch: Int = 0,
-    /** E6: bump to switch Main tab to Cloud before showing the add-local wizard. */
+    /**
+     * E6: bump after requesting the add-local wizard (legacy Notes→Cloud hop removed in QS1 —
+     * Quick store already hosts the wizard).
+     */
     val preferCloudTabNonce: Int = 0,
     /** Share Send-in-Messenger: bump to switch Main tab to Messenger after picking a contact. */
     val preferMessengerTabNonce: Int = 0,
@@ -1714,6 +1727,172 @@ class MainViewModel @Inject constructor(
             ) ?: cur.status
             cur.copy(cloudItems = items, status = status)
         }
+        refreshQuickStoreNotesPane()
+    }
+
+    /**
+     * QS1 / AT-QS1-4: recompute Notes pane visibility from the open folder's SAF mirror
+     * (NFR-SYNC-1 soft-miss → hide Notes). Opens/clears the embedded editor as needed.
+     */
+    fun refreshQuickStoreNotesPane() {
+        viewModelScope.launch {
+            refreshQuickStoreNotesPaneSuspend()
+        }
+    }
+
+    private suspend fun refreshQuickStoreNotesPaneSuspend() {
+        val s = _state.value
+        val open = s.cloudOpenFile
+        val folderId = when {
+            open?.parentFolderId?.isNotBlank() == true -> open.parentFolderId
+            else -> currentFolderId
+        }
+        if (folderId.isNullOrBlank() || CloudVirtualNodes.isVirtual(folderId)) {
+            applyQuickStoreNotesHidden()
+            return
+        }
+        val mirror = resolveListedFolderMirror(folderId, s.breadcrumb, mappingStore.load())
+        if (mirror == null || mirror.rootUri.isBlank()) {
+            applyQuickStoreNotesHidden()
+            return
+        }
+        val treeUri = Uri.parse(mirror.rootUri)
+        val folderDocId = runCatching {
+            if (mirror.relativePath.isBlank()) {
+                DocumentsContract.getTreeDocumentId(treeUri)
+            } else {
+                NotesTreeBuilder.folderDocumentId(treeUri, mirror.relativePath)
+            }
+        }.getOrNull()
+        if (folderDocId.isNullOrBlank()) {
+            applyQuickStoreNotesHidden()
+            return
+        }
+        val (hasIndex, children) = withContext(Dispatchers.IO) {
+            try {
+                val entries = SafTreeLister.listChildren(appContext, treeUri, folderDocId)
+                val index = SafTreeLister.findIndexHtml(entries)?.uri
+                    ?: SafTreeLister.findIndexHtmlByGuess(appContext, treeUri, folderDocId)
+                val kids = entries.map { e ->
+                    val childHasIndex = if (e.isDirectory) {
+                        SafTreeLister.resolveIndexHtml(appContext, treeUri, e.documentId) != null
+                    } else {
+                        false
+                    }
+                    QuickStoreNotesChild(
+                        name = e.name,
+                        isDirectory = e.isDirectory,
+                        hasIndex = childHasIndex
+                    )
+                }
+                (index != null) to kids
+            } catch (e: Exception) {
+                Log.w("ProtoLinkNotes", "QS1 pane soft-fail for $folderDocId: ${e.message}")
+                false to emptyList()
+            }
+        }
+        val mode = QuickStoreNotesPaneVisibility.decide(hasIndex, children)
+        _state.update {
+            it.copy(
+                quickStoreNotesMode = mode,
+                quickStoreNotesTreeUri = if (QuickStoreNotesPaneVisibility.showNotesPane(mode)) {
+                    mirror.rootUri
+                } else {
+                    null
+                }
+            )
+        }
+        if (QuickStoreNotesPaneVisibility.showNotesPane(mode)) {
+            val folderName = s.breadcrumb.lastOrNull { it.first.equals(folderId, ignoreCase = true) }?.second
+                ?: open?.name
+                ?: "Note"
+            openQuickStoreNotesFolder(
+                treeUriStr = mirror.rootUri,
+                relativePath = mirror.relativePath,
+                folderName = folderName,
+                safDocumentId = folderDocId
+            )
+        } else if (s.quickStoreNotesTreeUri != null) {
+            clearSelectedNote()
+        }
+    }
+
+    private fun applyQuickStoreNotesHidden() {
+        val hadQs = _state.value.quickStoreNotesTreeUri != null ||
+            _state.value.quickStoreNotesMode != QuickStoreNotesPaneMode.HideNotes
+        _state.update {
+            it.copy(
+                quickStoreNotesMode = QuickStoreNotesPaneMode.HideNotes,
+                quickStoreNotesTreeUri = null
+            )
+        }
+        if (hadQs) {
+            clearSelectedNote()
+        }
+    }
+
+    /**
+     * QS1: open Notes editor for a mapped SAF folder that has index.html (Cloud host pane).
+     * Does not require NotesRootSettings — uses [treeUriStr] for resolve/save/siblings.
+     */
+    private suspend fun openQuickStoreNotesFolder(
+        treeUriStr: String,
+        relativePath: String,
+        folderName: String,
+        safDocumentId: String
+    ) {
+        val treeUri = Uri.parse(treeUriStr)
+        val cur = _state.value
+        if (cur.quickStoreNotesTreeUri.equals(treeUriStr, ignoreCase = true) &&
+            cur.selectedNoteSafDocumentId.equals(safDocumentId, ignoreCase = true) &&
+            !cur.selectedNoteIndexUri.isNullOrBlank()
+        ) {
+            return
+        }
+        try {
+            val (indexUri, html) = withContext(Dispatchers.IO) {
+                var index = SafTreeLister.resolveIndexHtml(appContext, treeUri, safDocumentId)
+                var text = index?.let { NotesTreeBuilder.readUtf8(appContext, it) }.orEmpty()
+                if (index == null) {
+                    val empty = "<p><br></p>"
+                    index = NotesTreeBuilder.ensureIndexHtml(
+                        appContext,
+                        treeUri,
+                        safDocumentId,
+                        empty
+                    )
+                    text = empty
+                }
+                index to text
+            }
+            val body = html.ifBlank { "<p><br></p>" }
+            _state.update {
+                it.copy(
+                    selectedNotePath = folderName,
+                    selectedNoteRelativePath = relativePath,
+                    selectedNoteDocumentId = safDocumentId,
+                    selectedNoteSafDocumentId = safDocumentId,
+                    selectedNoteIndexUri = indexUri?.toString(),
+                    notesContent = body,
+                    notesDirty = false,
+                    notesReloadPrompt = false,
+                    quickStoreNotesTreeUri = treeUriStr
+                )
+            }
+            refreshNotesSiblingFilesSuspend(
+                safDocumentId = safDocumentId,
+                relativePath = relativePath
+            )
+            if (indexUri != null) {
+                notesDiskFingerprint = ContentHashUtil.sha256Hex(body.toByteArray(Charsets.UTF_8))
+                startNotesDiskPoller()
+            } else {
+                stopNotesDiskPoller()
+            }
+        } catch (e: Exception) {
+            Log.e("ProtoLinkNotes", "QS1 open failed $folderName", e)
+            applyQuickStoreNotesHidden()
+        }
     }
 
     suspend fun ensureCloudRoot() {
@@ -2495,6 +2674,7 @@ class MainViewModel @Inject constructor(
                 cloudPreviewError = null
             )
         }
+        refreshQuickStoreNotesPane()
     }
 
     private fun clearCloudFileOpen() {
@@ -2503,6 +2683,7 @@ class MainViewModel @Inject constructor(
         _state.update {
             it.copy(cloudOpenFile = null, cloudPreviewBytes = null, cloudPreviewError = null)
         }
+        // loadCloudFolder / applyCloudListingItems refresh the Notes pane after listing Ready.
     }
 
     private fun loadCloudFilePreview(fileId: String, mimeType: String?, fileName: String?) {
@@ -9088,7 +9269,9 @@ class MainViewModel @Inject constructor(
                 notesSiblingFiles = emptyList(),
                 notesContent = "",
                 notesDirty = false,
-                notesReloadPrompt = false
+                notesReloadPrompt = false,
+                // QS1: clear embedded-pane URI; mode stays until refreshQuickStoreNotesPane re-decides.
+                quickStoreNotesTreeUri = null
             )
         }
     }
@@ -9098,11 +9281,15 @@ class MainViewModel @Inject constructor(
         refreshNotesSiblingFilesSuspend()
     }
 
+    private fun resolveActiveNotesTreeUri(): String? =
+        _state.value.quickStoreNotesTreeUri?.takeIf { it.isNotBlank() }
+            ?: NotesRootSettings.resolveSelected(settingsStore.load())
+
     private suspend fun refreshNotesSiblingFilesSuspend(
         safDocumentId: String? = _state.value.selectedNoteSafDocumentId,
         relativePath: String? = _state.value.selectedNoteRelativePath
     ) {
-        val rootUriStr = NotesRootSettings.resolveSelected(settingsStore.load())
+        val rootUriStr = resolveActiveNotesTreeUri()
         if (rootUriStr.isNullOrBlank() || _state.value.selectedNoteDocumentId.isNullOrBlank()) {
             _state.update { it.copy(notesSiblingFiles = emptyList()) }
             return

@@ -73,8 +73,10 @@ class ChatBackgroundThemeContractTest {
             ?.value
             ?: text
         assertTrue(
-            "Narrow contents must use CloudContentsPane(Modifier.weight(1f).fillMaxWidth())",
-            cloud.contains("CloudContentsPane(Modifier.weight(1f).fillMaxWidth())")
+            "QS1 Quick store detail hosts CloudContentsPane with weight fill",
+            cloud.contains("QuickStoreDetailColumn") &&
+                cloud.contains("CloudContentsPane(") &&
+                cloud.contains("Modifier.weight(")
         )
         assertTrue(
             "Contents list must use LazyColumn(Modifier.fillMaxSize()) (Messenger pattern)",
