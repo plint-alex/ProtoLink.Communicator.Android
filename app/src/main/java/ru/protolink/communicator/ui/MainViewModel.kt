@@ -1253,42 +1253,74 @@ class MainViewModel @Inject constructor(
 
     /** Sync-meta Soft Ready rows for a mapped folder (empty when unmapped / meta cold). */
     private fun softReadyCloudItems(folderId: String): List<CloudItem> {
-        val mapping = mappingStore.load()
-            .firstOrNull { it.cloudFolderId.equals(folderId, ignoreCase = true) }
-            ?: return emptyList()
-        val mappingId = mapping.cloudFolderId.replace("-", "")
-        val metaKids = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
-            .filter { !isDeletedRemoteId(it.remoteId) }
-        val phaseById = metaKids.associateBy(
-            { it.remoteId.replace("-", "").lowercase() },
-            { it.syncPhase }
-        )
-        val soft = CloudInteractiveListing.buildSoftReadyRows(
+        val mappings = mappingStore.load()
+        val selfMap = mappings.firstOrNull {
+            it.cloudFolderId.equals(folderId, ignoreCase = true)
+        }
+        if (selfMap != null) {
+            val mappingId = selfMap.cloudFolderId.replace("-", "")
+            val metaKids = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
+                .filter { !isDeletedRemoteId(it.remoteId) }
+            val phaseById = metaKids.associateBy(
+                { it.remoteId.replace("-", "").lowercase() },
+                { it.syncPhase }
+            )
+            val soft = CloudInteractiveListing.buildSoftReadyRows(
+                folderRemoteId = folderId,
+                children = metaKids,
+                maxRows = CloudInteractiveListing.MAX_ROWS
+            )
+            if (soft.isNotEmpty()) {
+                return soft
+                    .filter { !isDeletedRemoteId(it.id) }
+                    .map { row ->
+                        val phase = phaseById[row.id.replace("-", "").lowercase()].orEmpty()
+                        val pending = pendingDeleteIds.contains(
+                            CloudFolderDelete.normalizeRemoteId(row.id)
+                        )
+                        val effectivePhase = if (pending) {
+                            ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingDelete
+                        } else {
+                            phase
+                        }
+                        CloudItem(
+                            id = row.id,
+                            name = row.name,
+                            isFolder = row.isFolder,
+                            typeLabel = if (row.isFolder) "Folder" else "File",
+                            sizeDisplay = "—",
+                            dateDisplay = ChatTime.formatListMeta(row.updateTimeMillis),
+                            updateTimeMillis = row.updateTimeMillis,
+                            syncPhase = effectivePhase,
+                            syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus
+                                .labelForPhase(effectivePhase)
+                        )
+                    }
+            }
+        }
+        // CloudRoot: sync-meta empty → paint mapped folders (Win BuildSoftReadyRowsFromMappings).
+        // Without this, My Cloud stays 0 items + empty Folders tree while Locations strip shows maps.
+        val folderCode = folderTreeCodes[folderId.lowercase()]
+            ?: if (folderId.equals(cloudRootId, ignoreCase = true)) CloudCodes.CLOUD_ROOT else null
+        val fromMaps = CloudInteractiveListing.buildSoftReadyRowsFromMappings(
             folderRemoteId = folderId,
-            children = metaKids,
-            maxRows = CloudInteractiveListing.MAX_ROWS
+            mappings = mappings.map { it.cloudFolderId to it.cloudFolderName },
+            knownCloudRootIds = knownCloudRootIds,
+            maxRows = CloudInteractiveListing.MAX_ROWS,
+            myCloudRootId = cloudRootId,
+            folderCode = folderCode
         )
-        return soft
+        return fromMaps
             .filter { !isDeletedRemoteId(it.id) }
             .map { row ->
-                val phase = phaseById[row.id.replace("-", "").lowercase()].orEmpty()
-                val pending = pendingDeleteIds.contains(CloudFolderDelete.normalizeRemoteId(row.id))
-                val effectivePhase = if (pending) {
-                    ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingDelete
-                } else {
-                    phase
-                }
                 CloudItem(
                     id = row.id,
                     name = row.name,
-                    isFolder = row.isFolder,
-                    typeLabel = if (row.isFolder) "Folder" else "File",
+                    isFolder = true,
+                    typeLabel = "Folder",
                     sizeDisplay = "—",
                     dateDisplay = ChatTime.formatListMeta(row.updateTimeMillis),
-                    updateTimeMillis = row.updateTimeMillis,
-                    syncPhase = effectivePhase,
-                    syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus
-                        .labelForPhase(effectivePhase)
+                    updateTimeMillis = row.updateTimeMillis
                 )
             }
     }
@@ -1607,6 +1639,8 @@ class MainViewModel @Inject constructor(
                 "ProtoLinkCloud",
                 "listing disk paint navigate id=$folderId count=${painted.size}"
             )
+            // CTS1: seed Folders tree ASAP from disk paint (Win TryPaintFolderTreeAsap).
+            tryPaintFolderTreeAsap()
             return
         }
         val soft = softReadyCloudItems(folderId)
@@ -1621,6 +1655,8 @@ class MainViewModel @Inject constructor(
                 "listing Soft Ready navigate id=$folderId count=${soft.size}"
             )
         }
+        // CTS1: Soft Ready / mappings → Folders tree before GetEntities (AT-CTV1 Android).
+        tryPaintFolderTreeAsap()
     }
 
     private fun persistCloudListingDiskAsap(folderId: String, items: List<CloudItem>) {
@@ -1726,6 +1762,11 @@ class MainViewModel @Inject constructor(
                 syncing = cur.syncing
             ) ?: cur.status
             cur.copy(cloudItems = items, status = status)
+        }
+        // CTS1/CTV1: Soft Ready / Ready listing → seed Folders tree while empty/Loading-only.
+        val listed = currentFolderId
+        if (!listed.isNullOrBlank() && !CloudVirtualNodes.isVirtual(listed)) {
+            seedFolderTreeFromSoftReadyItems(listed, items)
         }
         refreshQuickStoreNotesPane()
     }
@@ -2836,6 +2877,177 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    /**
+     * CTS1: paint Folders tree before GetEntities — Soft Ready / disk / mappings.
+     * Called from [beginFolderListingLoad] (change-then-wait). Win TryPaintFolderTreeAsap.
+     */
+    private fun tryPaintFolderTreeAsap() {
+        val listed = currentFolderId
+        if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) return
+        if (!CloudFolderTree.shouldSeedFolderTreeAsap(_state.value.cloudFolderTree.map { it.id })) {
+            return
+        }
+        ensureFolderTreeChromeForSeed()
+        val root = folderTreeRootId ?: return
+        val seed = collectLocalFolderTreeSeedItems(root, listed)
+        if (seed.isNotEmpty()) {
+            applyFolderTreeSeedNodes(root, seed)
+        }
+    }
+
+    /**
+     * Soft Ready / Ready listing: seed tree-root children so E9g Folders panel is non-empty
+     * before refreshFolderTree GetEntities. CTF1: only when empty/Loading-only.
+     * CTV1: stamp CML1 presence from listing rows.
+     */
+    private fun seedFolderTreeFromSoftReadyItems(listedFolderId: String, items: List<CloudItem>) {
+        if (!CloudFolderTree.shouldSeedFolderTreeAsap(_state.value.cloudFolderTree.map { it.id })) {
+            return
+        }
+        ensureFolderTreeChromeForSeed()
+        val root = folderTreeRootId ?: return
+        val fromItems = if (listedFolderId.equals(root, ignoreCase = true)) {
+            stampFolderTreePresenceFromListingItems(items)
+            CloudFolderTree.buildFolderNodesFromListingRows(
+                items
+                    .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                    .map { Triple(it.id, it.name, it.isFolder) }
+            )
+        } else {
+            collectLocalFolderTreeSeedItems(root, listedFolderId)
+        }
+        if (fromItems.isEmpty()) return
+        applyFolderTreeSeedNodes(root, fromItems)
+    }
+
+    /** CTV1: copy CML1 presence / provisional paths from contents rows into tree caches. */
+    private fun stampFolderTreePresenceFromListingItems(items: List<CloudItem>) {
+        for (item in items) {
+            if (CloudVirtualNodes.isVirtual(item.id) || !item.isFolder) continue
+            if (item.presence != CloudInteractiveListing.CloudPresenceKind.Unknown) {
+                folderTreePresence[item.id] = item.presence
+            }
+            if (item.isLocalProvisional && !item.localRelativePath.isNullOrBlank()) {
+                folderTreeLocalRelPath[item.id] = item.localRelativePath
+            }
+        }
+    }
+
+    private fun collectLocalFolderTreeSeedItems(
+        treeRootId: String,
+        listedFolderId: String
+    ): List<CloudFolderTree.Node> {
+        val soft = softReadyCloudItems(treeRootId)
+        if (soft.isNotEmpty()) {
+            return CloudFolderTree.buildFolderNodesFromListingRows(
+                soft
+                    .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                    .map { Triple(it.id, it.name, it.isFolder) }
+            )
+        }
+        val fromDisk = cloudListingDiskCache.tryLoad(treeRootId)
+        if (PreferOnlineUiCache.shouldPaintCacheBeforeOnline(fromDisk.isNotEmpty())) {
+            return CloudFolderTree.buildFolderNodesFromListingRows(
+                fromDisk
+                    .filter { !isDeletedRemoteId(it.id) }
+                    .map { Triple(it.id, it.name, it.isFolder) }
+            )
+        }
+        if (listedFolderId.equals(treeRootId, ignoreCase = true) &&
+            _state.value.cloudItems.isNotEmpty()
+        ) {
+            return CloudFolderTree.buildFolderNodesFromListingRows(
+                _state.value.cloudItems
+                    .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                    .map { Triple(it.id, it.name, it.isFolder) }
+            )
+        }
+        return emptyList()
+    }
+
+    /**
+     * Pin tree root from breadcrumb (same pick as refreshFolderTree) so Soft Ready seed
+     * can paint before GetEntities. Does not clear last-good kids (CTD1).
+     */
+    private fun ensureFolderTreeChromeForSeed() {
+        val listed = currentFolderId
+        if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) return
+        val crumbMeta = _state.value.breadcrumb.map { pair ->
+            val id = pair.first
+            val code = if (id.equals(cloudRootId, ignoreCase = true)) {
+                CloudCodes.CLOUD_ROOT
+            } else {
+                folderTreeCodes[id.lowercase()]
+            }
+            id to code
+        }
+        val rootId = CloudFolderTree.resolveFoldersTreeRootId(
+            crumbMeta,
+            photosLibraryId,
+            cloudRootId,
+            CloudVirtualNodes::isVirtual
+        ) ?: return
+        folderTreeRootId = rootId
+        val crumbName = _state.value.breadcrumb.firstOrNull { pair ->
+            pair.first.equals(rootId, ignoreCase = true)
+        }?.second
+        folderTreeNames[rootId] = crumbName
+            ?: if (
+                photosLibraryId != null &&
+                rootId.equals(photosLibraryId, ignoreCase = true)
+            ) {
+                ShareSheetCloudStrings.photos(uiLang())
+            } else {
+                "Cloud"
+            }
+        if (rootId.equals(cloudRootId, ignoreCase = true)
+            || knownCloudRootIds.any { it.equals(rootId, ignoreCase = true) }
+        ) {
+            folderTreeCodes[rootId.lowercase()] = CloudCodes.CLOUD_ROOT
+        }
+        folderTreeExpanded.add(rootId)
+    }
+
+    private fun applyFolderTreeSeedNodes(root: String, fromItems: List<CloudFolderTree.Node>) {
+        var priorKids = folderTreeChildren.entries
+            .firstOrNull { it.key.equals(root, ignoreCase = true) }
+            ?.value
+        if (priorKids != null &&
+            priorKids.any { CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+        ) {
+            priorKids = priorKids.filter { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+        }
+        val folderKids = CloudFolderTree.mergeStackedFolderRoots(
+            fromItems,
+            priorKids,
+            root,
+            knownCloudRootIds
+        )
+        if (folderKids.isEmpty()) return
+        if (folderTreeLoaded.any { it.equals(root, ignoreCase = true) } &&
+            priorKids != null &&
+            priorKids.isNotEmpty() &&
+            priorKids.map { it.id.lowercase() }.sorted() ==
+            folderKids.map { it.id.lowercase() }.sorted()
+        ) {
+            return
+        }
+        for (n in folderKids) {
+            folderTreeNames[n.id] = n.name
+            folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+        }
+        folderTreeChildren[root] = folderKids
+        // Soft Ready / disk seed is provisional — do not mark Loaded so refresh still fetches.
+        folderTreeLoaded.removeAll { it.equals(root, ignoreCase = true) }
+        folderTreeLoading.removeAll { it.equals(root, ignoreCase = true) }
+        folderTreeExpanded.add(root)
+        folderTreeFolderCount = maxOf(
+            folderTreeFolderCount,
+            folderKids.count { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+        )
+        rebuildFolderTreeRows()
+    }
+
     private fun refreshFolderTree() {
         folderTreeRefreshJob?.cancel()
         folderTreeExpandJob?.cancel()
@@ -2976,12 +3188,52 @@ class MainViewModel @Inject constructor(
             folderKids.add(CloudFolderTree.Node(e.id, name))
             folderTreeFolderCount++
         }
+        // E9g / AT-CTV1: empty My Cloud GetEntities → merge mapping Soft Ready orphans so
+        // Folders tree paints while Locations strip already shows maps.
+        var mergedKids: List<CloudFolderTree.Node> = folderKids
+        val omitWrapper = CloudFolderTree.omitBrowseParentWrapper(
+            treeRootId = parentId,
+            myCloudRootId = cloudRootId,
+            treeRootIsCloudRoot = parentId.equals(cloudRootId, ignoreCase = true) ||
+                knownCloudRootIds.any { it.equals(parentId, ignoreCase = true) },
+            knownCloudRootIds = knownCloudRootIds,
+            treeRootName = folderTreeNames.entries
+                .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
+                ?.value
+        )
+        if (omitWrapper) {
+            val mapSeed = CloudFolderTree.buildFolderNodesFromListingRows(
+                softReadyCloudItems(parentId)
+                    .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                    .map { Triple(it.id, it.name, it.isFolder) }
+            )
+            mergedKids = CloudFolderTree.mergeStackedFolderRoots(
+                folderKids,
+                mapSeed,
+                parentId,
+                knownCloudRootIds
+            )
+            for (n in mergedKids) {
+                folderTreeNames[n.id] = n.name
+                folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+            }
+        }
         // CTD1: empty GetEntities mid Soft Ready/Sync must not blank E9g → collapse Folders panel.
-        var kept = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorKids, folderKids)
-        if (kept !== folderKids) {
+        // Drop CTS1 Loading placeholder from prior so Soft Ready / Api can replace it.
+        val priorReal = priorKids
+            ?.filter { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+        var kept = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorReal, mergedKids)
+        if (kept !== mergedKids && kept !== folderKids) {
             // Kept prior real kids — undo count bumps from this empty/partial pass.
             folderTreeFolderCount =
                 (folderTreeFolderCount - folderKids.size).coerceAtLeast(0)
+        } else if (mergedKids !== folderKids) {
+            val added = (mergedKids.size - folderKids.size).coerceAtLeast(0)
+            if (added > 0) {
+                folderTreeFolderCount =
+                    (folderTreeFolderCount + added)
+                        .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
+            }
         }
         // CTV1: under a mapping, union local-disk/SAF folders + presence.
         val beforeMergeCount = kept.size

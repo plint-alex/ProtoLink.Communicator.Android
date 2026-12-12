@@ -511,4 +511,55 @@ class CloudFolderTreeTest {
         assertThat(next).isSameInstanceAs(incoming)
         assertThat(next.none { it.id.equals(softOnly, ignoreCase = true) }).isTrue()
     }
+
+    @Test
+    fun shouldSeedFolderTreeAsap_cts1_emptyOrLoadingOnly() {
+        assertThat(CloudFolderTree.shouldSeedFolderTreeAsap(null)).isTrue()
+        assertThat(CloudFolderTree.shouldSeedFolderTreeAsap(emptyList())).isTrue()
+        assertThat(
+            CloudFolderTree.shouldSeedFolderTreeAsap(
+                listOf(CloudFolderTree.STARTUP_LOADING_PLACEHOLDER_ID)
+            )
+        ).isTrue()
+        val notes = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        assertThat(CloudFolderTree.shouldSeedFolderTreeAsap(listOf(notes))).isFalse()
+        assertThat(
+            CloudFolderTree.shouldSeedFolderTreeAsap(
+                listOf(CloudFolderTree.STARTUP_LOADING_PLACEHOLDER_ID, notes)
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun buildFolderNodesFromListingRows_andMergeStacked_ctv1Seed() {
+        val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val notes = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val atmap = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val fromMaps = CloudFolderTree.buildFolderNodesFromListingRows(
+            listOf(
+                Triple(notes, "ProtoLinkNotes", true),
+                Triple(atmap, "ATMAP3existingtest", true),
+                Triple("ffffffff-ffff-4fff-8fff-ffffffffffff", "skip.txt", false)
+            )
+        )
+        assertThat(fromMaps.map { it.name })
+            .containsExactly("ATMAP3existingtest", "ProtoLinkNotes")
+            .inOrder()
+        val merged = CloudFolderTree.mergeStackedFolderRoots(
+            emptyList(),
+            fromMaps,
+            myCloud,
+            setOf(myCloud)
+        )
+        assertThat(merged).hasSize(2)
+        val rows = CloudFolderTree.projectVisibleStackedChildren(
+            browseParentId = myCloud,
+            childrenByParent = mapOf(myCloud to merged),
+            expandedIds = setOf(myCloud),
+            loadedParentIds = emptySet(),
+            selectedId = null
+        )
+        assertThat(rows.map { it.id }).containsExactly(atmap, notes).inOrder()
+        assertThat(rows.all { it.canExpand }).isTrue()
+    }
 }

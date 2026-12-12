@@ -11,6 +11,16 @@ object CloudFolderTree {
     const val DEFAULT_MAX_FOLDERS = 200
     const val DEFAULT_MAX_DEPTH = 12
 
+    /**
+     * CTS1: temporary depth-0 row under E9g My Cloud when Soft Ready / disk / mappings
+     * have not yet painted real folder kids (explicit Loading chrome — never silent blank).
+     * Stable id matches Win [StartupLoadingPlaceholderId].
+     */
+    const val STARTUP_LOADING_PLACEHOLDER_ID = "00000000-0000-4000-8000-00000000c751"
+
+    fun isStartupLoadingPlaceholder(id: String?): Boolean =
+        !id.isNullOrBlank() && id.equals(STARTUP_LOADING_PLACEHOLDER_ID, ignoreCase = true)
+
     data class Node(val id: String, val name: String)
 
     data class FlatRow(
@@ -267,6 +277,79 @@ object CloudFolderTree {
         val prior = priorKids.orEmpty()
         if (prior.any { it.id.isNotBlank() }) return prior
         return incoming
+    }
+
+    /**
+     * E9g Drive-twin / Soft Ready seed: union folder kids into the canonical browse-parent
+     * stacked list. Skips empty ids, browse parent, known CloudRoot ids, duplicates, and
+     * CTS1 Loading placeholder. Win [MergeStackedFolderRoots].
+     */
+    fun mergeStackedFolderRoots(
+        canonicalKids: List<Node>?,
+        twinOrphanKids: Iterable<Node>?,
+        browseParentId: String,
+        knownCloudRootIds: Collection<String>? = null
+    ): List<Node> {
+        if (browseParentId.isBlank()) return emptyList()
+        val merged = ArrayList<Node>()
+        val seen = linkedSetOf<String>()
+        fun tryAdd(n: Node) {
+            if (n.id.isBlank() || n.id.equals(browseParentId, ignoreCase = true)) return
+            if (isStartupLoadingPlaceholder(n.id)) return
+            if (knownCloudRootIds?.any { it.equals(n.id, ignoreCase = true) } == true) return
+            val key = n.id.lowercase()
+            if (!seen.add(key)) return
+            merged.add(n)
+        }
+        canonicalKids?.forEach(::tryAdd)
+        twinOrphanKids?.forEach(::tryAdd)
+        return merged.sortedWith(
+            compareBy({ it.name.lowercase() }, { it.id.lowercase() })
+        )
+    }
+
+    /**
+     * CTS1: folder Nodes for ASAP Folders paint from listing / Soft Ready rows (folders only).
+     */
+    fun buildFolderNodesFromListingRows(
+        rows: Iterable<Triple<String, String, Boolean>>
+    ): List<Node> {
+        val nodes = ArrayList<Node>()
+        val seen = linkedSetOf<String>()
+        for ((id, name, isFolder) in rows) {
+            if (!isFolder || id.isBlank() || isStartupLoadingPlaceholder(id)) continue
+            val key = id.lowercase()
+            if (!seen.add(key)) continue
+            val label = name.trim().ifBlank { id.replace("-", "").take(8) }
+            nodes.add(Node(id, label))
+        }
+        return nodes.sortedWith(
+            compareBy({ it.name.lowercase() }, { it.id.lowercase() })
+        )
+    }
+
+    /** True when visible rows are only the CTS1 Loading placeholder (no real folders yet). */
+    fun isOnlyStartupLoadingChrome(visibleIds: Iterable<String>?): Boolean {
+        if (visibleIds == null) return false
+        var any = false
+        for (id in visibleIds) {
+            any = true
+            if (!isStartupLoadingPlaceholder(id)) return false
+        }
+        return any
+    }
+
+    /**
+     * CTF1 / CTS1: Soft Ready / disk / mappings may seed the Folders tree only when chrome is
+     * empty or Loading-only. Re-seeding after real rows already painted injects mapping Soft
+     * Ready orphans that Api Refresh then drops — appear→disappear flicker on click.
+     */
+    fun shouldSeedFolderTreeAsap(visibleIds: Iterable<String>?): Boolean {
+        if (visibleIds == null) return true
+        for (id in visibleIds) {
+            if (!isStartupLoadingPlaceholder(id)) return false
+        }
+        return true // empty or Loading-only
     }
 
     /**

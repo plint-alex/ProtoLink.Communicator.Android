@@ -255,6 +255,57 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun buildSoftReadyRowsFromMappings_cloudRootPaintsMappedFolders() {
+        // AT-CTV1 Android: empty My Cloud GetEntities must Soft Ready map kids (Locations already show).
+        val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val notes = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val atmap = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val rows = CloudInteractiveListing.buildSoftReadyRowsFromMappings(
+            folderRemoteId = myCloud,
+            mappings = listOf(notes to "ProtoLinkNotes", atmap to "ATMAP3existingtest"),
+            knownCloudRootIds = setOf(myCloud),
+            maxRows = CloudInteractiveListing.MAX_ROWS,
+            myCloudRootId = myCloud,
+            folderCode = "CloudRoot"
+        )
+        assertThat(rows.map { it.name }).containsExactly("ATMAP3existingtest", "ProtoLinkNotes").inOrder()
+        assertThat(rows.all { it.isFolder }).isTrue()
+        assertThat(
+            CloudInteractiveListing.buildSoftReadyRowsFromMappings(
+                folderRemoteId = notes,
+                mappings = listOf(notes to "ProtoLinkNotes"),
+                knownCloudRootIds = setOf(myCloud),
+                maxRows = 80,
+                myCloudRootId = myCloud
+            )
+        ).isEmpty()
+    }
+
+    @Test
+    fun isCloudRootForMappingSoftReady_myCloudAndKnown() {
+        val my = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        assertThat(
+            CloudInteractiveListing.isCloudRootForMappingSoftReady(my, setOf(my), my, null)
+        ).isTrue()
+        assertThat(
+            CloudInteractiveListing.isCloudRootForMappingSoftReady(
+                "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                setOf(my),
+                my,
+                null
+            )
+        ).isFalse()
+        assertThat(
+            CloudInteractiveListing.isCloudRootForMappingSoftReady(
+                "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                emptySet(),
+                null,
+                "CloudRoot"
+            )
+        ).isTrue()
+    }
+
+    @Test
     fun shouldApplyListingResult_rejectsStaleOrNavigatedAway() {
         assertThat(
             CloudInteractiveListing.shouldApplyListingResult(1, 2, "898", "898")

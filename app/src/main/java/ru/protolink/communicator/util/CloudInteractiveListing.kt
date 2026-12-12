@@ -168,6 +168,68 @@ object CloudInteractiveListing {
             .toList()
     }
 
+    /**
+     * CloudRoot for mapping Soft Ready: known set, My Cloud id, or legacy Code=CloudRoot.
+     * Win [IsCloudRootForMappingSoftReady] — known-only missed LastOpen Soft Ready when
+     * kind-parent discover timed out under AutoPush.
+     */
+    fun isCloudRootForMappingSoftReady(
+        folderRemoteId: String,
+        knownCloudRootIds: Collection<String>?,
+        myCloudRootId: String? = null,
+        folderCode: String? = null
+    ): Boolean {
+        if (folderRemoteId.isBlank()) return false
+        if (!myCloudRootId.isNullOrBlank() &&
+            myCloudRootId.equals(folderRemoteId, ignoreCase = true)
+        ) {
+            return true
+        }
+        if (CloudEntityClassify.isCloudRootCode(folderCode)) return true
+        return knownCloudRootIds?.any { it.equals(folderRemoteId, ignoreCase = true) } == true
+    }
+
+    /**
+     * Soft Ready when sync-meta is empty under a CloudRoot: paint mapped folders so My Cloud
+     * Soft Ready is not sticky-empty while Locations strip still shows maps
+     * (Win [BuildSoftReadyRowsFromMappings] / AT-CTV1 Android empty-tree under QS1).
+     */
+    fun buildSoftReadyRowsFromMappings(
+        folderRemoteId: String,
+        mappings: Iterable<Pair<String, String>>,
+        knownCloudRootIds: Collection<String>?,
+        maxRows: Int,
+        myCloudRootId: String? = null,
+        folderCode: String? = null
+    ): List<SoftReadyRow> {
+        if (folderRemoteId.isBlank() || maxRows < 1) return emptyList()
+        if (!isCloudRootForMappingSoftReady(
+                folderRemoteId,
+                knownCloudRootIds,
+                myCloudRootId,
+                folderCode
+            )
+        ) {
+            return emptyList()
+        }
+        return mappings
+            .asSequence()
+            .filter { (id, _) ->
+                id.isNotBlank() && !id.equals(folderRemoteId, ignoreCase = true)
+            }
+            .map { (id, name) ->
+                SoftReadyRow(
+                    id = id,
+                    name = sanitizeFolderUiName(id, name),
+                    isFolder = true,
+                    updateTimeMillis = 0L
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+            .take(maxRows)
+            .toList()
+    }
+
     /** Win list order: folders first, then newer UpdateTime, then name. */
     fun <T> listingComparator(
         isFolder: (T) -> Boolean,
