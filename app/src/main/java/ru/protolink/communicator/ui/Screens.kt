@@ -124,6 +124,7 @@ import androidx.compose.material3.AlertDialog
 import ru.protolink.communicator.ui.share.ShareSheetScreen
 import ru.protolink.communicator.util.AuthShellGate
 import ru.protolink.communicator.util.CloudNarrowShell
+import ru.protolink.communicator.util.MessengerNarrowShell
 import ru.protolink.communicator.util.MapLocalFolderStrings
 import ru.protolink.communicator.util.MapLocalFolderUi
 import ru.protolink.communicator.util.NotesRootSettings
@@ -170,7 +171,9 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     val notesEditing = tab == AuthShellGate.QUICK_STORE_TAB && state.selectedNotePath != null
     val messengerInChat = tab == AuthShellGate.MESSENGER_TAB && state.selectedContact != null
     // STP1: bottom tabs/nav always stay visible (status text may hide when idle).
-    val hideTopBar = compactWidth && (messengerInChat || notesEditing)
+    // MBP1: Messenger keeps TopAppBar so ← can sit left of Settings (notes editor may still hide).
+    val hideTopBar = (compactWidth && notesEditing) ||
+        MessengerNarrowShell.shouldHideTopBarForMessenger()
     val context = LocalContext.current
     val activity = context as? androidx.activity.ComponentActivity
     val appScope = rememberCoroutineScope()
@@ -446,6 +449,12 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                         // disabled button made three-way Sync taps no-ops under Cloud loaded.
                         IconButton(onClick = { vm.syncNow() }) {
                             Icon(Icons.Default.Sync, "Sync")
+                        }
+                        // MBP1: ← left of Settings when chat list is off-screen (narrow open conversation).
+                        if (MessengerNarrowShell.shouldShowShellBack(compactWidth, messengerInChat)) {
+                            IconButton(onClick = { vm.clearSelectedContact() }) {
+                                Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                            }
                         }
                         IconButton(onClick = { vm.toggleSettings(true) }) { Icon(Icons.Default.Settings, "Settings") }
                     }
@@ -2209,8 +2218,6 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
                     }
                 },
                 onCancelEdit = { vm.cancelEditMessage() },
-                onBack = { vm.clearSelectedContact() },
-                showBack = true,
                 api = vm.protoLinkApi,
                 publicSiteBaseUrl = state.settings.publicSiteBaseUrl,
                 modifier = Modifier.fillMaxSize()
@@ -2250,8 +2257,6 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
                     }
                 },
                 onCancelEdit = { vm.cancelEditMessage() },
-                onBack = { vm.clearSelectedContact() },
-                showBack = false,
                 api = vm.protoLinkApi,
                 publicSiteBaseUrl = state.settings.publicSiteBaseUrl,
                 modifier = Modifier.weight(0.62f)
@@ -2541,8 +2546,6 @@ private fun MessengerChatPane(
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onCancelEdit: () -> Unit,
-    onBack: () -> Unit,
-    showBack: Boolean,
     api: ru.protolink.communicator.data.api.ProtoLinkApi,
     publicSiteBaseUrl: String,
     modifier: Modifier = Modifier
@@ -2644,6 +2647,7 @@ private fun MessengerChatPane(
     }
 
     Column(modifier.fillMaxSize().background(TgChatBg)) {
+        // MBP1: ← Back lives in TopAppBar left of Settings, not chat-header chrome.
         Row(
             Modifier
                 .fillMaxWidth()
@@ -2651,13 +2655,7 @@ private fun MessengerChatPane(
                 .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (showBack) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
-            } else {
-                Spacer(Modifier.width(8.dp))
-            }
+            Spacer(Modifier.width(8.dp))
             if (contact != null) {
                 ContactAvatar(contact.displayName, size = 40.dp)
                 Spacer(Modifier.width(10.dp))
