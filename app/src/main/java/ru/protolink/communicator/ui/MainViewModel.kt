@@ -102,6 +102,7 @@ import androidx.core.content.FileProvider
 import ru.protolink.communicator.util.NoteRemoteIdResolver
 import ru.protolink.communicator.util.NotesDeleteNavigate
 import ru.protolink.communicator.util.NotesRootSettings
+import ru.protolink.communicator.util.QuickStoreLocalRootIds
 import ru.protolink.communicator.util.NotesTreeCreateVisibility
 import ru.protolink.communicator.util.NotesTreeShare
 import ru.protolink.communicator.util.PhotosLibrary
@@ -1792,20 +1793,43 @@ class MainViewModel @Inject constructor(
             applyQuickStoreNotesHidden()
             return
         }
-        val mirror = resolveListedFolderMirror(folderId, s.breadcrumb, mappingStore.load())
-        if (mirror == null || mirror.rootUri.isBlank()) {
-            applyQuickStoreNotesHidden()
-            return
-        }
-        val treeUri = Uri.parse(mirror.rootUri)
-        val folderDocId = runCatching {
-            if (mirror.relativePath.isBlank()) {
-                DocumentsContract.getTreeDocumentId(treeUri)
-            } else {
-                NotesTreeBuilder.folderDocumentId(treeUri, mirror.relativePath)
+        // QSL1: unmapped local-only browse uses SAF tree directly (no SyncMappings mirror).
+        val qslRef = localOnlyBrowseById[folderId]
+        val mirrorRootUri: String
+        val mirrorRel: String
+        val folderDocId: String
+        if (qslRef != null) {
+            mirrorRootUri = qslRef.treeUri
+            mirrorRel = ""
+            val treeUriQ = Uri.parse(qslRef.treeUri)
+            folderDocId = qslRef.documentId
+                ?: runCatching { DocumentsContract.getTreeDocumentId(treeUriQ) }.getOrNull()
+                ?: run {
+                    applyQuickStoreNotesHidden()
+                    return
+                }
+        } else {
+            val mirror = resolveListedFolderMirror(folderId, s.breadcrumb, mappingStore.load())
+            if (mirror == null || mirror.rootUri.isBlank()) {
+                applyQuickStoreNotesHidden()
+                return
             }
-        }.getOrNull()
-        if (folderDocId.isNullOrBlank()) {
+            mirrorRootUri = mirror.rootUri
+            mirrorRel = mirror.relativePath
+            val treeUriM = Uri.parse(mirror.rootUri)
+            folderDocId = runCatching {
+                if (mirror.relativePath.isBlank()) {
+                    DocumentsContract.getTreeDocumentId(treeUriM)
+                } else {
+                    NotesTreeBuilder.folderDocumentId(treeUriM, mirror.relativePath)
+                }
+            }.getOrNull() ?: run {
+                applyQuickStoreNotesHidden()
+                return
+            }
+        }
+        val treeUri = Uri.parse(mirrorRootUri)
+        if (folderDocId.isBlank()) {
             applyQuickStoreNotesHidden()
             return
         }
@@ -1837,7 +1861,7 @@ class MainViewModel @Inject constructor(
             it.copy(
                 quickStoreNotesMode = mode,
                 quickStoreNotesTreeUri = if (QuickStoreNotesPaneVisibility.showNotesPane(mode)) {
-                    mirror.rootUri
+                    mirrorRootUri
                 } else {
                     null
                 }
@@ -1848,8 +1872,8 @@ class MainViewModel @Inject constructor(
                 ?: open?.name
                 ?: "Note"
             openQuickStoreNotesFolder(
-                treeUriStr = mirror.rootUri,
-                relativePath = mirror.relativePath,
+                treeUriStr = mirrorRootUri,
+                relativePath = mirrorRel,
                 folderName = folderName,
                 safDocumentId = folderDocId
             )
@@ -2518,6 +2542,11 @@ class MainViewModel @Inject constructor(
 
     /** Open Cloud folder or file row (AT-PC3/PC4 entity open; anti-SAP). */
     fun openCloudFolder(item: CloudItem) {
+        // QSL1: unmapped local-only browse — no Api / SyncEngine.
+        if (QuickStoreLocalRootIds.isLocalBrowseId(item.id) && item.isFolder) {
+            openLocalOnlyBrowse(item.id, item.name)
+            return
+        }
         // Recent rows are not children of the virtual folder — open via real Cloud path.
         if (currentFolderId.equals(CloudVirtualNodes.RECENT_ID, ignoreCase = true)) {
             openRecentItem(item)
@@ -8752,6 +8781,93 @@ class MainViewModel @Inject constructor(
         val s = NotesRootSettings.write(cur, roots, norm)
         applyNotesRootSettings(s, clearSelection = true)
         refreshNotesTree()
+        // QSL1: Add local = NotesRootSettings only — open Explorer-like browse (no SyncMappings).
+        openLocalOnlyRoot(norm)
+    }
+
+    /**
+     * QSL1: browse an unmapped Notes SAF tree as Quick store contents (no Map / SyncEngine).
+     * Presence stays Unknown (AT-QSL1-7).
+     */
+    fun openLocalOnlyRoot(treeUriStr: String) {
+        val norm = NotesRootSettings.tryNormalize(treeUriStr) ?: return
+        val treeUri = runCatching { Uri.parse(norm) }.getOrNull() ?: return
+        val name = MapLocalFolderStrings.suggestedFolderNameFromUri(norm)
+        val rootId = QuickStoreLocalRootIds.rootId(norm)
+        localOnlyBrowseById[rootId] = LocalOnlyBrowseRef(norm, null)
+        val crumbs = listOf(rootId to name)
+        val items = listLocalOnlyChildren(norm, parentDocumentId = null, rootUri = norm)
+        _state.update {
+            it.copy(
+                breadcrumb = crumbs,
+                cloudItems = items,
+                cloudOpenFile = null,
+                status = MapLocalFolderStrings.addLocalOnlyStatus(uiLang(), name),
+                preferCloudTabNonce = it.preferCloudTabNonce + 1
+            )
+        }
+        refreshQuickStoreNotesPane()
+    }
+
+    fun openLocalOnlyBrowse(folderId: String, name: String) {
+        val ref = localOnlyBrowseById[folderId] ?: return
+        val items = listLocalOnlyChildren(ref.treeUri, ref.documentId, rootUri = ref.treeUri)
+        val leafName = name.ifBlank {
+            MapLocalFolderStrings.suggestedFolderNameFromUri(ref.treeUri)
+        }
+        _state.update { st ->
+            val crumbs = st.breadcrumb.toMutableList()
+            if (crumbs.none { it.first.equals(folderId, ignoreCase = true) }) {
+                crumbs.add(folderId to leafName)
+            } else {
+                // Truncate to this folder when navigating within local-only trail.
+                val idx = crumbs.indexOfFirst { it.first.equals(folderId, ignoreCase = true) }
+                if (idx >= 0) {
+                    while (crumbs.size > idx + 1) crumbs.removeAt(crumbs.lastIndex)
+                }
+            }
+            st.copy(
+                breadcrumb = crumbs,
+                cloudItems = items,
+                cloudOpenFile = null,
+                status = "Ready"
+            )
+        }
+        refreshQuickStoreNotesPane()
+    }
+
+    private data class LocalOnlyBrowseRef(val treeUri: String, val documentId: String?)
+
+    private val localOnlyBrowseById = mutableMapOf<String, LocalOnlyBrowseRef>()
+
+    private fun listLocalOnlyChildren(
+        treeUriStr: String,
+        parentDocumentId: String?,
+        rootUri: String
+    ): List<CloudItem> {
+        val treeUri = runCatching { Uri.parse(treeUriStr) }.getOrNull() ?: return emptyList()
+        val entries = try {
+            SafTreeLister.listChildren(appContext, treeUri, parentDocumentId)
+        } catch (e: Exception) {
+            Log.w("ProtoLinkCloud", "QSL1 listLocalOnly soft-fail: ${e.message}")
+            emptyList()
+        }
+        return entries.map { entry ->
+            val id = QuickStoreLocalRootIds.childId(rootUri, entry.documentId)
+            localOnlyBrowseById[id] = LocalOnlyBrowseRef(treeUriStr, entry.documentId)
+            CloudItem(
+                id = id,
+                name = entry.name,
+                isFolder = entry.isDirectory,
+                presence = CloudInteractiveListing.CloudPresenceKind.Unknown,
+                isLocalProvisional = false,
+                mimeType = if (entry.isDirectory) null else null,
+                sizeDisplay = entry.sizeBytes?.let { bytes ->
+                    if (bytes < 1024) "$bytes B" else "${bytes / 1024} KB"
+                } ?: "—",
+                localRelativePath = entry.documentId
+            )
+        }
     }
 
     fun selectNotesRoot(uri: String, editorHtml: String? = null) {

@@ -109,4 +109,38 @@ class MapLocalFolderUiTest {
         assertThat(MapLocalFolderStrings.hubCta("ru")).contains("облако")
         assertThat(MapLocalFolderStrings.notesNudgeText("en-US")).contains("Add this folder to Cloud")
     }
+
+    @Test
+    fun addLocalCta_visibleUnsigned_hiddenOnShared() {
+        assertThat(
+            MapLocalFolderUi.showAddLocalCta(
+                currentFolderId = myCloud,
+                breadcrumbIds = listOf(myCloud),
+                shareRootCanWrite = emptyMap()
+            )
+        ).isTrue()
+        assertThat(
+            MapLocalFolderUi.showAddLocalCta(
+                currentFolderId = CloudVirtualNodes.SHARED_WITH_ME_ID,
+                breadcrumbIds = listOf(CloudVirtualNodes.SHARED_WITH_ME_ID),
+                shareRootCanWrite = emptyMap()
+            )
+        ).isFalse()
+        assertThat(
+            MapLocalFolderUi.showHubCta(
+                authenticated = false,
+                currentFolderId = myCloud,
+                breadcrumbIds = listOf(myCloud),
+                mappedFolderIds = emptySet(),
+                shareRootCanWrite = emptyMap()
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun addLocalOnly_strings_differ_from_map() {
+        assertThat(MapLocalFolderStrings.addLocalOnlyCta("en")).isEqualTo("Add local folder…")
+        assertThat(MapLocalFolderStrings.addLocalOnlyCta("en")).doesNotContain("Cloud")
+        assertThat(MapLocalFolderStrings.hubCta("en")).contains("Cloud")
+    }
 }

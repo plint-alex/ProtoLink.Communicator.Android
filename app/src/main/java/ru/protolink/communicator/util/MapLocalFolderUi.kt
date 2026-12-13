@@ -4,6 +4,22 @@ package ru.protolink.communicator.util
  * Pure visibility rules for E6 hub CTA (AT-MAP-1 / AT-MAP-5).
  */
 object MapLocalFolderUi {
+    /** QSL1: Add local (unsigned OK) — hide Shared browse-only only. */
+    fun showAddLocalCta(
+        currentFolderId: String?,
+        breadcrumbIds: Iterable<String>,
+        shareRootCanWrite: Map<String, Boolean>
+    ): Boolean {
+        if (currentFolderId.isNullOrBlank()) return true
+        if (currentFolderId.equals(CloudVirtualNodes.SHARED_WITH_ME_ID, ignoreCase = true)) return false
+        if (currentFolderId.equals(CloudVirtualNodes.RECENT_ID, ignoreCase = true)) return false
+        if (CloudSharedScope.showSharedBrowseOnlyHint(currentFolderId, breadcrumbIds, shareRootCanWrite)) {
+            return false
+        }
+        return true
+    }
+
+    /** E6 Map hub CTA — auth required (AT-MAP-1 / AT-MAP-5). */
     fun showHubCta(
         authenticated: Boolean,
         currentFolderId: String?,

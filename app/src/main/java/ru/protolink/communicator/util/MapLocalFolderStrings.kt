@@ -7,6 +7,14 @@ package ru.protolink.communicator.util
 object MapLocalFolderStrings {
     fun isRussian(lang: String?): Boolean = ShareSheetCloudStrings.isRussian(lang)
 
+    /** QSL1: primary Add — local-only root (no Cloud / Sync). */
+    fun addLocalOnlyCta(lang: String?): String =
+        if (isRussian(lang)) "Добавить локальную папку…" else "Add local folder…"
+
+    fun addLocalOnlyStatus(lang: String?, name: String): String =
+        if (isRussian(lang)) "Добавлена локальная папка: $name" else "Added local folder: $name"
+
+    /** E6 Map hub CTA — explicit Map to Cloud (not QSL1 Add). */
     fun hubCta(lang: String?): String =
         if (isRussian(lang)) "Добавить локальную папку в облако…" else "Add local folder to Cloud…"
 

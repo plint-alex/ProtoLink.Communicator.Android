@@ -914,6 +914,15 @@ fun CloudScreen(
         onNotesWebViewChanged(web)
     }
     var wizardLocalUri by remember { mutableStateOf<String?>(null) }
+    val pickTreeForAddLocalOnly = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            // QSL1: Add local = NotesRootSettings only (addNotesRoot → openLocalOnlyRoot).
+            vm.addNotesRoot(uri.toString())
+        }
+    }
     val pickTreeForCurrentMap = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             context.contentResolver.takePersistableUriPermission(
@@ -1020,7 +1029,12 @@ fun CloudScreen(
         crumbIds,
         state.shareRootCanWrite
     )
-    val showAddLocalCta = MapLocalFolderUi.showHubCta(
+    val showAddLocalOnlyCta = MapLocalFolderUi.showAddLocalCta(
+        currentId,
+        crumbIds,
+        state.shareRootCanWrite
+    )
+    val showMapLocalCta = MapLocalFolderUi.showHubCta(
         state.authenticated,
         currentId,
         crumbIds,
@@ -1247,14 +1261,26 @@ fun CloudScreen(
 
         Divider(color = igBorder, thickness = 0.5.dp)
 
-        if (showAddLocalCta) {
+        if (showAddLocalOnlyCta) {
+            TextButton(
+                onClick = { pickTreeForAddLocalOnly.launch(null) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(MapLocalFolderStrings.addLocalOnlyCta(lang))
+            }
+        }
+        if (showMapLocalCta) {
             TextButton(
                 onClick = { vm.requestAddLocalFolderWizard() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Icon(Icons.Default.CreateNewFolder, null, Modifier.size(18.dp))
+                Icon(Icons.Default.Cloud, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(MapLocalFolderStrings.hubCta(lang))
             }
