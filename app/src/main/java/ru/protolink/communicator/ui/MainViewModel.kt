@@ -102,6 +102,7 @@ import androidx.core.content.FileProvider
 import ru.protolink.communicator.util.NoteRemoteIdResolver
 import ru.protolink.communicator.util.NotesDeleteNavigate
 import ru.protolink.communicator.util.NotesRootSettings
+import ru.protolink.communicator.util.LocalUriCoverage
 import ru.protolink.communicator.util.QuickStoreLocalRootIds
 import ru.protolink.communicator.util.NotesTreeCreateVisibility
 import ru.protolink.communicator.util.NotesTreeShare
@@ -3181,6 +3182,25 @@ class MainViewModel @Inject constructor(
                         .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
             }
             folderTreeChildren[parentId] = keptLocal
+            folderTreeLoaded.add(parentId)
+            return
+        }
+
+        // QSR1: synthetic browse hub — all configured Notes roots as stacked siblings (no Api).
+        if (QuickStoreLocalRootIds.isBrowseHubId(parentId)) {
+            val hubKids = buildConfiguredLocalRootItems(priorKids?.map { it.id })
+                .map { CloudFolderTree.Node(it.id, it.name) }
+            val keptHub = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorKids, hubKids)
+            for (n in keptHub) {
+                folderTreeNames[n.id] = n.name
+                folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+            }
+            if (hubKids.isNotEmpty() && keptHub !== priorKids) {
+                folderTreeFolderCount =
+                    (folderTreeFolderCount + hubKids.size)
+                        .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
+            }
+            folderTreeChildren[parentId] = keptHub
             folderTreeLoaded.add(parentId)
             return
         }
@@ -8778,33 +8798,53 @@ class MainViewModel @Inject constructor(
     }
 
     /**
-     * QSN1 / QSL1: unmapped Notes SAF roots for ASAP Folders + My Cloud listing inject.
-     * Settings + mappings only — no status/Api await.
+     * QSR1 / QSN1: all configured Notes SAF roots for ASAP Folders + My Cloud listing inject.
+     * Settings only — no status/Api await. Skips Notes paths already represented by a mapped cloud id.
      */
-    private fun buildUnmappedLocalRootItems(): List<CloudItem> {
+    private fun buildConfiguredLocalRootItems(
+        alreadyPresentIds: Collection<String>? = null
+    ): List<CloudItem> {
         val settings = _state.value.settings
-        val unmapped = QuickStoreLocalRootIds.unmappedRoots(
-            NotesRootSettings.resolveRoots(settings),
-            mappingStore.load().map { it.localPath }
-        )
-        return unmapped.map { uri ->
+        val configured = QuickStoreLocalRootIds.configuredRoots(NotesRootSettings.resolveRoots(settings))
+        val present = alreadyPresentIds?.mapTo(HashSet()) { it.lowercase() } ?: HashSet()
+        val mappings = mappingStore.load()
+        val result = ArrayList<CloudItem>()
+        for (uri in configured) {
+            if (notesRootAlreadyRepresentedByMapping(uri, present, mappings)) continue
             val id = QuickStoreLocalRootIds.rootId(uri)
+            if (!present.add(id.lowercase())) continue
             val name = MapLocalFolderStrings.suggestedFolderNameFromUri(uri)
             localOnlyBrowseById[id] = LocalOnlyBrowseRef(uri, null)
-            CloudItem(
-                id = id,
-                name = name,
-                isFolder = true,
-                typeLabel = "Folder",
-                sizeDisplay = "—",
-                presence = CloudInteractiveListing.CloudPresenceKind.Unknown,
-                isLocalProvisional = false,
-                localRelativePath = null
+            result.add(
+                CloudItem(
+                    id = id,
+                    name = name,
+                    isFolder = true,
+                    typeLabel = "Folder",
+                    sizeDisplay = "—",
+                    presence = CloudInteractiveListing.CloudPresenceKind.Unknown,
+                    isLocalProvisional = false,
+                    localRelativePath = null
+                )
             )
         }
+        return result
+    }
+
+    private fun notesRootAlreadyRepresentedByMapping(
+        notesUri: String,
+        presentIds: Set<String>,
+        mappings: List<CloudSyncMappingDto>
+    ): Boolean {
+        for (m in mappings) {
+            if (m.cloudFolderId.isBlank() || !presentIds.contains(m.cloudFolderId.lowercase())) continue
+            if (LocalUriCoverage.isCoveredByAnyMappingRoot(notesUri, listOf(m.localPath))) return true
+        }
+        return false
     }
 
     private fun isMyCloudHubForQsn1(folderId: String): Boolean {
+        if (QuickStoreLocalRootIds.isBrowseHubId(folderId)) return true
         val my = cloudRootId
         if (!my.isNullOrBlank()) {
             return folderId.equals(my, ignoreCase = true)
@@ -8823,7 +8863,7 @@ class MainViewModel @Inject constructor(
 
     private fun appendUnmappedLocalRootItems(folderId: String, items: MutableList<CloudItem>) {
         if (!isMyCloudHubForQsn1(folderId)) return
-        val localRows = buildUnmappedLocalRootItems()
+        val localRows = buildConfiguredLocalRootItems(items.map { it.id })
         if (localRows.isEmpty()) return
         val existing = items.mapTo(HashSet()) { it.id.lowercase() }
         for (row in localRows) {
@@ -8835,18 +8875,19 @@ class MainViewModel @Inject constructor(
         parentId: String,
         folderKids: List<CloudFolderTree.Node>
     ): List<CloudFolderTree.Node> {
-        val omitWrapper = CloudFolderTree.omitBrowseParentWrapper(
-            treeRootId = parentId,
-            myCloudRootId = cloudRootId,
-            treeRootIsCloudRoot = parentId.equals(cloudRootId, ignoreCase = true) ||
-                knownCloudRootIds.any { it.equals(parentId, ignoreCase = true) },
-            knownCloudRootIds = knownCloudRootIds,
-            treeRootName = folderTreeNames.entries
-                .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
-                ?.value
-        )
+        val omitWrapper = QuickStoreLocalRootIds.isBrowseHubId(parentId) ||
+            CloudFolderTree.omitBrowseParentWrapper(
+                treeRootId = parentId,
+                myCloudRootId = cloudRootId,
+                treeRootIsCloudRoot = parentId.equals(cloudRootId, ignoreCase = true) ||
+                    knownCloudRootIds.any { it.equals(parentId, ignoreCase = true) },
+                knownCloudRootIds = knownCloudRootIds,
+                treeRootName = folderTreeNames.entries
+                    .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
+                    ?.value
+            )
         if (!omitWrapper) return folderKids
-        val localRows = buildUnmappedLocalRootItems()
+        val localRows = buildConfiguredLocalRootItems(folderKids.map { it.id })
         if (localRows.isEmpty()) return folderKids
         return CloudFolderTree.mergeAdditionalFolderRoots(
             folderKids,
@@ -8855,7 +8896,8 @@ class MainViewModel @Inject constructor(
     }
 
     /**
-     * QSL1: browse an unmapped Notes SAF tree as Quick store contents (no Map / SyncEngine).
+     * QSL1 / QSR1: browse a Notes SAF tree as Quick store contents (no Map / SyncEngine).
+     * Breadcrumb keeps a browse hub so all configured Notes roots paint as Folders siblings.
      * Presence stays Unknown (AT-QSL1-7).
      */
     fun openLocalOnlyRoot(treeUriStr: String) {
@@ -8864,7 +8906,15 @@ class MainViewModel @Inject constructor(
         val name = MapLocalFolderStrings.suggestedFolderNameFromUri(norm)
         val rootId = QuickStoreLocalRootIds.rootId(norm)
         localOnlyBrowseById[rootId] = LocalOnlyBrowseRef(norm, null)
-        val crumbs = listOf(rootId to name)
+        val hubId = cloudRootId?.takeIf { it.isNotBlank() } ?: QuickStoreLocalRootIds.BROWSE_HUB_ID
+        val hubName = when {
+            !cloudRootId.isNullOrBlank() && hubId.equals(cloudRootId, ignoreCase = true) ->
+                folderTreeNames.entries.firstOrNull { it.key.equals(hubId, ignoreCase = true) }?.value
+                    ?: "My Cloud"
+            else -> "Quick store"
+        }
+        folderTreeNames[hubId] = hubName
+        val crumbs = listOf(hubId to hubName, rootId to name)
         val items = listLocalOnlyChildren(norm, parentDocumentId = null, rootUri = norm)
         _state.update {
             it.copy(
@@ -8874,6 +8924,20 @@ class MainViewModel @Inject constructor(
                 status = MapLocalFolderStrings.addLocalOnlyStatus(uiLang(), name),
                 preferCloudTabNonce = it.preferCloudTabNonce + 1
             )
+        }
+        // QSR1: seed Folders tree from browse hub so all configured Notes roots paint as siblings.
+        ensureFolderTreeChromeForSeed()
+        val hubKids = buildConfiguredLocalRootItems()
+            .map { CloudFolderTree.Node(it.id, it.name) }
+        if (hubKids.isNotEmpty()) {
+            folderTreeChildren[hubId] = hubKids
+            folderTreeLoaded.add(hubId)
+            folderTreeExpanded.add(hubId)
+            for (n in hubKids) {
+                folderTreeNames[n.id] = n.name
+                // QSE1: do not auto-expand stacked Notes roots.
+            }
+            rebuildFolderTreeRows()
         }
         refreshQuickStoreNotesPane()
     }

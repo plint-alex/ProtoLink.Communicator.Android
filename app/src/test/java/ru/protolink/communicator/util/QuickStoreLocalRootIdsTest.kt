@@ -33,6 +33,22 @@ class QuickStoreLocalRootIdsTest {
     }
 
     @Test
+    fun configuredRoots_qsr1_includes_mapped_and_unmapped() {
+        val notesA = "content://com.android.externalstorage.documents/tree/primary%3ANotesA"
+        val notesB = "content://com.android.externalstorage.documents/tree/primary%3ANotesB"
+        val configured = QuickStoreLocalRootIds.configuredRoots(listOf(notesA, notesB, notesA))
+        assertThat(configured).hasSize(2)
+        assertThat(QuickStoreLocalRootIds.isBrowseHubId(QuickStoreLocalRootIds.BROWSE_HUB_ID)).isTrue()
+        assertThat(QuickStoreLocalRootIds.shouldSkipApiListing(QuickStoreLocalRootIds.BROWSE_HUB_ID)).isTrue()
+        assertThat(
+            CloudFolderTree.omitBrowseParentWrapper(
+                treeRootId = QuickStoreLocalRootIds.BROWSE_HUB_ID,
+                myCloudRootId = null
+            )
+        ).isTrue()
+    }
+
+    @Test
     fun mergeAdditionalFolderRoots_qsn1_notesJoinSoftReadySeed() {
         val mapId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         val notesUri = "content://com.android.externalstorage.documents/tree/primary%3AQsn1"

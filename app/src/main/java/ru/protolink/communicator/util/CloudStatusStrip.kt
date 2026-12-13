@@ -7,10 +7,18 @@ package ru.protolink.communicator.util
 object CloudStatusStrip {
     const val ReadyStatus = "Ready"
 
-    /** Quiet Ready / blank — strip must collapse (CSB3). */
+    /** Quiet Ready / blank / Notes-ready — strip must collapse (CSB3/NER1). */
     fun isQuietReadyStatus(status: String?): Boolean {
         val t = status?.trim().orEmpty()
-        return t.isEmpty() || t.equals(ReadyStatus, ignoreCase = true)
+        if (t.isEmpty() || t.equals(ReadyStatus, ignoreCase = true)) return true
+        // NER1: never paint quiet Notes-ready chrome (Notes always local-ready offline).
+        if (t.contains("Notes", ignoreCase = true)
+            && t.contains("ready", ignoreCase = true)
+            && t.length <= 40
+        ) {
+            return true
+        }
+        return false
     }
 
     /**

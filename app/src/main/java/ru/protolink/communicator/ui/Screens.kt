@@ -491,9 +491,24 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
             }
         },
         bottomBar = {
-            // STP1: NavigationBar always visible; status text shares this same bottom panel.
-            Column(Modifier.fillMaxWidth()) {
-                NavigationBar {
+            // STP1/STR1: NavigationBar always visible; busy status sits to the right of tabs (same row).
+            val messengerStatus = rememberMessengerBottomStatusText(
+                isChatLoading = state.isChatLoading,
+                isContactsLoading = state.isContactsLoading
+            )
+            val shellStatus = ru.protolink.communicator.util.ShellTabStatusPanel.resolveDisplayText(
+                isMessengerTab = tab == AuthShellGate.MESSENGER_TAB,
+                isQuickStoreTab = tab == AuthShellGate.QUICK_STORE_TAB,
+                messengerBottomStatus = messengerStatus,
+                cloudStatus = state.status
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NavigationBar(modifier = Modifier.weight(1f)) {
                     NavigationBarItem(
                         selected = tab == AuthShellGate.MESSENGER_TAB,
                         onClick = {
@@ -532,17 +547,7 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                         icon = { Icon(Icons.Default.Folder, null) },
                         label = { Text("Quick store") })
                 }
-                val messengerStatus = rememberMessengerBottomStatusText(
-                    isChatLoading = state.isChatLoading,
-                    isContactsLoading = state.isContactsLoading
-                )
-                val shellStatus = ru.protolink.communicator.util.ShellTabStatusPanel.resolveDisplayText(
-                    isMessengerTab = tab == AuthShellGate.MESSENGER_TAB,
-                    isQuickStoreTab = tab == AuthShellGate.QUICK_STORE_TAB,
-                    messengerBottomStatus = messengerStatus,
-                    cloudStatus = state.status
-                )
-                // CSB3/MLS4/STP1: never paint quiet Ready; hide status text only when idle.
+                // CSB3/MLS4/STP1/NER1: never paint quiet Ready; hide status text only when idle.
                 if (ru.protolink.communicator.util.ShellTabStatusPanel.showStatusText(shellStatus)) {
                     val statusText = shellStatus!!
                     val showCancel = tab == AuthShellGate.QUICK_STORE_TAB &&
@@ -553,8 +558,7 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                             .isRetryableStatus(statusText)
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .weight(1f)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

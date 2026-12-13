@@ -225,6 +225,8 @@ object CloudFolderTree {
         treeRootName: String? = null
     ): Boolean {
         if (treeRootId.isNullOrBlank()) return false
+        // QSR1: synthetic Quick store hub (unsigned / no My Cloud yet).
+        if (QuickStoreLocalRootIds.isBrowseHubId(treeRootId)) return true
         if (!myCloudRootId.isNullOrBlank() && treeRootId.equals(myCloudRootId, ignoreCase = true)) {
             return true
         }
