@@ -111,23 +111,14 @@ class MessengerStatusStripTest {
     }
 
     @Test
-    fun screens_chatStatusStrip_underComposer() {
+    fun screens_stp1_shellBottomBarOwnsMessengerStatus() {
         val screens = locateScreensKt()
         val text = screens.readText()
-        val mls3Marker = "MLS3/MLS4/MLS5: chat load/sync strip under composer"
-        val mls3Idx = text.indexOf(mls3Marker)
-        assertThat(mls3Idx).isAtLeast(0)
-        val sendIdx = text.lastIndexOf("else \"Send\"", mls3Idx)
-        assertThat(sendIdx).isAtLeast(0)
-        assertThat(sendIdx).isLessThan(mls3Idx)
-        val stripSlice = text.substring(mls3Idx, (mls3Idx + 900).coerceAtMost(text.length))
-        assertThat(stripSlice).contains("rememberMessengerBottomStatusText")
-        assertThat(stripSlice).contains("showBottomStatusStrip")
-        assertThat(stripSlice).contains("heightIn(min = 28.dp)")
-        // Contacts-list strip stays earlier in Screens.kt (list bottom) — not under chat composer.
-        val contactsStripIdx = text.indexOf("isChatLoading = false")
-        assertThat(contactsStripIdx).isAtLeast(0)
-        assertThat(contactsStripIdx).isLessThan(mls3Idx)
+        assertThat(text).contains("ShellTabStatusPanel.resolveDisplayText")
+        assertThat(text).contains("rememberMessengerBottomStatusText")
+        assertThat(text).contains("STP1: NavigationBar always visible")
+        assertThat(text).doesNotContain("MLS3/MLS4/MLS5: chat load/sync strip under composer")
+        assertThat(text).doesNotContain("MLS4/MLS5: contacts strip collapsed when idle")
     }
 
     @Test

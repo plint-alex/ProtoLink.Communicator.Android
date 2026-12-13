@@ -1,8 +1,8 @@
 package ru.protolink.communicator.util
 
 /**
- * CSB2/CSB3 — Cloud/Quick store status chrome under info (when shown).
- * CSB3: quiet Ready/idle collapses the strip and never paints the word Ready.
+ * CSB3/STP1 — Cloud/Quick store status text in the shell tabs/bottom-nav panel.
+ * CSB3: quiet Ready/idle hides the status text and never paints the word Ready.
  */
 object CloudStatusStrip {
     const val ReadyStatus = "Ready"

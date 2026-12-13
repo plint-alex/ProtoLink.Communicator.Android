@@ -37,19 +37,19 @@ class CloudStatusStripTest {
     }
 
     @Test
-    fun screens_bottomBar_usesCloudStatusStripHelper() {
+    fun screens_bottomBar_usesShellTabStatusPanel_Stp1() {
         val screens = locateScreensKt()
         val text = screens.readText()
-        assertThat(text).contains("CloudStatusStrip.showStatusBanner")
-        // Must not paint Ready solely because status.isNotBlank() in shell bottomBar.
-        val csb3Marker = "CSB3: never paint quiet Ready"
-        val markerIdx = text.indexOf(csb3Marker)
-        assertThat(markerIdx).isAtLeast(0)
         val bottomBarIdx = text.indexOf("bottomBar = {")
         assertThat(bottomBarIdx).isAtLeast(0)
-        assertThat(markerIdx).isGreaterThan(bottomBarIdx)
-        val slice = text.substring(markerIdx, (markerIdx + 400).coerceAtMost(text.length))
-        assertThat(slice).contains("CloudStatusStrip.showStatusBanner")
+        val stp1Idx = text.indexOf("STP1: NavigationBar always visible", bottomBarIdx)
+        assertThat(stp1Idx).isAtLeast(0)
+        val endIdx = text.indexOf(") { padding ->", stp1Idx).let { if (it < 0) text.length else it }
+        val slice = text.substring(stp1Idx, endIdx)
+        assertThat(slice).contains("ShellTabStatusPanel.resolveDisplayText")
+        assertThat(slice).contains("ShellTabStatusPanel.showStatusText")
+        assertThat(slice).contains("CSB3/MLS4/STP1: never paint quiet Ready")
+        assertThat(text).doesNotContain("hideBottomBar")
     }
 
     private fun locateScreensKt(): File {

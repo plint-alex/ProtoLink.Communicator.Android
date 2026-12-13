@@ -169,8 +169,7 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     val compactWidth = config.screenWidthDp < 600
     val notesEditing = tab == AuthShellGate.QUICK_STORE_TAB && state.selectedNotePath != null
     val messengerInChat = tab == AuthShellGate.MESSENGER_TAB && state.selectedContact != null
-    // On phones, hide chrome while in chat/editor so content + keyboard get full height.
-    val hideBottomBar = compactWidth && (notesEditing || messengerInChat)
+    // STP1: bottom tabs/nav always stay visible (status text may hide when idle).
     val hideTopBar = compactWidth && (messengerInChat || notesEditing)
     val context = LocalContext.current
     val activity = context as? androidx.activity.ComponentActivity
@@ -454,85 +453,91 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
             }
         },
         bottomBar = {
-            val showStatus =
-                state.status.isNotBlank() && (!hideBottomBar || state.syncing)
-            if (!hideBottomBar || showStatus) {
-                Column(Modifier.fillMaxWidth()) {
-                    if (!hideBottomBar) {
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = tab == AuthShellGate.MESSENGER_TAB,
-                                onClick = {
-                                    if (AuthShellGate.shouldPromptLoginForTab(
-                                            state.authenticated, AuthShellGate.MESSENGER_TAB
-                                        )
-                                    ) {
-                                        promptLogin()
-                                        return@NavigationBarItem
-                                    }
-                                    // Returning to Messenger shows the chat list (not a leftover thread).
-                                    if (tab != AuthShellGate.MESSENGER_TAB && compactWidth) {
-                                        vm.clearSelectedContact()
-                                    }
-                                    // NBS1 AT-NBS-2: leave Quick store Notes pane → flush before tab change.
-                                    switchTabFlushingNotes(
-                                        target = AuthShellGate.MESSENGER_TAB,
-                                        currentTab = tab,
-                                        web = notesWebView,
-                                        scope = appScope,
-                                        vm = vm
-                                    ) { tab = it }
-                                },
-                                icon = { Icon(Icons.Default.Message, null) }, label = { Text("Messenger") })
-                            NavigationBarItem(
-                                selected = tab == AuthShellGate.QUICK_STORE_TAB,
-                                onClick = {
-                                    switchTabFlushingNotes(
-                                        target = AuthShellGate.QUICK_STORE_TAB,
-                                        currentTab = tab,
-                                        web = notesWebView,
-                                        scope = appScope,
-                                        vm = vm
-                                    ) { tab = it }
-                                },
-                                icon = { Icon(Icons.Default.Folder, null) },
-                                label = { Text("Quick store") })
-                        }
-                    }
-                    // CSB3: never paint quiet Ready; collapse strip when idle.
-                    if (showStatus && ru.protolink.communicator.util.CloudStatusStrip.showStatusBanner(state.status)) {
-                        val showCancel =
-                            ru.protolink.communicator.util.CloudBigFolderOpControl
-                                .isCancellableBusyStatus(state.status)
-                        val showRetry =
-                            ru.protolink.communicator.util.CloudBigFolderOpControl
-                                .isRetryableStatus(state.status)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                state.status,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                            )
-                            if (showCancel) {
-                                TextButton(onClick = { vm.cancelCloudOp() }) {
-                                    Text("Cancel")
-                                }
+            // STP1: NavigationBar always visible; status text shares this same bottom panel.
+            Column(Modifier.fillMaxWidth()) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = tab == AuthShellGate.MESSENGER_TAB,
+                        onClick = {
+                            if (AuthShellGate.shouldPromptLoginForTab(
+                                    state.authenticated, AuthShellGate.MESSENGER_TAB
+                                )
+                            ) {
+                                promptLogin()
+                                return@NavigationBarItem
                             }
-                            if (showRetry) {
-                                TextButton(onClick = { vm.retryCloudOp() }) {
-                                    Text("Retry")
-                                }
+                            // Returning to Messenger shows the chat list (not a leftover thread).
+                            if (tab != AuthShellGate.MESSENGER_TAB && compactWidth) {
+                                vm.clearSelectedContact()
+                            }
+                            // NBS1 AT-NBS-2: leave Quick store Notes pane → flush before tab change.
+                            switchTabFlushingNotes(
+                                target = AuthShellGate.MESSENGER_TAB,
+                                currentTab = tab,
+                                web = notesWebView,
+                                scope = appScope,
+                                vm = vm
+                            ) { tab = it }
+                        },
+                        icon = { Icon(Icons.Default.Message, null) }, label = { Text("Messenger") })
+                    NavigationBarItem(
+                        selected = tab == AuthShellGate.QUICK_STORE_TAB,
+                        onClick = {
+                            switchTabFlushingNotes(
+                                target = AuthShellGate.QUICK_STORE_TAB,
+                                currentTab = tab,
+                                web = notesWebView,
+                                scope = appScope,
+                                vm = vm
+                            ) { tab = it }
+                        },
+                        icon = { Icon(Icons.Default.Folder, null) },
+                        label = { Text("Quick store") })
+                }
+                val messengerStatus = rememberMessengerBottomStatusText(
+                    isChatLoading = state.isChatLoading,
+                    isContactsLoading = state.isContactsLoading
+                )
+                val shellStatus = ru.protolink.communicator.util.ShellTabStatusPanel.resolveDisplayText(
+                    isMessengerTab = tab == AuthShellGate.MESSENGER_TAB,
+                    isQuickStoreTab = tab == AuthShellGate.QUICK_STORE_TAB,
+                    messengerBottomStatus = messengerStatus,
+                    cloudStatus = state.status
+                )
+                // CSB3/MLS4/STP1: never paint quiet Ready; hide status text only when idle.
+                if (ru.protolink.communicator.util.ShellTabStatusPanel.showStatusText(shellStatus)) {
+                    val statusText = shellStatus!!
+                    val showCancel = tab == AuthShellGate.QUICK_STORE_TAB &&
+                        ru.protolink.communicator.util.CloudBigFolderOpControl
+                            .isCancellableBusyStatus(statusText)
+                    val showRetry = tab == AuthShellGate.QUICK_STORE_TAB &&
+                        ru.protolink.communicator.util.CloudBigFolderOpControl
+                            .isRetryableStatus(statusText)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                        )
+                        if (showCancel) {
+                            TextButton(onClick = { vm.cancelCloudOp() }) {
+                                Text("Cancel")
+                            }
+                        }
+                        if (showRetry) {
+                            TextButton(onClick = { vm.retryCloudOp() }) {
+                                Text("Retry")
                             }
                         }
                     }
@@ -2279,7 +2284,6 @@ private fun MessengerContactsPane(
     uiLang: String,
     modifier: Modifier = Modifier
 ) {
-    val showLoading = ru.protolink.communicator.util.MessengerContactsLoad.shouldShowLoading(isContactsLoading)
     val showEmpty = ru.protolink.communicator.util.MessengerContactsLoad.shouldShowEmpty(
         isContactsLoading,
         contacts.size
@@ -2399,24 +2403,7 @@ private fun MessengerContactsPane(
             }
             }
         }
-        // MLS4/MLS5: contacts strip collapsed when idle; one-at-a-time rotate when multi.
-        run {
-            val bottomStatus = rememberMessengerBottomStatusText(
-                isChatLoading = false,
-                isContactsLoading = showLoading
-            )
-            if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip(bottomStatus)) {
-                Text(
-                    text = bottomStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 28.dp)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
+        // STP1: Messenger status text lives in shell bottomBar tabs panel (not list bottom).
     }
     if (showCreateGroup) {
         MessengerCreateGroupDialog(
@@ -2724,9 +2711,6 @@ private fun MessengerChatPane(
                 Text("Select a contact to start messaging", color = Color(0xFF667781))
             }
         } else {
-            val showChatLoading = ru.protolink.communicator.util.MessengerChatLoad.shouldShowLoading(
-                state.isChatLoading
-            )
             val showChatEmpty = ru.protolink.communicator.util.MessengerChatLoad.shouldShowEmpty(
                 state.isChatLoading,
                 state.messages.size
@@ -2998,26 +2982,7 @@ private fun MessengerChatPane(
                     }
                 }
             }
-
-            // MLS3/MLS4/MLS5: chat load/sync strip under composer — one-at-a-time rotate; collapsed when idle
-            run {
-                val bottomStatus = rememberMessengerBottomStatusText(
-                    isChatLoading = showChatLoading,
-                    isContactsLoading = state.isContactsLoading
-                )
-                if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip(bottomStatus)) {
-                    Text(
-                        text = bottomStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF667781),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color.White)
-                            .heightIn(min = 28.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-            }
+            // STP1: Messenger status text lives in shell bottomBar tabs panel (not under composer).
         }
     }
 
