@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.KeyboardArrowRight
@@ -124,6 +125,7 @@ import androidx.compose.material3.AlertDialog
 import ru.protolink.communicator.ui.share.ShareSheetScreen
 import ru.protolink.communicator.util.AuthShellGate
 import ru.protolink.communicator.util.CloudNarrowShell
+import ru.protolink.communicator.util.MessengerContactsChrome
 import ru.protolink.communicator.util.MessengerNarrowShell
 import ru.protolink.communicator.util.MapLocalFolderStrings
 import ru.protolink.communicator.util.MapLocalFolderUi
@@ -176,6 +178,8 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     val qsHasTreeRows = state.cloudFolderTree.isNotEmpty()
     val qsShowShellBack = tab == AuthShellGate.QUICK_STORE_TAB &&
         CloudNarrowShell.shouldShowShellBack(qsNarrowWidth, qsNarrowPanel, qsHasTreeRows)
+    // MCA1: New group icon in TopAppBar near Settings (not contacts Chats panel).
+    var showMessengerCreateGroup by remember { mutableStateOf(false) }
     // STP1: bottom tabs/nav always stay visible (status text may hide when idle).
     // MBP1: Messenger keeps TopAppBar so ← can sit left of Settings (notes editor may still hide).
     // QBP1: Quick store keeps TopAppBar for ← left of Settings (notes editor may still hide).
@@ -457,6 +461,16 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                         IconButton(onClick = { vm.syncNow() }) {
                             Icon(Icons.Default.Sync, "Sync")
                         }
+                        // MCA1: New group icon near Settings (left of MBP1 ← / Settings).
+                        if (state.authenticated &&
+                            MessengerContactsChrome.shouldShowShellNewGroup(
+                                tab == AuthShellGate.MESSENGER_TAB
+                            )
+                        ) {
+                            IconButton(onClick = { showMessengerCreateGroup = true }) {
+                                Icon(Icons.Default.GroupAdd, contentDescription = "New group")
+                            }
+                        }
                         // MBP1: ← left of Settings when chat list is off-screen (narrow open conversation).
                         if (MessengerNarrowShell.shouldShowShellBack(compactWidth, messengerInChat)) {
                             IconButton(onClick = { vm.clearSelectedContact() }) {
@@ -577,7 +591,13 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                 .fillMaxSize()
         ) {
             when (tab) {
-                AuthShellGate.MESSENGER_TAB -> MessengerScreen(vm, state, compactWidth = compactWidth)
+                AuthShellGate.MESSENGER_TAB -> MessengerScreen(
+                    vm,
+                    state,
+                    compactWidth = compactWidth,
+                    showCreateGroup = showMessengerCreateGroup,
+                    onShowCreateGroupChange = { showMessengerCreateGroup = it }
+                )
                 AuthShellGate.QUICK_STORE_TAB -> CloudScreen(
                     vm,
                     state,
@@ -2093,7 +2113,13 @@ fun CloudScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = true) {
+fun MessengerScreen(
+    vm: MainViewModel,
+    state: UiState,
+    compactWidth: Boolean = true,
+    showCreateGroup: Boolean = false,
+    onShowCreateGroupChange: (Boolean) -> Unit = {}
+) {
     var draft by remember { mutableStateOf("") }
     LaunchedEffect(state.composerClearNonce) {
         if (state.composerClearNonce > 0) draft = ""
@@ -2205,6 +2231,20 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
     val showChat = !compactWidth || inChat
     val messengerUiLang = remember { java.util.Locale.getDefault().toLanguageTag() }
 
+    // MCA1: create-group dialog hosted at screen level so TopAppBar icon works even when
+    // compact chat hides the contacts list.
+    if (showCreateGroup) {
+        MessengerCreateGroupDialog(
+            peers = state.contacts.filter { !it.isGroup },
+            selfUserId = vm.currentUserId(),
+            onDismiss = { onShowCreateGroupChange(false) },
+            onCreate = { others, title ->
+                onShowCreateGroupChange(false)
+                vm.createMessengerGroup(others, title)
+            }
+        )
+    }
+
     if (compactWidth) {
         if (showContacts) {
             MessengerContactsPane(
@@ -2212,11 +2252,9 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
                 isContactsLoading = state.isContactsLoading,
                 selectedId = null,
                 selfUserId = vm.currentUserId(),
-                onRefresh = { vm.loadContacts() },
                 onSelect = { vm.selectContact(it) },
                 onCopyContactId = { vm.copyContactUserId(it.userId) },
                 onOpenContactInformation = { vm.openContactInformation(it.userId) },
-                onCreateGroup = { others, title -> vm.createMessengerGroup(others, title) },
                 onLeaveGroup = { vm.leaveMessengerGroup(it) },
                 onHidePeerChat = { vm.hidePeerChat(it) },
                 uiLang = messengerUiLang,
@@ -2252,11 +2290,9 @@ fun MessengerScreen(vm: MainViewModel, state: UiState, compactWidth: Boolean = t
                 isContactsLoading = state.isContactsLoading,
                 selectedId = state.selectedContact?.userId,
                 selfUserId = vm.currentUserId(),
-                onRefresh = { vm.loadContacts() },
                 onSelect = { vm.selectContact(it) },
                 onCopyContactId = { vm.copyContactUserId(it.userId) },
                 onOpenContactInformation = { vm.openContactInformation(it.userId) },
-                onCreateGroup = { others, title -> vm.createMessengerGroup(others, title) },
                 onLeaveGroup = { vm.leaveMessengerGroup(it) },
                 onHidePeerChat = { vm.hidePeerChat(it) },
                 uiLang = messengerUiLang,
@@ -2302,11 +2338,9 @@ private fun MessengerContactsPane(
     isContactsLoading: Boolean,
     selectedId: String?,
     selfUserId: String?,
-    onRefresh: () -> Unit,
     onSelect: (ContactItem) -> Unit,
     onCopyContactId: (ContactItem) -> Unit,
     onOpenContactInformation: (ContactItem) -> Unit,
-    onCreateGroup: (Collection<String>, String) -> Unit,
     onLeaveGroup: (String) -> Unit,
     onHidePeerChat: (String) -> Unit,
     uiLang: String,
@@ -2316,22 +2350,10 @@ private fun MessengerContactsPane(
         isContactsLoading,
         contacts.size
     )
-    var showCreateGroup by remember { mutableStateOf(false) }
     var leaveConfirmId by remember { mutableStateOf<String?>(null) }
-    Column(modifier.background(MaterialTheme.colorScheme.surface)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Chats", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = { showCreateGroup = true }) { Text("New group") }
-            TextButton(onClick = onRefresh) { Text("Refresh") }
-        }
-        Divider()
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when {
+    // MCA1: no Chats/Refresh/New-group header — New group is shell TopAppBar icon near Settings.
+    Box(modifier.background(MaterialTheme.colorScheme.surface)) {
+        when {
             showEmpty -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
@@ -2429,20 +2451,8 @@ private fun MessengerContactsPane(
                     }
                 }
             }
-            }
         }
         // STP1: Messenger status text lives in shell bottomBar tabs panel (not list bottom).
-    }
-    if (showCreateGroup) {
-        MessengerCreateGroupDialog(
-            peers = contacts.filter { !it.isGroup },
-            selfUserId = selfUserId,
-            onDismiss = { showCreateGroup = false },
-            onCreate = { others, title ->
-                showCreateGroup = false
-                onCreateGroup(others, title)
-            }
-        )
     }
     leaveConfirmId?.let { leaveId ->
         AlertDialog(
