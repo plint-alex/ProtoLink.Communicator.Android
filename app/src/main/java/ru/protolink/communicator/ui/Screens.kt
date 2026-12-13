@@ -1017,6 +1017,9 @@ fun CloudScreen(
     var showCreateFolder by remember { mutableStateOf(false) }
     var newFolder by remember { mutableStateOf("") }
     var itemMenuId by remember { mutableStateOf<String?>(null) }
+    var treeMenuId by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
     var headerOverflowOpen by remember { mutableStateOf(false) }
     var leaveConfirmEntityId by remember { mutableStateOf<String?>(null) }
     val lang = remember { java.util.Locale.getDefault().toLanguageTag() }
@@ -1411,77 +1414,106 @@ fun CloudScreen(
                         // Expand + open are sibling click targets (not nested) so name taps
                         // reliably open the folder (AT-CE3) and chevron still toggles (AT-CE9…11).
                         // E9h: name/row open switches narrow panel; chevron expand does not.
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    if (row.selected) Color(0xFFE8E8E8) else Color.Transparent
-                                )
-                                .padding(
-                                    start = (6 + row.depth * 12).dp,
-                                    end = 6.dp,
-                                    top = 4.dp,
-                                    bottom = 4.dp
-                                ),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(22.dp)
-                                    .clickable(
-                                        enabled = row.canExpand || row.isLoading || row.isExpanded
-                                    ) { vm.toggleFolderTreeExpand(row.id) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                when {
-                                    row.isLoading ->
-                                        CircularProgressIndicator(
-                                            Modifier.size(12.dp),
-                                            color = igAccent,
-                                            strokeWidth = 1.5.dp
-                                        )
-                                    row.canExpand || row.isExpanded ->
-                                        Icon(
-                                            if (row.isExpanded) Icons.Default.ExpandMore
-                                            else Icons.Default.KeyboardArrowRight,
-                                            contentDescription = if (row.isExpanded) "Collapse" else "Expand",
-                                            modifier = Modifier.size(16.dp),
-                                            tint = Color(0xFF8E8E8E)
-                                        )
-                                }
-                            }
+                        // QFR1: long-press name → Rename (writable folders).
+                        val treeMenuOpen = treeMenuId == row.id
+                        val canRenameTree = vm.canRenameCloudFolder(
+                            row.id,
+                            isFolder = true,
+                            isVirtualEntry = false
+                        )
+                        Box {
                             Row(
                                 Modifier
-                                    .weight(1f)
-                                    .clickable {
-                                        setNarrowPanel(CloudNarrowShell.afterOpenFolderFromTree())
-                                        vm.openCloudFolderTreeRow(row.id)
-                                    },
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (row.selected) Color(0xFFE8E8E8) else Color.Transparent
+                                    )
+                                    .padding(
+                                        start = (6 + row.depth * 12).dp,
+                                        end = 6.dp,
+                                        top = 4.dp,
+                                        bottom = 4.dp
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Default.Folder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = Color(0xFF0095F6)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = row.name,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (row.selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = igAccent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (row.showPresence) {
+                                Box(
+                                    Modifier
+                                        .size(22.dp)
+                                        .clickable(
+                                            enabled = row.canExpand || row.isLoading || row.isExpanded
+                                        ) { vm.toggleFolderTreeExpand(row.id) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    when {
+                                        row.isLoading ->
+                                            CircularProgressIndicator(
+                                                Modifier.size(12.dp),
+                                                color = igAccent,
+                                                strokeWidth = 1.5.dp
+                                            )
+                                        row.canExpand || row.isExpanded ->
+                                            Icon(
+                                                if (row.isExpanded) Icons.Default.ExpandMore
+                                                else Icons.Default.KeyboardArrowRight,
+                                                contentDescription = if (row.isExpanded) "Collapse" else "Expand",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = Color(0xFF8E8E8E)
+                                            )
+                                    }
+                                }
+                                Row(
+                                    Modifier
+                                        .weight(1f)
+                                        .combinedClickable(
+                                            onClick = {
+                                                setNarrowPanel(CloudNarrowShell.afterOpenFolderFromTree())
+                                                vm.openCloudFolderTreeRow(row.id)
+                                            },
+                                            onLongClick = {
+                                                if (canRenameTree) treeMenuId = row.id
+                                            }
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Folder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = Color(0xFF0095F6)
+                                    )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = row.presenceGlyph,
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF8E8E8E),
-                                        maxLines = 1
+                                        text = row.name,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (row.selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = igAccent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (row.showPresence) {
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = row.presenceGlyph,
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF8E8E8E),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = treeMenuOpen,
+                                onDismissRequest = { treeMenuId = null }
+                            ) {
+                                if (canRenameTree) {
+                                    DropdownMenuItem(
+                                        text = { Text("Rename") },
+                                        onClick = {
+                                            treeMenuId = null
+                                            renameTarget = row.id to row.name
+                                            renameDraft = row.name
+                                        }
                                     )
                                 }
                             }
@@ -1753,6 +1785,16 @@ fun CloudScreen(
                                     expanded = showMenu,
                                     onDismissRequest = { itemMenuId = null }
                                 ) {
+                                    if (item.isFolder && vm.canRenameCloudItem(item)) {
+                                        DropdownMenuItem(
+                                            text = { Text("Rename") },
+                                            onClick = {
+                                                itemMenuId = null
+                                                renameTarget = item.id to item.name
+                                                renameDraft = item.name
+                                            }
+                                        )
+                                    }
                                     if (item.isFolder && (
                                             mappedIds.contains(item.id) ||
                                                 vm.canOpenMappedFolderOnDisk(currentId) ||
@@ -2084,6 +2126,35 @@ fun CloudScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCreateFolder = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    renameTarget?.let { (renameId, renameCurrent) ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (renameDraft.isNotBlank()) {
+                            vm.renameCloudFolder(renameId, renameCurrent, renameDraft)
+                            renameTarget = null
+                        }
+                    }
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
             }
         )
     }

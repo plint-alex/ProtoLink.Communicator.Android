@@ -57,6 +57,7 @@ import ru.protolink.communicator.util.ApiConnectivity
 import ru.protolink.communicator.util.ChatTime
 import ru.protolink.communicator.util.CloudFileTypeCue
 import ru.protolink.communicator.util.CloudFolderDelete
+import ru.protolink.communicator.util.CloudFolderRename
 import ru.protolink.communicator.util.CloudFolderTree
 import ru.protolink.communicator.util.CloudInteractiveListing
 import ru.protolink.communicator.util.CloudListingStatus
@@ -6184,6 +6185,125 @@ class MainViewModel @Inject constructor(
         createCloudFolderUnder(parent, name) ?: return@launch
         loadCloudFolder(parent)
     }
+
+    /** QFR1: writable folder Rename gate (tree + list long-press). */
+    fun canRenameCloudFolder(itemId: String, isFolder: Boolean, isVirtualEntry: Boolean): Boolean {
+        if (!isFolder) return false
+        val crumbIds = _state.value.breadcrumb.map { it.first }
+        val allowsWrite = CloudFolderDelete.canDeleteItem(
+            isVirtualEntry,
+            itemId,
+            crumbIds,
+            _state.value.shareRootCanWrite
+        )
+        return CloudFolderRename.canRenameFolder(
+            isFolder = true,
+            isVirtualEntry = isVirtualEntry,
+            itemId = itemId,
+            allowsWrite = allowsWrite,
+            myCloudRootId = _state.value.myCloudRootId,
+            knownCloudRootIds = knownCloudRootIds.toSet()
+        )
+    }
+
+    fun canRenameCloudItem(item: CloudItem): Boolean =
+        canRenameCloudFolder(item.id, item.isFolder, item.isVirtualEntry)
+
+    /**
+     * QFR1: persist Rename — local SAF move under maps when mirrored; else AddValue(NAME).
+     * Mapped root URI is not moved (SAF tree grant); only Cloud/display name updates.
+     */
+    fun renameCloudFolder(itemId: String, currentName: String, newNameRaw: String) =
+        viewModelScope.launch {
+            if (!canRenameCloudFolder(itemId, isFolder = true, isVirtualEntry = false)) {
+                _state.update { it.copy(status = "You don't have permission to rename this folder.") }
+                return@launch
+            }
+            if (SyncFlight.isExclusiveLaneBusy()) {
+                _state.update { it.copy(status = CloudBigFolderOpControl.SOFT_BLOCK_BUSY) }
+                return@launch
+            }
+            val nameTrim = CloudFolderRename.sanitizeFolderName(newNameRaw)
+            if (nameTrim.isEmpty()) {
+                _state.update { it.copy(status = "Invalid folder name.") }
+                return@launch
+            }
+            if (CloudFolderRename.namesEqual(nameTrim, currentName)) return@launch
+
+            try {
+                val mirror = folderTreeMirror[itemId]
+                    ?: resolveTreeFolderMirror(itemId)
+                val isLocalBrowse = QuickStoreLocalRootIds.isLocalBrowseId(itemId)
+                var didLocalMove = false
+                var syncMap: CloudSyncMappingDto? = null
+
+                if (mirror != null && !mirror.isMappedRoot && mirror.relativePath.isNotBlank()) {
+                    val newRel = CloudFolderRename.siblingRelative(mirror.relativePath, nameTrim)
+                    if (newRel != null) {
+                        localFs.move(mirror.rootUri, mirror.relativePath, newRel, isFolder = true)
+                        folderTreeMirror[itemId] = mirror.copy(relativePath = newRel)
+                        didLocalMove = true
+                        syncMap = mappingStore.load().firstOrNull {
+                            it.localPath.equals(mirror.rootUri, ignoreCase = true)
+                        }
+                    }
+                }
+
+                if (syncMap != null) {
+                    SyncEngine(metadataStore, localFs, remoteCloud).reconcileAll(
+                        listOf(
+                            SyncMapping(
+                                id = syncMap.cloudFolderId.replace("-", ""),
+                                cloudFolderId = syncMap.cloudFolderId,
+                                localRootPath = syncMap.localPath,
+                                cloudFolderName = syncMap.cloudFolderName
+                            )
+                        )
+                    )
+                } else if (!isLocalBrowse && !didLocalMove) {
+                    api.addValue(
+                        itemId,
+                        AddValueRequest(value = nameTrim, parentIds = listOf(CloudCodes.NAME_TYPE_ID))
+                    )
+                } else if (isLocalBrowse && !didLocalMove) {
+                    _state.update { it.copy(status = "Local folder path not found.") }
+                    return@launch
+                }
+
+                // Mapped root / any mapping row for this id — refresh display name.
+                val maps = mappingStore.load().toMutableList()
+                val mapIdx = maps.indexOfFirst { it.cloudFolderId.equals(itemId, ignoreCase = true) }
+                if (mapIdx >= 0) {
+                    maps[mapIdx] = maps[mapIdx].copy(cloudFolderName = nameTrim)
+                    mappingStore.save(maps)
+                    _state.update { it.copy(mappings = maps) }
+                }
+
+                folderTreeNames[itemId] = nameTrim
+                _state.update { s ->
+                    s.copy(
+                        status = "Renamed",
+                        cloudFolderTree = s.cloudFolderTree.map { row ->
+                            if (row.id.equals(itemId, ignoreCase = true)) row.copy(name = nameTrim)
+                            else row
+                        },
+                        cloudItems = s.cloudItems.map { row ->
+                            if (row.id.equals(itemId, ignoreCase = true)) row.copy(name = nameTrim)
+                            else row
+                        },
+                        breadcrumb = s.breadcrumb.map { crumb ->
+                            if (crumb.first.equals(itemId, ignoreCase = true)) crumb.first to nameTrim
+                            else crumb
+                        }
+                    )
+                }
+                currentFolderId?.let { loadCloudFolder(it) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(status = "Rename failed: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
 
     /** E10 / E12: show confirm for Cloud item Delete (gated by CanWrite under Shared-with-me). */
     fun requestDeleteCloudItem(item: CloudItem) {
