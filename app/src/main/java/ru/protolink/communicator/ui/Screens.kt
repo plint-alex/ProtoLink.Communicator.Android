@@ -1093,11 +1093,12 @@ fun CloudScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // HBT1: never paint ← while Folders tree is on screen (incl. wide + open file).
             if (showBackToTree) {
                 IconButton(onClick = { narrowPanel = CloudNarrowShell.afterBackToTree() }) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = igAccent)
                 }
-            } else if (openFile != null) {
+            } else if (CloudNarrowShell.shouldShowFileCloseBack(showTreePanel, openFile != null)) {
                 // Close file preview only — do not resurrect folder path-Up (QSB1).
                 IconButton(onClick = { vm.cloudNavigateUp() }) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = igAccent)

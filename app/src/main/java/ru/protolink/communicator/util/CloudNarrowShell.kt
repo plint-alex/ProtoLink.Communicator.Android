@@ -55,9 +55,21 @@ object CloudNarrowShell {
         return panel == Panel.Contents
     }
 
+    /** AT-CE26 / HBT1: Back → tree only on narrow contents (tree off-screen). */
     fun shouldShowBackToTree(isNarrow: Boolean, panel: Panel, hasTreeRows: Boolean): Boolean =
         isNarrow && hasTreeRows && panel == Panel.Contents
 
     fun shouldHandleSystemBackToTree(isNarrow: Boolean, panel: Panel, hasTreeRows: Boolean): Boolean =
         shouldShowBackToTree(isNarrow, panel, hasTreeRows)
+
+    /**
+     * HBT1 / AT-HBT1: ← chrome may paint only when the Folders tree panel is not painted.
+     * Wide two-pane and narrow panel=tree keep Back hidden.
+     */
+    fun mayPaintBackChrome(isNarrow: Boolean, panel: Panel, hasTreeRows: Boolean): Boolean =
+        !showTreePanel(isNarrow, panel, hasTreeRows)
+
+    /** HBT1: file-preview close ← must not co-paint with a visible Folders tree. */
+    fun shouldShowFileCloseBack(showTreePanel: Boolean, hasOpenFile: Boolean): Boolean =
+        hasOpenFile && !showTreePanel
 }

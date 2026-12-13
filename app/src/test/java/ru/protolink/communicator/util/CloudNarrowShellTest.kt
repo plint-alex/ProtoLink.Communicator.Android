@@ -86,6 +86,29 @@ class CloudNarrowShellTest {
         ).isFalse()
     }
 
+    @Test
+    fun hbt1_mayPaintBackChrome_hidden_when_tree_panel_visible() {
+        val tree = CloudNarrowShell.Panel.Tree
+        val contents = CloudNarrowShell.Panel.Contents
+
+        assertThat(CloudNarrowShell.mayPaintBackChrome(false, tree, true)).isFalse()
+        assertThat(CloudNarrowShell.mayPaintBackChrome(false, contents, true)).isFalse()
+        assertThat(CloudNarrowShell.mayPaintBackChrome(true, tree, true)).isFalse()
+        assertThat(CloudNarrowShell.mayPaintBackChrome(true, contents, true)).isTrue()
+        assertThat(CloudNarrowShell.mayPaintBackChrome(true, tree, false)).isTrue()
+        assertThat(CloudNarrowShell.mayPaintBackChrome(false, tree, false)).isTrue()
+    }
+
+    @Test
+    fun hbt1_file_close_back_hidden_when_tree_visible() {
+        assertThat(CloudNarrowShell.shouldShowFileCloseBack(showTreePanel = true, hasOpenFile = true))
+            .isFalse()
+        assertThat(CloudNarrowShell.shouldShowFileCloseBack(showTreePanel = false, hasOpenFile = true))
+            .isTrue()
+        assertThat(CloudNarrowShell.shouldShowFileCloseBack(showTreePanel = false, hasOpenFile = false))
+            .isFalse()
+    }
+
     /**
      * Phone-width ADY-LX9 (~372–418dp) stays on narrow XOR contents — that path had the
      * fillMaxSize Row overflow that clipped MyNotesFolder kids to one visible row.
