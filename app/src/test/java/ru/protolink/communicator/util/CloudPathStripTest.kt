@@ -3,7 +3,7 @@ package ru.protolink.communicator.util
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
-/** CBR1 path-strip + CIT1 Entity/info title omit — parity with Win CloudPathStripTests. */
+/** CBR1/CIT1 helpers (title omit + residual ForPathStrip) — UI path strip removed by QSB1. */
 class CloudPathStripTest {
     private val myCloud = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     private val docs = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"

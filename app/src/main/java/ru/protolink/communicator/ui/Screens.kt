@@ -978,16 +978,9 @@ fun CloudScreen(
     val igBorder = Color(0xFFDBDBDB)
     val igAccent = Color(0xFF262626)
     val mappedIds = remember(state.mappings) { state.mappings.map { it.cloudFolderId }.toSet() }
-    val canGoUp = openFile != null || state.breadcrumb.size > 1
     val currentId = state.breadcrumb.lastOrNull()?.first
     val crumbIds = remember(state.breadcrumb) { state.breadcrumb.map { it.first } }
-    // CBR1: paint omit My Cloud head; absoluteIndex keeps cloudNavigateTo / Up correct.
-    val pathStrip = remember(state.breadcrumb, state.myCloudRootId) {
-        ru.protolink.communicator.util.CloudPathStrip.forPathStrip(
-            state.breadcrumb,
-            state.myCloudRootId
-        )
-    }
+    // QSB1: no path-strip crumbs/Up; Folders tree is sole path nav. File preview close ≠ folder Up.
     val isSharedListing = currentId.equals(
         ru.protolink.communicator.util.CloudVirtualNodes.SHARED_WITH_ME_ID,
         ignoreCase = true
@@ -1091,9 +1084,10 @@ fun CloudScreen(
                 IconButton(onClick = { narrowPanel = CloudNarrowShell.afterBackToTree() }) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = igAccent)
                 }
-            } else if (canGoUp) {
+            } else if (openFile != null) {
+                // Close file preview only — do not resurrect folder path-Up (QSB1).
                 IconButton(onClick = { vm.cloudNavigateUp() }) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Up", tint = igAccent)
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = igAccent)
                 }
             }
             Box(
@@ -1354,44 +1348,7 @@ fun CloudScreen(
             Divider(color = igBorder, thickness = 0.5.dp)
         }
 
-        if (pathStrip.isNotEmpty() || openFile != null) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                items(pathStrip.size) { i ->
-                    val crumb = pathStrip[i]
-                    val isLastFolder =
-                        crumb.absoluteIndex == state.breadcrumb.lastIndex && openFile == null
-                    Text(
-                        crumb.name,
-                        fontSize = 13.sp,
-                        fontWeight = if (isLastFolder) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isLastFolder) igAccent else Color(0xFF8E8E8E),
-                        modifier = Modifier.clickable {
-                            narrowPanel = CloudNarrowShell.afterOpenBrowseTarget()
-                            vm.cloudNavigateTo(crumb.absoluteIndex)
-                        }
-                    )
-                    if (i < pathStrip.lastIndex) {
-                        Text("  ›  ", fontSize = 13.sp, color = Color(0xFF8E8E8E))
-                    }
-                }
-                if (openFile != null) {
-                    item {
-                        if (pathStrip.isNotEmpty()) {
-                            Text("  ›  ", fontSize = 13.sp, color = Color(0xFF8E8E8E))
-                        }
-                        Text(
-                            openFile.name,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = igAccent
-                        )
-                    }
-                }
-            }
-        }
+        // QSB1: path-strip crumb row removed — Folders tree is sole path nav.
 
         // Map / unmap above the remaining-height pane so LazyColumn keeps the viewport
         // (1.1.21 nested map CTA inside the weight pane left only ~129px for kids).
