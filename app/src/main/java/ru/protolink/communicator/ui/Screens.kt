@@ -499,7 +499,8 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                                 label = { Text("Quick store") })
                         }
                     }
-                    if (showStatus) {
+                    // CSB3: never paint quiet Ready; collapse strip when idle.
+                    if (showStatus && ru.protolink.communicator.util.CloudStatusStrip.showStatusBanner(state.status)) {
                         val showCancel =
                             ru.protolink.communicator.util.CloudBigFolderOpControl
                                 .isCancellableBusyStatus(state.status)
@@ -619,7 +620,8 @@ fun SettingsScreen(
         }
         Divider(color = tgDivider, thickness = 0.5.dp)
 
-        if (state.status.isNotBlank()) {
+        // CSB3: Settings status chrome also hides quiet Ready.
+        if (ru.protolink.communicator.util.CloudStatusStrip.showStatusBanner(state.status)) {
             Text(
                 state.status,
                 color = tgMuted,
@@ -2397,19 +2399,23 @@ private fun MessengerContactsPane(
             }
             }
         }
-        if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip) {
-            Text(
-                text = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
-                    isChatLoading = false,
-                    isContactsLoading = showLoading
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 28.dp)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+        // MLS4: contacts strip collapsed when idle (no Ready / no reserved blank).
+        run {
+            val bottomStatus = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
+                isChatLoading = false,
+                isContactsLoading = showLoading
             )
+            if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip(bottomStatus)) {
+                Text(
+                    text = bottomStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 28.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
         }
     }
     if (showCreateGroup) {
@@ -2993,21 +2999,24 @@ private fun MessengerChatPane(
                 }
             }
 
-            // MLS3: reserved chat load/sync strip under composer
-            if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip) {
-                Text(
-                    text = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
-                        isChatLoading = showChatLoading,
-                        isContactsLoading = state.isContactsLoading
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF667781),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.White)
-                        .heightIn(min = 28.dp)
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+            // MLS3/MLS4: chat load/sync strip under composer — collapsed when idle
+            run {
+                val bottomStatus = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
+                    isChatLoading = showChatLoading,
+                    isContactsLoading = state.isContactsLoading
                 )
+                if (ru.protolink.communicator.util.MessengerStatusStrip.showBottomStatusStrip(bottomStatus)) {
+                    Text(
+                        text = bottomStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF667781),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.White)
+                            .heightIn(min = 28.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
     }

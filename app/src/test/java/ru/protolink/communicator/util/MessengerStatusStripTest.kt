@@ -4,7 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import java.io.File
 
-/** MLS1/MLS2/MLS3 — loading ⇒ bottom status visible; idle Ready blank; strip under composer. */
+/** MLS1/MLS2/MLS3/MLS4 — loading ⇒ bottom status visible; idle strip collapsed; no Ready. */
 class MessengerStatusStripTest {
 
     @Test
@@ -37,15 +37,21 @@ class MessengerStatusStripTest {
     }
 
     @Test
-    fun bottomStrip_reservedAlwaysVisible() {
-        assertThat(MessengerStatusStrip.showBottomStatusStrip).isTrue()
+    fun bottomStrip_collapsedWhenIdle_visibleWhenBusy() {
+        // MLS4: supersedes MLS2 reserved idle height.
+        assertThat(MessengerStatusStrip.showBottomStatusStrip(false, false)).isFalse()
+        assertThat(MessengerStatusStrip.showBottomStatusStrip(true, false)).isTrue()
+        assertThat(MessengerStatusStrip.showBottomStatusStrip(false, true)).isTrue()
+        assertThat(MessengerStatusStrip.showBottomStatusStrip(false, false, "Copied")).isTrue()
+        assertThat(MessengerStatusStrip.showBottomStatusStrip("")).isFalse()
+        assertThat(MessengerStatusStrip.showBottomStatusStrip(MessengerStatusStrip.LoadingStatus)).isTrue()
     }
 
     @Test
     fun screens_chatStatusStrip_underComposer() {
         val screens = locateScreensKt()
         val text = screens.readText()
-        val mls3Marker = "MLS3: reserved chat load/sync strip under composer"
+        val mls3Marker = "MLS3/MLS4: chat load/sync strip under composer"
         val mls3Idx = text.indexOf(mls3Marker)
         assertThat(mls3Idx).isAtLeast(0)
         val sendIdx = text.lastIndexOf("else \"Send\"", mls3Idx)
@@ -53,6 +59,7 @@ class MessengerStatusStripTest {
         assertThat(sendIdx).isLessThan(mls3Idx)
         val stripSlice = text.substring(mls3Idx, (mls3Idx + 900).coerceAtMost(text.length))
         assertThat(stripSlice).contains("resolveBottomStatus")
+        assertThat(stripSlice).contains("showBottomStatusStrip")
         assertThat(stripSlice).contains("heightIn(min = 28.dp)")
         // Contacts-list strip stays earlier in Screens.kt (list bottom) — not under chat composer.
         val contactsStripIdx = text.indexOf("isChatLoading = false")
