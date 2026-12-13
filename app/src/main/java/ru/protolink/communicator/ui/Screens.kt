@@ -2399,9 +2399,9 @@ private fun MessengerContactsPane(
             }
             }
         }
-        // MLS4: contacts strip collapsed when idle (no Ready / no reserved blank).
+        // MLS4/MLS5: contacts strip collapsed when idle; one-at-a-time rotate when multi.
         run {
-            val bottomStatus = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
+            val bottomStatus = rememberMessengerBottomStatusText(
                 isChatLoading = false,
                 isContactsLoading = showLoading
             )
@@ -2999,9 +2999,9 @@ private fun MessengerChatPane(
                 }
             }
 
-            // MLS3/MLS4: chat load/sync strip under composer — collapsed when idle
+            // MLS3/MLS4/MLS5: chat load/sync strip under composer — one-at-a-time rotate; collapsed when idle
             run {
-                val bottomStatus = ru.protolink.communicator.util.MessengerStatusStrip.resolveBottomStatus(
+                val bottomStatus = rememberMessengerBottomStatusText(
                     isChatLoading = showChatLoading,
                     isContactsLoading = state.isContactsLoading
                 )
