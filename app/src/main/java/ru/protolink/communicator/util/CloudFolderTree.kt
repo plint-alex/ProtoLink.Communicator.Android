@@ -328,6 +328,26 @@ object CloudFolderTree {
         )
     }
 
+    /**
+     * QSN1: append extra folder roots (e.g. unmapped Notes SAF trees) onto an ASAP / Soft Ready
+     * seed without duplicates. Win CloudFolderTree.MergeAdditionalFolderRoots parity.
+     */
+    fun mergeAdditionalFolderRoots(
+        baseKids: List<Node>?,
+        additional: Iterable<Pair<String, String>>
+    ): List<Node> {
+        val merged = ArrayList(baseKids.orEmpty())
+        val seen = merged.mapTo(HashSet()) { it.id.lowercase() }
+        for ((id, name) in additional) {
+            if (id.isBlank() || isStartupLoadingPlaceholder(id)) continue
+            val key = id.lowercase()
+            if (!seen.add(key)) continue
+            val label = name.trim().ifBlank { id.replace("-", "").take(8) }
+            merged.add(Node(id, label))
+        }
+        return merged
+    }
+
     /** True when visible rows are only the CTS1 Loading placeholder (no real folders yet). */
     fun isOnlyStartupLoadingChrome(visibleIds: Iterable<String>?): Boolean {
         if (visibleIds == null) return false

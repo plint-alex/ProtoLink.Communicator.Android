@@ -14,5 +14,41 @@ class QuickStoreLocalRootIdsTest {
         assertThat(root).isNotEqualTo(child)
         assertThat(QuickStoreLocalRootIds.rootId(uri.uppercase())).isEqualTo(root)
         assertThat(QuickStoreLocalRootIds.isLocalBrowseId("api-guid")).isFalse()
+        assertThat(QuickStoreLocalRootIds.isLocalRootId(root)).isTrue()
+        assertThat(QuickStoreLocalRootIds.isLocalRootId(child)).isFalse()
+        assertThat(QuickStoreLocalRootIds.shouldSkipApiListing(root)).isTrue()
+    }
+
+    @Test
+    fun unmappedRoots_excludes_mapped_coverage() {
+        val notesA = "content://com.android.externalstorage.documents/tree/primary%3ANotesA"
+        val notesB = "content://com.android.externalstorage.documents/tree/primary%3ANotesB"
+        val mapped = "content://com.android.externalstorage.documents/tree/primary%3ANotesB"
+        val unmapped = QuickStoreLocalRootIds.unmappedRoots(
+            listOf(notesA, notesB),
+            listOf(mapped)
+        )
+        assertThat(unmapped).hasSize(1)
+        assertThat(unmapped[0]).isEqualTo(NotesRootSettings.tryNormalize(notesA))
+    }
+
+    @Test
+    fun mergeAdditionalFolderRoots_qsn1_notesJoinSoftReadySeed() {
+        val mapId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val notesUri = "content://com.android.externalstorage.documents/tree/primary%3AQsn1"
+        val notesId = QuickStoreLocalRootIds.rootId(notesUri)
+        val softOnly = listOf(CloudFolderTree.Node(mapId, "MappedFolder"))
+        val merged = CloudFolderTree.mergeAdditionalFolderRoots(
+            softOnly,
+            listOf(notesId to "Qsn1Notes")
+        )
+        assertThat(merged).hasSize(2)
+        assertThat(merged.any { it.id == mapId }).isTrue()
+        assertThat(merged.any { it.id == notesId && it.name == "Qsn1Notes" }).isTrue()
+        val again = CloudFolderTree.mergeAdditionalFolderRoots(
+            merged,
+            listOf(notesId to "Qsn1Notes")
+        )
+        assertThat(again).hasSize(2)
     }
 }

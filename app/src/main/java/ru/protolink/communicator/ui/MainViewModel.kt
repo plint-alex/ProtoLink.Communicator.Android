@@ -1362,7 +1362,10 @@ class MainViewModel @Inject constructor(
             CloudInteractiveListing.preferApiOrSoftReady(apiItems, softReadyCloudItems(folderId))
         }
         // CML1: mapped folder → local disk ∪ cloud/graph children + presence.
-        return applyMappedLocalUnion(folderId, apiOrSoft)
+        val unioned = applyMappedLocalUnion(folderId, apiOrSoft).toMutableList()
+        // QSN1 / QSL1: re-inject unmapped Notes roots (Api hydrate would otherwise drop them).
+        appendUnmappedLocalRootItems(folderId, unioned)
+        return unioned
     }
 
     /**
@@ -1634,7 +1637,9 @@ class MainViewModel @Inject constructor(
                         updateTimeMillis = it.updateTimeUtcMillis
                     )
                 }
-            )
+            ).toMutableList()
+            // QSN1: Notes roots on disk Soft Ready paint before GetEntities.
+            appendUnmappedLocalRootItems(folderId, painted)
             _state.update { it.copy(cloudItems = painted) }
             Log.i(
                 "ProtoLinkCloud",
@@ -1644,7 +1649,9 @@ class MainViewModel @Inject constructor(
             tryPaintFolderTreeAsap()
             return
         }
-        val soft = softReadyCloudItems(folderId)
+        val soft = softReadyCloudItems(folderId).toMutableList()
+        // QSN1: Notes roots on Soft Ready paint before GetEntities / status.
+        appendUnmappedLocalRootItems(folderId, soft)
         if (PreferOnlineUiCache.shouldClearChromeForLoad(soft.isNotEmpty())) {
             _state.update { it.copy(cloudItems = emptyList()) }
         } else {
@@ -1670,7 +1677,8 @@ class MainViewModel @Inject constructor(
             items
                 .filter {
                     !it.isVirtualEntry && !it.isLocalProvisional &&
-                        !CloudInteractiveListing.isProvisionalLocalId(it.id)
+                        !CloudInteractiveListing.isProvisionalLocalId(it.id) &&
+                        !QuickStoreLocalRootIds.isLocalBrowseId(it.id)
                 }
                 .map {
                     CloudListingDiskCache.CachedListingItem(
@@ -2937,11 +2945,13 @@ class MainViewModel @Inject constructor(
         val root = folderTreeRootId ?: return
         val fromItems = if (listedFolderId.equals(root, ignoreCase = true)) {
             stampFolderTreePresenceFromListingItems(items)
-            CloudFolderTree.buildFolderNodesFromListingRows(
+            val built = CloudFolderTree.buildFolderNodesFromListingRows(
                 items
                     .filter { !CloudVirtualNodes.isVirtual(it.id) }
                     .map { Triple(it.id, it.name, it.isFolder) }
             )
+            // QSN1: Soft Ready maps must not displace Notes roots until Api (merge ASAP).
+            mergeUnmappedLocalRootTreeNodes(root, built)
         } else {
             collectLocalFolderTreeSeedItems(root, listedFolderId)
         }
@@ -2966,32 +2976,36 @@ class MainViewModel @Inject constructor(
         treeRootId: String,
         listedFolderId: String
     ): List<CloudFolderTree.Node> {
-        val soft = softReadyCloudItems(treeRootId)
-        if (soft.isNotEmpty()) {
-            return CloudFolderTree.buildFolderNodesFromListingRows(
-                soft
-                    .filter { !CloudVirtualNodes.isVirtual(it.id) }
-                    .map { Triple(it.id, it.name, it.isFolder) }
-            )
+        val seed: List<CloudFolderTree.Node> = run {
+            val soft = softReadyCloudItems(treeRootId)
+            if (soft.isNotEmpty()) {
+                return@run CloudFolderTree.buildFolderNodesFromListingRows(
+                    soft
+                        .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                        .map { Triple(it.id, it.name, it.isFolder) }
+                )
+            }
+            val fromDisk = cloudListingDiskCache.tryLoad(treeRootId)
+            if (PreferOnlineUiCache.shouldPaintCacheBeforeOnline(fromDisk.isNotEmpty())) {
+                return@run CloudFolderTree.buildFolderNodesFromListingRows(
+                    fromDisk
+                        .filter { !isDeletedRemoteId(it.id) }
+                        .map { Triple(it.id, it.name, it.isFolder) }
+                )
+            }
+            if (listedFolderId.equals(treeRootId, ignoreCase = true) &&
+                _state.value.cloudItems.isNotEmpty()
+            ) {
+                return@run CloudFolderTree.buildFolderNodesFromListingRows(
+                    _state.value.cloudItems
+                        .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                        .map { Triple(it.id, it.name, it.isFolder) }
+                )
+            }
+            emptyList()
         }
-        val fromDisk = cloudListingDiskCache.tryLoad(treeRootId)
-        if (PreferOnlineUiCache.shouldPaintCacheBeforeOnline(fromDisk.isNotEmpty())) {
-            return CloudFolderTree.buildFolderNodesFromListingRows(
-                fromDisk
-                    .filter { !isDeletedRemoteId(it.id) }
-                    .map { Triple(it.id, it.name, it.isFolder) }
-            )
-        }
-        if (listedFolderId.equals(treeRootId, ignoreCase = true) &&
-            _state.value.cloudItems.isNotEmpty()
-        ) {
-            return CloudFolderTree.buildFolderNodesFromListingRows(
-                _state.value.cloudItems
-                    .filter { !CloudVirtualNodes.isVirtual(it.id) }
-                    .map { Triple(it.id, it.name, it.isFolder) }
-            )
-        }
-        return emptyList()
+        // QSN1: Notes SAF unmapped roots join ASAP seed — never wait for GetEntities / status.
+        return mergeUnmappedLocalRootTreeNodes(treeRootId, seed)
     }
 
     /**
@@ -3242,6 +3256,8 @@ class MainViewModel @Inject constructor(
                 parentId,
                 knownCloudRootIds
             )
+            // QSL1/QSN1: unmapped Notes SAF roots as stacked depth-0 siblings.
+            mergedKids = mergeUnmappedLocalRootTreeNodes(parentId, mergedKids)
             for (n in mergedKids) {
                 folderTreeNames[n.id] = n.name
                 folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
@@ -8783,6 +8799,83 @@ class MainViewModel @Inject constructor(
         refreshNotesTree()
         // QSL1: Add local = NotesRootSettings only — open Explorer-like browse (no SyncMappings).
         openLocalOnlyRoot(norm)
+    }
+
+    /**
+     * QSN1 / QSL1: unmapped Notes SAF roots for ASAP Folders + My Cloud listing inject.
+     * Settings + mappings only — no status/Api await.
+     */
+    private fun buildUnmappedLocalRootItems(): List<CloudItem> {
+        val settings = _state.value.settings
+        val unmapped = QuickStoreLocalRootIds.unmappedRoots(
+            NotesRootSettings.resolveRoots(settings),
+            mappingStore.load().map { it.localPath }
+        )
+        return unmapped.map { uri ->
+            val id = QuickStoreLocalRootIds.rootId(uri)
+            val name = MapLocalFolderStrings.suggestedFolderNameFromUri(uri)
+            localOnlyBrowseById[id] = LocalOnlyBrowseRef(uri, null)
+            CloudItem(
+                id = id,
+                name = name,
+                isFolder = true,
+                typeLabel = "Folder",
+                sizeDisplay = "—",
+                presence = CloudInteractiveListing.CloudPresenceKind.Unknown,
+                isLocalProvisional = false,
+                localRelativePath = null
+            )
+        }
+    }
+
+    private fun isMyCloudHubForQsn1(folderId: String): Boolean {
+        val my = cloudRootId
+        if (!my.isNullOrBlank()) {
+            return folderId.equals(my, ignoreCase = true)
+        }
+        val name = folderTreeNames.entries
+            .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+            ?.value
+        return CloudFolderTree.omitBrowseParentWrapper(
+            treeRootId = folderId,
+            myCloudRootId = cloudRootId,
+            treeRootIsCloudRoot = knownCloudRootIds.any { it.equals(folderId, ignoreCase = true) },
+            knownCloudRootIds = knownCloudRootIds,
+            treeRootName = name
+        )
+    }
+
+    private fun appendUnmappedLocalRootItems(folderId: String, items: MutableList<CloudItem>) {
+        if (!isMyCloudHubForQsn1(folderId)) return
+        val localRows = buildUnmappedLocalRootItems()
+        if (localRows.isEmpty()) return
+        val existing = items.mapTo(HashSet()) { it.id.lowercase() }
+        for (row in localRows) {
+            if (existing.add(row.id.lowercase())) items.add(row)
+        }
+    }
+
+    private fun mergeUnmappedLocalRootTreeNodes(
+        parentId: String,
+        folderKids: List<CloudFolderTree.Node>
+    ): List<CloudFolderTree.Node> {
+        val omitWrapper = CloudFolderTree.omitBrowseParentWrapper(
+            treeRootId = parentId,
+            myCloudRootId = cloudRootId,
+            treeRootIsCloudRoot = parentId.equals(cloudRootId, ignoreCase = true) ||
+                knownCloudRootIds.any { it.equals(parentId, ignoreCase = true) },
+            knownCloudRootIds = knownCloudRootIds,
+            treeRootName = folderTreeNames.entries
+                .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
+                ?.value
+        )
+        if (!omitWrapper) return folderKids
+        val localRows = buildUnmappedLocalRootItems()
+        if (localRows.isEmpty()) return folderKids
+        return CloudFolderTree.mergeAdditionalFolderRoots(
+            folderKids,
+            localRows.map { it.id to it.name }
+        )
     }
 
     /**
