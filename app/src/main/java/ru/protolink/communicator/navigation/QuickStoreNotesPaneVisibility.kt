@@ -8,6 +8,7 @@ import ru.protolink.communicator.data.NotesSiblingFiles
  * both when index plus other non-Notes children; no index hides Notes.
  *
  * Pure rules (SAF/FS listing supplied by caller) — mirrors Win QuickStoreNotesPaneVisibility.
+ * QSH1: NotesOnly → showFolderList=false (CloudScreen gates contents panel / browse row).
  */
 enum class QuickStoreNotesPaneMode {
     /** No index — show folder list only. */

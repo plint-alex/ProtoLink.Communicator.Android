@@ -37,6 +37,21 @@ class QuickStoreNotesPaneVisibilityTest {
             )
         )
         assertThat(mode).isEqualTo(QuickStoreNotesPaneMode.NotesOnly)
+        assertThat(QuickStoreNotesPaneVisibility.showFolderList(mode)).isFalse()
+    }
+
+    @Test
+    fun notesOnly_whenIndexPlusTwoNotePageSubfolders() {
+        val mode = QuickStoreNotesPaneVisibility.decide(
+            hasIndex = true,
+            children = listOf(
+                QuickStoreNotesChild("index.html", isDirectory = false),
+                QuickStoreNotesChild("Alpha", isDirectory = true, hasIndex = true),
+                QuickStoreNotesChild("Beta", isDirectory = true, hasIndex = true)
+            )
+        )
+        assertThat(mode).isEqualTo(QuickStoreNotesPaneMode.NotesOnly)
+        assertThat(QuickStoreNotesPaneVisibility.showFolderList(mode)).isFalse()
     }
 
     @Test
