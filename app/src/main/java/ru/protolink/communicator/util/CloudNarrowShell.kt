@@ -59,6 +59,13 @@ object CloudNarrowShell {
     fun shouldShowBackToTree(isNarrow: Boolean, panel: Panel, hasTreeRows: Boolean): Boolean =
         isNarrow && hasTreeRows && panel == Panel.Contents
 
+    /**
+     * QBP1 shell ← (TopAppBar left of Settings): same gate as [shouldShowBackToTree].
+     * Wide two-pane never shows ←; narrow tree panel never shows ←.
+     */
+    fun shouldShowShellBack(isNarrow: Boolean, panel: Panel, hasTreeRows: Boolean): Boolean =
+        shouldShowBackToTree(isNarrow, panel, hasTreeRows)
+
     fun shouldHandleSystemBackToTree(isNarrow: Boolean, panel: Panel, hasTreeRows: Boolean): Boolean =
         shouldShowBackToTree(isNarrow, panel, hasTreeRows)
 

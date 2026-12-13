@@ -87,6 +87,19 @@ class CloudNarrowShellTest {
     }
 
     @Test
+    fun qbp1_shouldShowShellBack_matches_back_to_tree_gate() {
+        val contents = CloudNarrowShell.Panel.Contents
+        val tree = CloudNarrowShell.Panel.Tree
+        assertThat(CloudNarrowShell.shouldShowShellBack(true, contents, true)).isTrue()
+        assertThat(CloudNarrowShell.shouldShowShellBack(true, tree, true)).isFalse()
+        assertThat(CloudNarrowShell.shouldShowShellBack(false, contents, true)).isFalse()
+        assertThat(CloudNarrowShell.shouldShowShellBack(true, contents, false)).isFalse()
+        assertThat(
+            CloudNarrowShell.shouldShowShellBack(true, contents, true)
+        ).isEqualTo(CloudNarrowShell.shouldShowBackToTree(true, contents, true))
+    }
+
+    @Test
     fun hbt1_mayPaintBackChrome_hidden_when_tree_panel_visible() {
         val tree = CloudNarrowShell.Panel.Tree
         val contents = CloudNarrowShell.Panel.Contents

@@ -168,10 +168,17 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     var showAuthFlow by remember { mutableStateOf(false) }
     val config = LocalConfiguration.current
     val compactWidth = config.screenWidthDp < 600
+    val qsNarrowWidth = CloudNarrowShell.isNarrow(config.screenWidthDp)
     val notesEditing = tab == AuthShellGate.QUICK_STORE_TAB && state.selectedNotePath != null
     val messengerInChat = tab == AuthShellGate.MESSENGER_TAB && state.selectedContact != null
+    // QBP1: hoist narrow panel so TopAppBar can host ← left of Settings.
+    var qsNarrowPanel by remember { mutableStateOf(CloudNarrowShell.coldOpenPanel()) }
+    val qsHasTreeRows = state.cloudFolderTree.isNotEmpty()
+    val qsShowShellBack = tab == AuthShellGate.QUICK_STORE_TAB &&
+        CloudNarrowShell.shouldShowShellBack(qsNarrowWidth, qsNarrowPanel, qsHasTreeRows)
     // STP1: bottom tabs/nav always stay visible (status text may hide when idle).
     // MBP1: Messenger keeps TopAppBar so ← can sit left of Settings (notes editor may still hide).
+    // QBP1: Quick store keeps TopAppBar for ← left of Settings (notes editor may still hide).
     val hideTopBar = (compactWidth && notesEditing) ||
         MessengerNarrowShell.shouldHideTopBarForMessenger()
     val context = LocalContext.current
@@ -456,6 +463,14 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                                 Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                             }
                         }
+                        // QBP1: ← left of Settings when Folders tree is off-screen (narrow contents).
+                        if (qsShowShellBack) {
+                            IconButton(onClick = {
+                                qsNarrowPanel = CloudNarrowShell.afterBackToTree()
+                            }) {
+                                Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                            }
+                        }
                         IconButton(onClick = { vm.toggleSettings(true) }) { Icon(Icons.Default.Settings, "Settings") }
                     }
                 )
@@ -566,7 +581,9 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                 AuthShellGate.QUICK_STORE_TAB -> CloudScreen(
                     vm,
                     state,
-                    onNotesWebViewChanged = { notesWebView = it }
+                    onNotesWebViewChanged = { notesWebView = it },
+                    narrowPanel = qsNarrowPanel,
+                    onNarrowPanelChange = { qsNarrowPanel = it }
                 )
             }
         }
@@ -920,7 +937,9 @@ private fun TgSettingsRow(
 fun CloudScreen(
     vm: MainViewModel,
     state: UiState,
-    onNotesWebViewChanged: (WebView?) -> Unit = {}
+    onNotesWebViewChanged: (WebView?) -> Unit = {},
+    narrowPanel: CloudNarrowShell.Panel? = null,
+    onNarrowPanelChange: ((CloudNarrowShell.Panel) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val notesScope = rememberCoroutineScope()
@@ -1058,7 +1077,12 @@ fun CloudScreen(
     val canMutate = currentId != null && !isVirtualCurrent
     val canShareCurrent = currentId != null && !isVirtualCurrent
     // E9h: narrow stack — cold = Folders tree; open folder → contents; Back → tree.
-    var narrowPanel by remember { mutableStateOf(CloudNarrowShell.coldOpenPanel()) }
+    // QBP1: panel may be hoisted to shell TopAppBar (← left of Settings).
+    var localNarrowPanel by remember { mutableStateOf(CloudNarrowShell.coldOpenPanel()) }
+    val narrowPanelState = narrowPanel ?: localNarrowPanel
+    fun setNarrowPanel(panel: CloudNarrowShell.Panel) {
+        if (onNarrowPanelChange != null) onNarrowPanelChange(panel) else localNarrowPanel = panel
+    }
     val qsNotesMode = state.quickStoreNotesMode
     val showQsNotesPane =
         ru.protolink.communicator.navigation.QuickStoreNotesPaneVisibility.showNotesPane(qsNotesMode)
@@ -1072,20 +1096,20 @@ fun CloudScreen(
     ) {
     val isNarrowShell = CloudNarrowShell.isNarrow(maxWidth.value)
     val hasTreeRows = state.cloudFolderTree.isNotEmpty()
-    val showTreePanel = CloudNarrowShell.showTreePanel(isNarrowShell, narrowPanel, hasTreeRows)
+    val showTreePanel = CloudNarrowShell.showTreePanel(isNarrowShell, narrowPanelState, hasTreeRows)
     val showContentsPanel =
-        CloudNarrowShell.showContentsPanel(isNarrowShell, narrowPanel, hasTreeRows) &&
+        CloudNarrowShell.showContentsPanel(isNarrowShell, narrowPanelState, hasTreeRows) &&
             showQsFolderList
     val showBackToTree =
-        CloudNarrowShell.shouldShowBackToTree(isNarrowShell, narrowPanel, hasTreeRows)
+        CloudNarrowShell.shouldShowBackToTree(isNarrowShell, narrowPanelState, hasTreeRows)
     BackHandler(
         enabled = CloudNarrowShell.shouldHandleSystemBackToTree(
             isNarrowShell,
-            narrowPanel,
+            narrowPanelState,
             hasTreeRows
         )
     ) {
-        narrowPanel = CloudNarrowShell.afterBackToTree()
+        setNarrowPanel(CloudNarrowShell.afterBackToTree())
     }
 
     Column(
@@ -1093,7 +1117,7 @@ fun CloudScreen(
         verticalArrangement = Arrangement.Top
     ) {
         // CFC1/QSC1: no Locations ⋮ SWM/SBM/Recent; no Cloud product title / avatar header line.
-        // Keep E9h Back + CIP2 facts (items/mapped/sync) + useful actions. Cap height for ADY-LX9.
+        // QBP1: folder ← lives in TopAppBar left of Settings; keep file-close ← + CIP2 facts.
         val showHeaderOverflow = canDeleteCurrent || canLeaveCurrentSharedRoot
         Row(
             Modifier
@@ -1102,12 +1126,10 @@ fun CloudScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // HBT1: never paint ← while Folders tree is on screen (incl. wide + open file).
-            if (showBackToTree) {
-                IconButton(onClick = { narrowPanel = CloudNarrowShell.afterBackToTree() }) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = igAccent)
-                }
-            } else if (CloudNarrowShell.shouldShowFileCloseBack(showTreePanel, openFile != null)) {
+            // QBP1: tree Back is shell TopAppBar. File-preview close ← stays here (HBT1).
+            if (!showBackToTree &&
+                CloudNarrowShell.shouldShowFileCloseBack(showTreePanel, openFile != null)
+            ) {
                 // Close file preview only — do not resurrect folder path-Up (QSB1).
                 IconButton(onClick = { vm.cloudNavigateUp() }) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = igAccent)
@@ -1253,7 +1275,7 @@ fun CloudScreen(
                         modifier = Modifier
                             .width(72.dp)
                             .clickable {
-                                narrowPanel = CloudNarrowShell.afterOpenBrowseTarget()
+                                setNarrowPanel(CloudNarrowShell.afterOpenBrowseTarget())
                                 vm.openMappedFolder(
                                     m.cloudFolderId,
                                     m.cloudFolderName.ifBlank { m.cloudFolderId.take(8) }
@@ -1408,7 +1430,7 @@ fun CloudScreen(
                                 Modifier
                                     .weight(1f)
                                     .clickable {
-                                        narrowPanel = CloudNarrowShell.afterOpenFolderFromTree()
+                                        setNarrowPanel(CloudNarrowShell.afterOpenFolderFromTree())
                                         vm.openCloudFolderTreeRow(row.id)
                                     },
                                 verticalAlignment = Alignment.CenterVertically
