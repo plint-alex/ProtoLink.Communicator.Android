@@ -962,17 +962,22 @@ fun CloudScreen(
     var leaveConfirmEntityId by remember { mutableStateOf<String?>(null) }
     val lang = remember { java.util.Locale.getDefault().toLanguageTag() }
     val openFile = state.cloudOpenFile
+    // QSC1: never fall back to product word Cloud / My Cloud for chrome title; real names only.
     val folderName = openFile?.name
         ?: state.breadcrumb.lastOrNull()?.second
-        ?: ru.protolink.communicator.util.ShareSheetCloudStrings.myCloud(lang)
-    // CIT1: omit canonical My Cloud from contents/header title (display only; entity name stays).
+        ?: ""
+    // CIT1/QSC1: omit canonical My Cloud / empty when no real folder name.
     val headerEntityId = openFile?.id ?: state.breadcrumb.lastOrNull()?.first
     val headerTitle = remember(headerEntityId, folderName, state.myCloudRootId) {
-        ru.protolink.communicator.util.CloudPathStrip.forEntityHeaderTitle(
-            headerEntityId,
-            folderName,
-            state.myCloudRootId
-        )
+        if (folderName.isBlank()) {
+            ""
+        } else {
+            ru.protolink.communicator.util.CloudPathStrip.forEntityHeaderTitle(
+                headerEntityId,
+                folderName,
+                state.myCloudRootId
+            )
+        }
     }
     val igSurface = Color(0xFFFAFAFA)
     val igBorder = Color(0xFFDBDBDB)
@@ -1071,8 +1076,9 @@ fun CloudScreen(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.Top
     ) {
-        // Cap header height: on ADY-LX9 contents open, the title Row was measured ~1150px
-        // tall (icons centered at y≈837) and stole the LazyColumn weight budget (h=183).
+        // CFC1/QSC1: no Locations ⋮ SWM/SBM/Recent; no Cloud product title / avatar header line.
+        // Keep E9h Back + CIP2 facts (items/mapped/sync) + useful actions. Cap height for ADY-LX9.
+        val showHeaderOverflow = canDeleteCurrent || canLeaveCurrentSharedRoot
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1090,36 +1096,8 @@ fun CloudScreen(
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = igAccent)
                 }
             }
-            Box(
-                Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFF0F0F0))
-                    .border(1.5.dp, igBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                if (headerTitle.isNotEmpty()) {
-                    Text(
-                        headerTitle.take(1).uppercase(),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 22.sp,
-                        color = igAccent
-                    )
-                }
-            }
-            Spacer(Modifier.width(14.dp))
             // width(0)+weight: classic Row horizontal flex (avoid vertical weight ambiguity).
             Column(Modifier.width(0.dp).weight(1f)) {
-                if (headerTitle.isNotEmpty()) {
-                    Text(
-                        headerTitle,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 18.sp,
-                        color = igAccent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
                 Text(
                     "${state.cloudItems.size} items · ${state.mappings.size} mapped",
                     style = MaterialTheme.typography.bodySmall,
@@ -1170,84 +1148,50 @@ fun CloudScreen(
                     Icon(Icons.Default.Add, contentDescription = "New", tint = igAccent)
                 }
             }
-            // E9f: Cloud ⋮ Locations → SWM / SBM / Recent (not a permanent hub strip).
-            Box {
-                IconButton(onClick = { headerOverflowOpen = true }) {
-                    Icon(
-                        Icons.Default.MoreVert,
-                        contentDescription = "More",
-                        tint = igAccent
-                    )
-                }
-                DropdownMenu(
-                    expanded = headerOverflowOpen,
-                    onDismissRequest = { headerOverflowOpen = false }
-                ) {
-                    // AT-SFD-9: open CloudFolder page Delete → same E12 fork as list rows.
-                    if (canDeleteCurrent && currentId != null) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(ru.protolink.communicator.util.CloudFolderDelete.deleteMenu(lang))
-                            },
-                            onClick = {
-                                headerOverflowOpen = false
-                                vm.requestDeleteCloudItem(
-                                    CloudItem(
-                                        id = currentId,
-                                        name = folderName,
-                                        isFolder = true,
-                                        isShareRoot = canLeaveCurrentSharedRoot
+            // CFC1: overflow is Delete/Leave only — Locations SWM/SBM/Recent chrome deleted.
+            if (showHeaderOverflow) {
+                Box {
+                    IconButton(onClick = { headerOverflowOpen = true }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "More",
+                            tint = igAccent
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = headerOverflowOpen,
+                        onDismissRequest = { headerOverflowOpen = false }
+                    ) {
+                        // AT-SFD-9: open CloudFolder page Delete → same E12 fork as list rows.
+                        if (canDeleteCurrent && currentId != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(ru.protolink.communicator.util.CloudFolderDelete.deleteMenu(lang))
+                                },
+                                onClick = {
+                                    headerOverflowOpen = false
+                                    vm.requestDeleteCloudItem(
+                                        CloudItem(
+                                            id = currentId,
+                                            name = folderName.ifBlank { headerTitle }.ifBlank { currentId },
+                                            isFolder = true,
+                                            isShareRoot = canLeaveCurrentSharedRoot
+                                        )
                                     )
-                                )
-                            }
-                        )
-                    }
-                    if (canLeaveCurrentSharedRoot) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(ru.protolink.communicator.util.ShareSheetCloudStrings.leaveMenu(lang))
-                            },
-                            onClick = {
-                                headerOverflowOpen = false
-                                currentId?.let { leaveConfirmEntityId = it }
-                            }
-                        )
-                    }
-                    if (!isSharedListing) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(ru.protolink.communicator.util.ShareSheetCloudStrings.sharedWithMe(lang))
-                            },
-                            onClick = {
-                                headerOverflowOpen = false
-                                narrowPanel = CloudNarrowShell.afterOpenBrowseTarget()
-                                vm.openSharedWithMe()
-                            }
-                        )
-                    }
-                    if (!isSharedByMeListing) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(ru.protolink.communicator.util.ShareSheetCloudStrings.sharedByMe(lang))
-                            },
-                            onClick = {
-                                headerOverflowOpen = false
-                                narrowPanel = CloudNarrowShell.afterOpenBrowseTarget()
-                                vm.openSharedByMe()
-                            }
-                        )
-                    }
-                    if (!isRecentListing) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(ru.protolink.communicator.util.ShareSheetCloudStrings.recent(lang))
-                            },
-                            onClick = {
-                                headerOverflowOpen = false
-                                narrowPanel = CloudNarrowShell.afterOpenBrowseTarget()
-                                vm.openRecent()
-                            }
-                        )
+                                }
+                            )
+                        }
+                        if (canLeaveCurrentSharedRoot) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(ru.protolink.communicator.util.ShareSheetCloudStrings.leaveMenu(lang))
+                                },
+                                onClick = {
+                                    headerOverflowOpen = false
+                                    currentId?.let { leaveConfirmEntityId = it }
+                                }
+                            )
+                        }
                     }
                 }
             }

@@ -1997,32 +1997,8 @@ class MainViewModel @Inject constructor(
         loadCloudFolder(root)
     }
 
-    /** E9f Locations — Shared with me virtual listing (single crumb, no hub). */
-    fun openSharedWithMe() {
-        val lang = uiLang()
-        openVirtualLocation(
-            CloudVirtualNodes.SHARED_WITH_ME_ID,
-            ShareSheetCloudStrings.sharedWithMe(lang)
-        )
-    }
-
-    /** E9f Locations — Shared by me virtual listing. */
-    fun openSharedByMe() {
-        val lang = uiLang()
-        openVirtualLocation(
-            CloudVirtualNodes.SHARED_BY_ME_ID,
-            ShareSheetCloudStrings.sharedByMe(lang)
-        )
-    }
-
-    /** E9f Locations — Recent virtual listing. */
-    fun openRecent() {
-        val lang = uiLang()
-        openVirtualLocation(
-            CloudVirtualNodes.RECENT_ID,
-            ShareSheetCloudStrings.recent(lang)
-        )
-    }
+    // CFC1/QSC1: Locations chrome (openSharedWithMe/ByMe/Recent) deleted — virtual listing
+    // helpers remain private for Leave → SWM return and deep-link restore paths.
 
     private fun openVirtualLocation(
         virtualId: String,
