@@ -70,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -1548,10 +1549,18 @@ fun CloudScreen(
                                         ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // FCI1: one leading composite slot (folder + FPI1 status); no trailing presence column.
+                                    // FCI1+FTC1: one leading composite slot tinted by FPI1 kind (whole glyph).
+                                    val darkChrome = isSystemInDarkTheme()
                                     Text(
-                                        text = row.compositeGlyph,
+                                        text = row.compositeGlyphTintable,
                                         fontSize = 12.sp,
+                                        color = Color(
+                                            ru.protolink.communicator.util.CloudInteractiveListing
+                                                .folderTreeStatusArgb(
+                                                    row.folderTreeChrome,
+                                                    darkChrome
+                                                )
+                                        ),
                                         maxLines = 1,
                                         modifier = Modifier.semantics {
                                             contentDescription = row.folderTreeIconAutomationName

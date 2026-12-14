@@ -444,6 +444,37 @@ object CloudInteractiveListing {
         return label.ifEmpty { "Folder" }
     }
 
+    /** FTC1 paint tokens (ARGB packed Int). Cloud uses cool near-white outline token on light tree bg. */
+    const val FOLDER_TREE_STATUS_LOCAL_ARGB: Int = 0xFFF0C000.toInt()
+    const val FOLDER_TREE_STATUS_CLOUD_DARK_ARGB: Int = 0xFFFFFFFF.toInt()
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB: Int = 0xFF9E9E9E.toInt()
+    const val FOLDER_TREE_STATUS_MAPPED_ARGB: Int = 0xFF43A047.toInt()
+    const val FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB: Int = 0xFFE53935.toInt()
+    const val FOLDER_TREE_STATUS_UNKNOWN_ARGB: Int = 0xFF8E8E8E.toInt()
+
+    /**
+     * FTC1: map FPI1 chrome → status ARGB. Dark chrome uses pure white Cloud; light uses
+     * cool near-white/outline token so Cloud stays visible on white tree rows (AT-FTC1-4).
+     */
+    fun folderTreeStatusArgb(chrome: FolderTreeChromeKind, darkChrome: Boolean): Int = when (chrome) {
+        FolderTreeChromeKind.Local -> FOLDER_TREE_STATUS_LOCAL_ARGB
+        FolderTreeChromeKind.Cloud ->
+            if (darkChrome) FOLDER_TREE_STATUS_CLOUD_DARK_ARGB
+            else FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB
+        FolderTreeChromeKind.Mapped -> FOLDER_TREE_STATUS_MAPPED_ARGB
+        FolderTreeChromeKind.MappedNotSynced -> FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB
+        FolderTreeChromeKind.Unknown -> FOLDER_TREE_STATUS_UNKNOWN_ARGB
+    }
+
+    /**
+     * FTC1: text-style composite so platform tint applies to the whole glyph
+     * (color-emoji fonts would ignore brush). Keeps one FCI1 slot; faces stay distinct.
+     */
+    fun folderTreeCompositeGlyphTintable(chrome: FolderTreeChromeKind): String {
+        val raw = folderTreeCompositeGlyph(chrome)
+        return raw.replace("📁", "📁\uFE0E").replace("☁", "☁\uFE0E")
+    }
+
     /**
      * FPI2: coalesce Folders-tree presence stamps. True local-browse (QSL1) always LocalOnly;
      * Soft Ready / listing must never overwrite LocalOnly → CloudOnly.

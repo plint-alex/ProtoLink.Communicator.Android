@@ -234,6 +234,9 @@ data class CloudFolderTreeRow(
     /** FCI1 one leading face: folder + FPI1 chrome fused (AT-FCI1-1/2). */
     val compositeGlyph: String
         get() = CloudInteractiveListing.folderTreeCompositeGlyph(folderTreeChrome)
+    /** FTC1: tintable composite text for the leading slot (text-style emoji). */
+    val compositeGlyphTintable: String
+        get() = CloudInteractiveListing.folderTreeCompositeGlyphTintable(folderTreeChrome)
     /** FCI1 accessible name for the composite slot (AT-FCI1-3). */
     val folderTreeIconAutomationName: String
         get() = CloudInteractiveListing.folderTreeCompositeAutomationName(folderTreeChrome)

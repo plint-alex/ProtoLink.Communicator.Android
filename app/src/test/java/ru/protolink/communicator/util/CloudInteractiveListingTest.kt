@@ -646,6 +646,70 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun folderTreeStatusArgb_ftc1_colorMapDistinct() {
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Local,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_LOCAL_ARGB)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Cloud,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Cloud,
+                darkChrome = true
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_DARK_ARGB)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_MAPPED_ARGB)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB)
+
+        val light = setOf(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Local, false
+            ),
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Cloud, false
+            ),
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped, false
+            ),
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced, false
+            )
+        )
+        assertThat(light).hasSize(4)
+
+        val tintableCloud = CloudInteractiveListing.folderTreeCompositeGlyphTintable(
+            CloudInteractiveListing.FolderTreeChromeKind.Cloud
+        )
+        assertThat(tintableCloud).contains("\uFE0E")
+        assertThat(
+            CloudInteractiveListing.folderTreeCompositeGlyphTintable(
+                CloudInteractiveListing.FolderTreeChromeKind.Local
+            ).replace("\uFE0E", "")
+        ).isEqualTo(
+            CloudInteractiveListing.folderTreeCompositeGlyph(
+                CloudInteractiveListing.FolderTreeChromeKind.Local
+            )
+        )
+    }
+
+    @Test
     fun coalesceFolderTreePresence_fpi2_localNeverCloud() {
         assertThat(
             CloudInteractiveListing.coalesceFolderTreePresence(
