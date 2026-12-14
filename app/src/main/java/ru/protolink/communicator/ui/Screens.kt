@@ -1024,6 +1024,10 @@ fun CloudScreen(
     var renameDraft by remember { mutableStateOf("") }
     var headerOverflowOpen by remember { mutableStateOf(false) }
     var leaveConfirmEntityId by remember { mutableStateOf<String?>(null) }
+    // QDN1: CIP2 facts via Info dialog (not lasting header strip).
+    var infoSnapshot by remember {
+        mutableStateOf<ru.protolink.communicator.util.CloudItemInfoFacts.Snapshot?>(null)
+    }
     val lang = remember { java.util.Locale.getDefault().toLanguageTag() }
     val openFile = state.cloudOpenFile
     // QSC1: never fall back to product word Cloud / My Cloud for chrome title; real names only.
@@ -1146,13 +1150,51 @@ fun CloudScreen(
         verticalArrangement = Arrangement.Top
     ) {
         // CFC1/QSC1: no Locations ⋮ SWM/SBM/Recent; no Cloud product title / avatar header line.
-        // QBP1: folder ← lives in TopAppBar left of Settings; keep file-close ← + CIP2 facts.
-        val showHeaderOverflow = canDeleteCurrent || canLeaveCurrentSharedRoot
+        // QBP1: folder ← lives in TopAppBar left of Settings; file-close ← stays here (HBT1).
+        // QDN1: lasting CIP2 items/Sync strip removed — Info menu → dialog.
+        fun openCloudInfo(
+            id: String?,
+            name: String,
+            isFolder: Boolean,
+            sizeDisplay: String? = null
+        ) {
+            if (id.isNullOrBlank() && name.isBlank()) return
+            val row = id?.let { rid ->
+                state.cloudItems.firstOrNull { it.id.equals(rid, ignoreCase = true) }
+            }
+            val sync = row?.syncStatusLabel?.takeIf { it.isNotBlank() }
+                ?: if (isFolder && id != null && mappedIds.any { it.equals(id, ignoreCase = true) }) {
+                    ru.protolink.communicator.sync.model.CloudItemSyncStatus.Synced
+                } else {
+                    null
+                }
+            val mapping = id?.let { rid ->
+                state.mappings.firstOrNull { it.cloudFolderId.equals(rid, ignoreCase = true) }
+                    ?.localPath
+                    ?.takeIf { it.isNotBlank() }
+            }
+            val childCount = if (isFolder && id != null && id.equals(currentId, ignoreCase = true)) {
+                "${state.cloudItems.size} items · ${state.mappings.size} mapped"
+            } else {
+                null
+            }
+            infoSnapshot = ru.protolink.communicator.util.CloudItemInfoFacts.Snapshot(
+                title = name.ifBlank { id.orEmpty() }.ifBlank { "Info" },
+                syncLabel = sync,
+                idText = id?.takeIf {
+                    it.isNotBlank() && !ru.protolink.communicator.util.CloudVirtualNodes.isVirtual(it)
+                },
+                childCountText = childCount,
+                sizeText = sizeDisplay?.takeIf { it.isNotBlank() && it != "—" },
+                mappingPath = mapping,
+                shareHint = null
+            )
+        }
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 88.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .heightIn(max = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // QBP1: tree Back is shell TopAppBar. File-preview close ← stays here (HBT1).
@@ -1164,41 +1206,8 @@ fun CloudScreen(
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = igAccent)
                 }
             }
-            // width(0)+weight: classic Row horizontal flex (avoid vertical weight ambiguity).
-            Column(Modifier.width(0.dp).weight(1f)) {
-                Text(
-                    "${state.cloudItems.size} items · ${state.mappings.size} mapped",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF8E8E8E)
-                )
-                // CMS1 CIP2: selected/open item sync status (facts only).
-                val openSync = openFile?.let { of ->
-                    state.cloudItems.firstOrNull { it.id.equals(of.id, ignoreCase = true) }
-                        ?.syncStatusLabel
-                }
-                val folderSync = if (openFile == null) {
-                    currentId?.let { cid ->
-                        state.cloudItems.firstOrNull { it.id.equals(cid, ignoreCase = true) }
-                            ?.syncStatusLabel
-                            ?: if (mappedIds.any { it.equals(cid, ignoreCase = true) }) {
-                                ru.protolink.communicator.sync.model.CloudItemSyncStatus.Synced
-                            } else {
-                                null
-                            }
-                    }
-                } else {
-                    null
-                }
-                val syncLabel = openSync?.takeIf { it.isNotBlank() }
-                    ?: folderSync?.takeIf { it.isNotBlank() }
-                if (!syncLabel.isNullOrBlank()) {
-                    Text(
-                        "Sync · $syncLabel",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF8E8E8E)
-                    )
-                }
-            }
+            // QDN1: spacer only — no lasting CIP2 facts in header.
+            Spacer(Modifier.width(0.dp).weight(1f))
             if (canShareCurrent) {
                 IconButton(onClick = { vm.copyCanonicalLink(currentId) }) {
                     Icon(Icons.Default.Link, contentDescription = ShareSheetStrings.copyLink(lang), tint = igAccent)
@@ -1216,50 +1225,63 @@ fun CloudScreen(
                     Icon(Icons.Default.Add, contentDescription = "New", tint = igAccent)
                 }
             }
-            // CFC1: overflow is Delete/Leave only — Locations SWM/SBM/Recent chrome deleted.
-            if (showHeaderOverflow) {
-                Box {
-                    IconButton(onClick = { headerOverflowOpen = true }) {
-                        Icon(
-                            Icons.Default.MoreVert,
-                            contentDescription = "More",
-                            tint = igAccent
+            // QDN1: overflow always offers Info; Delete/Leave when applicable (CFC1: no Locations).
+            Box {
+                IconButton(onClick = { headerOverflowOpen = true }) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "More",
+                        tint = igAccent
+                    )
+                }
+                DropdownMenu(
+                    expanded = headerOverflowOpen,
+                    onDismissRequest = { headerOverflowOpen = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Info") },
+                        onClick = {
+                            headerOverflowOpen = false
+                            openCloudInfo(
+                                id = openFile?.id ?: currentId,
+                                name = folderName.ifBlank { headerTitle },
+                                isFolder = openFile == null,
+                                sizeDisplay = openFile?.let { of ->
+                                    state.cloudItems.firstOrNull { it.id.equals(of.id, ignoreCase = true) }
+                                        ?.sizeDisplay
+                                }
+                            )
+                        }
+                    )
+                    // AT-SFD-9: open CloudFolder page Delete → same E12 fork as list rows.
+                    if (canDeleteCurrent && currentId != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(ru.protolink.communicator.util.CloudFolderDelete.deleteMenu(lang))
+                            },
+                            onClick = {
+                                headerOverflowOpen = false
+                                vm.requestDeleteCloudItem(
+                                    CloudItem(
+                                        id = currentId,
+                                        name = folderName.ifBlank { headerTitle }.ifBlank { currentId },
+                                        isFolder = true,
+                                        isShareRoot = canLeaveCurrentSharedRoot
+                                    )
+                                )
+                            }
                         )
                     }
-                    DropdownMenu(
-                        expanded = headerOverflowOpen,
-                        onDismissRequest = { headerOverflowOpen = false }
-                    ) {
-                        // AT-SFD-9: open CloudFolder page Delete → same E12 fork as list rows.
-                        if (canDeleteCurrent && currentId != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(ru.protolink.communicator.util.CloudFolderDelete.deleteMenu(lang))
-                                },
-                                onClick = {
-                                    headerOverflowOpen = false
-                                    vm.requestDeleteCloudItem(
-                                        CloudItem(
-                                            id = currentId,
-                                            name = folderName.ifBlank { headerTitle }.ifBlank { currentId },
-                                            isFolder = true,
-                                            isShareRoot = canLeaveCurrentSharedRoot
-                                        )
-                                    )
-                                }
-                            )
-                        }
-                        if (canLeaveCurrentSharedRoot) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(ru.protolink.communicator.util.ShareSheetCloudStrings.leaveMenu(lang))
-                                },
-                                onClick = {
-                                    headerOverflowOpen = false
-                                    currentId?.let { leaveConfirmEntityId = it }
-                                }
-                            )
-                        }
+                    if (canLeaveCurrentSharedRoot) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(ru.protolink.communicator.util.ShareSheetCloudStrings.leaveMenu(lang))
+                            },
+                            onClick = {
+                                headerOverflowOpen = false
+                                currentId?.let { leaveConfirmEntityId = it }
+                            }
+                        )
                     }
                 }
             }
@@ -1472,7 +1494,8 @@ fun CloudScreen(
                                                 vm.openCloudFolderTreeRow(row.id)
                                             },
                                             onLongClick = {
-                                                if (canRenameTree) treeMenuId = row.id
+                                                // QDN1: Info always; Rename when writable.
+                                                treeMenuId = row.id
                                             }
                                         ),
                                     verticalAlignment = Alignment.CenterVertically
@@ -1502,6 +1525,13 @@ fun CloudScreen(
                                 expanded = treeMenuOpen,
                                 onDismissRequest = { treeMenuId = null }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Info") },
+                                    onClick = {
+                                        treeMenuId = null
+                                        openCloudInfo(id = row.id, name = row.name, isFolder = true)
+                                    }
+                                )
                                 if (canRenameTree) {
                                     DropdownMenuItem(
                                         text = { Text("Rename") },
@@ -1781,6 +1811,18 @@ fun CloudScreen(
                                     expanded = showMenu,
                                     onDismissRequest = { itemMenuId = null }
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Info") },
+                                        onClick = {
+                                            itemMenuId = null
+                                            openCloudInfo(
+                                                id = item.id,
+                                                name = item.name,
+                                                isFolder = item.isFolder,
+                                                sizeDisplay = item.sizeDisplay
+                                            )
+                                        }
+                                    )
                                     if (item.isFolder && vm.canRenameCloudItem(item)) {
                                         DropdownMenuItem(
                                             text = { Text("Rename") },
@@ -1941,6 +1983,37 @@ fun CloudScreen(
         }
     }
 
+    infoSnapshot?.let { snap ->
+        val factRows = ru.protolink.communicator.util.CloudItemInfoFacts.rows(snap)
+        AlertDialog(
+            onDismissRequest = { infoSnapshot = null },
+            title = { Text(snap.title) },
+            text = {
+                if (factRows.isEmpty()) {
+                    Text("No details available.")
+                } else {
+                    Column {
+                        factRows.forEach { row ->
+                            Text(
+                                row.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF8E8E8E)
+                            )
+                            Text(
+                                row.value,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = igAccent
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { infoSnapshot = null }) { Text("Close") }
+            }
+        )
+    }
     if (state.notesReloadPrompt) {
         AlertDialog(
             onDismissRequest = { vm.dismissNotesReloadPrompt() },

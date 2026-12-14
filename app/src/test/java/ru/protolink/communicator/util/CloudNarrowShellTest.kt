@@ -122,6 +122,17 @@ class CloudNarrowShellTest {
             .isFalse()
     }
 
+    /** QDN1 residual: tree painted ⇒ shell ← never co-visible (wide + narrow tree). */
+    @Test
+    fun qdn1_shellBack_hidden_whenever_tree_painted() {
+        val tree = CloudNarrowShell.Panel.Tree
+        val contents = CloudNarrowShell.Panel.Contents
+        assertThat(CloudNarrowShell.shouldShowShellBack(false, tree, true)).isFalse()
+        assertThat(CloudNarrowShell.shouldShowShellBack(false, contents, true)).isFalse()
+        assertThat(CloudNarrowShell.shouldShowShellBack(true, tree, true)).isFalse()
+        assertThat(CloudNarrowShell.shouldShowShellBack(true, contents, true)).isTrue()
+    }
+
     /**
      * Phone-width ADY-LX9 (~372–418dp) stays on narrow XOR contents — that path had the
      * fillMaxSize Row overflow that clipped MyNotesFolder kids to one visible row.
