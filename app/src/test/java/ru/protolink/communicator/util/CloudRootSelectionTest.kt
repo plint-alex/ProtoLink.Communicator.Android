@@ -123,6 +123,24 @@ class CloudRootSelectionTest {
     }
 
     @Test
+    fun pickCanonicalPreferringRichness_incompleteProbeDropsSparseLastOpen() {
+        // AT-FPI1-5 residual after 1.2.16: probe omit healthy (no key) must not CountOf=0 and
+        // keep sparse LastOpen (1 kid) — Ready heal then returns healed==listed.
+        val roots = listOf(
+            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00", drive),
+            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00", userId)
+        )
+        val incomplete = mapOf(drive.lowercase() to 1) // healthy omitted
+        assertThat(
+            CloudRootSelection.pickCanonicalPreferringRichness(
+                roots,
+                preferredId = drive,
+                folderChildCountByRemoteId = incomplete
+            )
+        ).isEqualTo(healthy)
+    }
+
+    @Test
     fun pickCanonicalPreferringRichness_allZeroPrefersNonSelfParentedOverEmptyLastOpenGhost() {
         // Live 2026-12-04: probes all 0 / LastOpen=5c33 ghost — must not stick; pick 8aec.
         val roots = listOf(

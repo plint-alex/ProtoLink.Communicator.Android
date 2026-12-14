@@ -318,10 +318,25 @@ object CloudInteractiveListing {
     /**
      * CLOUD_BROWSE_EMPTY_DESPITE_API_KIDS: when values-light is empty (timeout / race /
      * cold map), Soft Ready sync-meta rows must paint if present — Win
-     * TryApplySyncMetaSoftReady. API rows always win when non-empty.
+     * TryApplySyncMetaSoftReady. API rows win when non-empty unless
+     * [preferRicherSoftWhenApiSparse]: under a CloudRoot, sparse Api (≤[sparseMax]) must not
+     * wipe richer Soft Ready map rows (AT-FPI1-5: 1× qfr1childtest vs User_Test_1 maps).
      */
-    fun <T> preferApiOrSoftReady(apiRows: List<T>, softReadyRows: List<T>): List<T> =
-        if (apiRows.isNotEmpty()) apiRows else softReadyRows
+    fun <T> preferApiOrSoftReady(
+        apiRows: List<T>,
+        softReadyRows: List<T>,
+        preferRicherSoftWhenApiSparse: Boolean = false,
+        sparseMax: Int = CloudRootSelection.SPARSE_CLOUD_ROOT_CHILD_MAX
+    ): List<T> {
+        if (apiRows.isEmpty()) return softReadyRows
+        if (preferRicherSoftWhenApiSparse &&
+            apiRows.size <= sparseMax &&
+            softReadyRows.size > apiRows.size
+        ) {
+            return softReadyRows
+        }
+        return apiRows
+    }
 
     /** CML1 presence: on disk only / on cloud only / both sides. */
     enum class CloudPresenceKind {

@@ -50,6 +50,9 @@ object CloudRootSelection {
             .id
     }
 
+    /** Ready/Soft Ready heal treats this many folder kids as sparse (AT-FPI1-5 twin). */
+    const val SPARSE_CLOUD_ROOT_CHILD_MAX = 3
+
     /**
      * Same pool as [pickCanonical], but prefer the root with the most CloudFolder/CloudRoot
      * children so an empty/sparse first-page twin / keep-data LastOpen cannot become My Cloud
@@ -58,8 +61,11 @@ object CloudRootSelection {
      * Preferred (LastOpen) is kept only when nothing else is strictly richer by folder-child
      * count — empty **or sparse** preferred loses to a richer pool member
      * (ANDROID_SOFTREADY_EMPTY_LISTING / AT-FPI1-5 qfr1childtest sparse twin).
-     * When counts are unavailable/all-zero, prefer non-self-parented (MainParentId≠Id) over
-     * self-parented ghosts so sticky empty LastOpen cannot crown 5c33/ba92/3e5a over 8aec.
+     * Incomplete probes (sibling omitted from the count map) must **not** treat missing as 0
+     * and keep a sparse LastOpen — that re-FAIL class left Soft Ready on the twin after tip
+     * 1.2.16. When counts are unavailable/incomplete/all-zero, prefer non-self-parented
+     * (MainParentId≠Id) over self-parented ghosts so sticky empty LastOpen cannot crown
+     * 5c33/ba92/3e5a over 8aec.
      */
     fun pickCanonicalPreferringRichness(
         roots: List<Candidate>,
@@ -71,9 +77,18 @@ object CloudRootSelection {
         val pref = preferredId?.trim().orEmpty()
         val prefInPool = pref.isNotEmpty() && pool.any { it.id.equals(pref, ignoreCase = true) }
         val hasCounts = folderChildCountByRemoteId.isNotEmpty()
+        val countsComplete = hasCounts &&
+            pool.all { folderChildCountByRemoteId.containsKey(it.id.lowercase()) }
         if (prefInPool) {
-            if (!hasCounts) {
-                return preferNonSelfThenEarliest(pool, preferredId = pref).id
+            if (!countsComplete) {
+                // No counts, or probe omitted a sibling (omit≠0): sparse LastOpen must not stick.
+                val prefCount = folderChildCountByRemoteId[pref.lowercase()] ?: 0
+                val dropSparsePreferred =
+                    !hasCounts || prefCount <= SPARSE_CLOUD_ROOT_CHILD_MAX
+                return preferNonSelfThenEarliest(
+                    pool,
+                    preferredId = if (dropSparsePreferred) null else pref
+                ).id
             }
             val prefCount = folderChildCountByRemoteId[pref.lowercase()] ?: 0
             val maxOther = pool
@@ -90,7 +105,7 @@ object CloudRootSelection {
                 return preferNonSelfThenEarliest(pool, preferredId = pref).id
             }
         }
-        if (!hasCounts) {
+        if (!countsComplete) {
             return preferNonSelfThenEarliest(pool, preferredId = null).id
         }
         return pool

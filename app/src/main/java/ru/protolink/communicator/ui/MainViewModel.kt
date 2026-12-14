@@ -1375,7 +1375,15 @@ class MainViewModel @Inject constructor(
                     .filter { !isDeletedRemoteId(it.id) }
             )
             // Soft Ready when GetEntities returned empty (Win TryApplySyncMetaSoftReady).
-            CloudInteractiveListing.preferApiOrSoftReady(apiItems, softReadyCloudItems(folderId))
+            // AT-FPI1-5: sparse Api under CloudRoot must not wipe richer Soft Ready maps.
+            val soft = softReadyCloudItems(folderId)
+            val cloudRootListing = CloudRootSelection.isKnownCloudRoot(folderId, knownCloudRootIds) ||
+                folderId.equals(cloudRootId, ignoreCase = true)
+            CloudInteractiveListing.preferApiOrSoftReady(
+                apiItems,
+                soft,
+                preferRicherSoftWhenApiSparse = cloudRootListing
+            )
         }
         // CML1: mapped folder → local disk ∪ cloud/graph children + presence.
         val unioned = applyMappedLocalUnion(folderId, apiOrSoft).toMutableList()
@@ -2096,13 +2104,17 @@ class MainViewModel @Inject constructor(
             // Empty/sparse known CloudRoot while duplicates exist → re-resolve richer My Cloud
             // (CLOUD_LISTING_DIVERGE_FOLDER_SET / AT-FPI1-5: sticky qfr1childtest twin vs healthy).
             // Gate on low Ready count so healthy My Cloud does not re-probe roots every paint.
+            // Heal ignores LastOpen preferred — tip 1.2.16 re-resolve with LastOpen still returned
+            // the same sparse twin when healthy probe was omitted (missing count treated as 0).
             if (!CloudVirtualNodes.isVirtual(folderId) &&
-                items.size <= 3 &&
+                items.size <= CloudRootSelection.SPARSE_CLOUD_ROOT_CHILD_MAX &&
                 CloudRootSelection.isKnownCloudRoot(folderId, knownCloudRootIds)
             ) {
                 val userId = auth.current()?.userId
                 if (!userId.isNullOrBlank()) {
-                    val healed = runCatching { resolveCanonicalCloudRootId(userId) }.getOrNull()
+                    val healed = runCatching {
+                        resolveCanonicalCloudRootId(userId, ignoreLastOpenPreferred = true)
+                    }.getOrNull()
                     if (healed != null &&
                         CloudRootSelection.shouldHealEmptyCloudRootListing(
                             listedFolderId = folderId,
@@ -4692,8 +4704,14 @@ class MainViewModel @Inject constructor(
      * + page under-user fully (UserContacts flood buries CloudRoot past take=200), then
      * PickCanonical + richness so empty self-parented twins cannot become My Cloud
      * (ANDROID_SOFTREADY_EMPTY_LISTING / CLOUD_LISTING_DIVERGE_FOLDER_SET).
+     *
+     * @param ignoreLastOpenPreferred Ready heal path — do not re-crown sparse keep-data LastOpen
+     * while richness / non-self pick can move My Cloud (AT-FPI1-5 residual after 1.2.16).
      */
-    private suspend fun resolveCanonicalCloudRootId(userId: String): String? {
+    private suspend fun resolveCanonicalCloudRootId(
+        userId: String,
+        ignoreLastOpenPreferred: Boolean = false
+    ): String? {
         val roots = loadUserCloudRootCandidates()
         knownCloudRootIds.clear()
         for (r in roots) knownCloudRootIds.add(r.id)
@@ -4707,11 +4725,15 @@ class MainViewModel @Inject constructor(
         }
         val mapped = mappingStore.load().map { it.cloudFolderId }.toSet()
         val lastOpen = settingsStore.load().lastOpenCloudEntityId
-        val preferred = CloudRootSelection.resolvePreferredCloudRootId(
-            knownCloudRootIds = knownCloudRootIds,
-            lastOpenCloudEntityId = lastOpen,
-            currentMyCloudRootId = cloudRootId
-        )
+        val preferred = if (ignoreLastOpenPreferred) {
+            null
+        } else {
+            CloudRootSelection.resolvePreferredCloudRootId(
+                knownCloudRootIds = knownCloudRootIds,
+                lastOpenCloudEntityId = lastOpen,
+                currentMyCloudRootId = cloudRootId
+            )
+        }
         val counts = if (roots.size > 1) {
             probeCloudRootFolderChildCounts(roots.map { it.id })
         } else {
@@ -4725,13 +4747,18 @@ class MainViewModel @Inject constructor(
         )
         Log.i(
             "ProtoLinkCloud",
-            "CloudRoot pick id=$picked roots=${roots.size} preferred=$preferred counts=$counts"
+            "CloudRoot pick id=$picked roots=${roots.size} preferred=$preferred " +
+                "ignoreLastOpen=$ignoreLastOpenPreferred counts=$counts"
         )
         // When richness overrides empty LastOpen, persist so keep-data does not re-stick.
         if (!picked.isNullOrBlank() &&
+            !ignoreLastOpenPreferred &&
             preferred != null &&
             !picked.equals(preferred, ignoreCase = true)
         ) {
+            persistLastOpenCloudEntity(picked)
+        }
+        if (!picked.isNullOrBlank() && ignoreLastOpenPreferred) {
             persistLastOpenCloudEntity(picked)
         }
         return picked

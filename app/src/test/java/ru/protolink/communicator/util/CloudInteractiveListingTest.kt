@@ -252,6 +252,21 @@ class CloudInteractiveListingTest {
         val painted = CloudInteractiveListing.preferApiOrSoftReady(emptyList(), soft)
         assertThat(painted.map { it.name }).containsAtLeast("dev ops", "docusign", "ef commands")
         assertThat(CloudInteractiveListing.preferApiOrSoftReady(soft.take(1), soft)).hasSize(1)
+        // AT-FPI1-5: sparse Api under CloudRoot keeps richer Soft Ready maps.
+        val sparseApi = soft.take(1)
+        val richerSoft = CloudInteractiveListing.preferApiOrSoftReady(
+            sparseApi,
+            soft,
+            preferRicherSoftWhenApiSparse = true
+        )
+        assertThat(richerSoft).hasSize(soft.size)
+        assertThat(
+            CloudInteractiveListing.preferApiOrSoftReady(
+                sparseApi,
+                soft,
+                preferRicherSoftWhenApiSparse = false
+            )
+        ).hasSize(1)
     }
 
     @Test
