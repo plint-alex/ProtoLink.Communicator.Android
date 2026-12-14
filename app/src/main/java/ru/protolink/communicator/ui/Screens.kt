@@ -176,7 +176,6 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     var showAuthFlow by remember { mutableStateOf(false) }
     val config = LocalConfiguration.current
     val compactWidth = config.screenWidthDp < 600
-    val notesEditing = tab == AuthShellGate.QUICK_STORE_TAB && state.selectedNotePath != null
     val messengerInChat = tab == AuthShellGate.MESSENGER_TAB && state.selectedContact != null
     // QBP1: hoist narrow panel so TopAppBar can host ← left of Settings.
     var qsNarrowPanel by remember { mutableStateOf(CloudNarrowShell.coldOpenPanel()) }
@@ -189,10 +188,9 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     // MCA1: New group icon in TopAppBar near Settings (not contacts Chats panel).
     var showMessengerCreateGroup by remember { mutableStateOf(false) }
     // STP1: bottom tabs/nav always stay visible (status text may hide when idle).
-    // MBP1: Messenger keeps TopAppBar so ← can sit left of Settings (notes editor may still hide).
-    // QBP1: Quick store keeps TopAppBar for ← left of Settings (notes editor may still hide).
-    val hideTopBar = (compactWidth && notesEditing) ||
-        MessengerNarrowShell.shouldHideTopBarForMessenger()
+    // MBP1: Messenger keeps TopAppBar so ← can sit left of Settings.
+    // QBP1/NBP1: Quick store keeps TopAppBar for ← left of Settings — never hide solely because a note is open.
+    val hideTopBar = MessengerNarrowShell.shouldHideTopBarForMessenger()
     val context = LocalContext.current
     val activity = context as? androidx.activity.ComponentActivity
     val appScope = rememberCoroutineScope()
@@ -3739,12 +3737,13 @@ fun NotesScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else if (showEditor) {
+            // NBP1: ← lives on shell TopAppBar (CloudNarrowShell XOR), not note-panel chrome.
             NotesEditorPane(
                 title = state.selectedNotePath.orEmpty(),
                 content = state.notesContent,
                 documentId = state.selectedNoteDocumentId,
                 siblingFiles = state.notesSiblingFiles,
-                showBack = true,
+                showBack = false,
                 onBack = { web, sc -> flushNoteAndLeave(web, sc, vm) },
                 onScheduleSave = { html -> vm.scheduleSaveSelectedNote(html) },
                 onNewNote = { vm.requestCreateNoteFromEditor() },

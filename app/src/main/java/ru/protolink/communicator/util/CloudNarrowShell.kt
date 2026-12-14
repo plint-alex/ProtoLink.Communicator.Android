@@ -13,6 +13,7 @@ package ru.protolink.communicator.util
  *
  * TWX1: shell ← must XOR with the **painted** tree panel (CloudScreen maxWidth), not a
  * separate config.screenWidthDp guess — hoist [shouldShowShellBackForTreePaint].
+ * NBP1: open-note uses the same shell ← gate (never a note-only Back strip / hideTopBar).
  */
 object CloudNarrowShell {
     /** Layout contract: narrow contents = Box(weight) + LazyColumn(fillMaxSize). */

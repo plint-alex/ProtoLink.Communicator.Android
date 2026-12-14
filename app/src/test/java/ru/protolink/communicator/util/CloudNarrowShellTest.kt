@@ -100,6 +100,27 @@ class CloudNarrowShellTest {
     }
 
     @Test
+    fun nbp1_openNote_shellBack_matches_folder_xor_tree_paint() {
+        // Open note must share folder shell ←: tree painted ⇒ hide; tree off-screen ⇒ show.
+        assertThat(CloudNarrowShell.shouldShowShellBackForTreePaint(treePainted = true, hasTreeRows = true))
+            .isFalse()
+        assertThat(CloudNarrowShell.shouldShowShellBackForTreePaint(treePainted = false, hasTreeRows = true))
+            .isTrue()
+        assertThat(CloudNarrowShell.shouldShowShellBackForTreePaint(treePainted = false, hasTreeRows = false))
+            .isFalse()
+        assertThat(
+            CloudNarrowShell.shouldShowShellBack(true, CloudNarrowShell.Panel.Contents, true)
+        ).isEqualTo(
+            CloudNarrowShell.shouldShowShellBackForTreePaint(treePainted = false, hasTreeRows = true)
+        )
+        assertThat(
+            CloudNarrowShell.shouldShowShellBack(true, CloudNarrowShell.Panel.Tree, true)
+        ).isEqualTo(
+            CloudNarrowShell.shouldShowShellBackForTreePaint(treePainted = true, hasTreeRows = true)
+        )
+    }
+
+    @Test
     fun hbt1_mayPaintBackChrome_hidden_when_tree_panel_visible() {
         val tree = CloudNarrowShell.Panel.Tree
         val contents = CloudNarrowShell.Panel.Contents
