@@ -216,14 +216,20 @@ data class CloudFolderTreeRow(
     val isExpanded: Boolean = false,
     val canExpand: Boolean = false,
     val isLoading: Boolean = false,
-    /** CML1/CTV1 presence under a mapped folder (Unknown when unmapped / E8). */
+    /** CML1/CTV1 raw presence (QSL1 LocalOnly / unmapped CloudOnly / mapped union). */
     val presence: CloudInteractiveListing.CloudPresenceKind =
-        CloudInteractiveListing.CloudPresenceKind.Unknown
+        CloudInteractiveListing.CloudPresenceKind.Unknown,
+    /** FPI1: true when this row is a SyncMapping root or under a mapped union. */
+    val underSyncMap: Boolean = false
 ) {
-    val presenceLabel: String get() = CloudInteractiveListing.presenceLabel(presence)
-    val presenceGlyph: String get() = CloudInteractiveListing.presenceGlyph(presence)
+    val folderTreeChrome: CloudInteractiveListing.FolderTreeChromeKind
+        get() = CloudInteractiveListing.resolveFolderTreeChrome(presence, underSyncMap)
+    val presenceLabel: String
+        get() = CloudInteractiveListing.folderTreeChromeLabel(folderTreeChrome)
+    val presenceGlyph: String
+        get() = CloudInteractiveListing.folderTreeChromeGlyph(folderTreeChrome)
     val showPresence: Boolean
-        get() = presence != CloudInteractiveListing.CloudPresenceKind.Unknown
+        get() = folderTreeChrome != CloudInteractiveListing.FolderTreeChromeKind.Unknown
 }
 
 /** Open CloudFile preview (AT-PC2 / AT-PC4). */
@@ -515,9 +521,11 @@ class MainViewModel @Inject constructor(
     private var folderTreeRootId: String? = null
     private val folderTreeChildren = linkedMapOf<String, List<CloudFolderTree.Node>>()
     private val folderTreeNames = mutableMapOf<String, String>()
-    /** CTV1: CML1 presence for Folders-tree rows under a map (Unknown = unmapped / E8). */
+    /** CTV1/FPI1: CML1 presence for Folders-tree rows (LocalOnly/CloudOnly/Both; QSL1 Local). */
     private val folderTreePresence =
         mutableMapOf<String, CloudInteractiveListing.CloudPresenceKind>()
+    /** FPI1: tree ids that sit under a SyncMapping (mapped chrome vs plain Local/Cloud). */
+    private val folderTreeUnderMap = mutableSetOf<String>()
     /** CTV1: SAF/file mirror for a tree folder id (mapped / provisional). */
     private val folderTreeMirror = mutableMapOf<String, CloudFolderDelete.MirrorTarget>()
     /** CTV1: relative path under map root for provisional local-only tree ids. */
@@ -2912,13 +2920,11 @@ class MainViewModel @Inject constructor(
 
     /**
      * Soft Ready / Ready listing: seed tree-root children so E9g Folders panel is non-empty
-     * before refreshFolderTree GetEntities. CTF1: only when empty/Loading-only.
+     * before refreshFolderTree GetEntities. CTF1: empty/Loading-only full seed.
+     * FPI1: Notes-only ASAP must still merge cloud folder kids when listing has them.
      * CTV1: stamp CML1 presence from listing rows.
      */
     private fun seedFolderTreeFromSoftReadyItems(listedFolderId: String, items: List<CloudItem>) {
-        if (!CloudFolderTree.shouldSeedFolderTreeAsap(_state.value.cloudFolderTree.map { it.id })) {
-            return
-        }
         ensureFolderTreeChromeForSeed()
         val root = folderTreeRootId ?: return
         val fromItems = if (listedFolderId.equals(root, ignoreCase = true)) {
@@ -2934,7 +2940,48 @@ class MainViewModel @Inject constructor(
             collectLocalFolderTreeSeedItems(root, listedFolderId)
         }
         if (fromItems.isEmpty()) return
-        applyFolderTreeSeedNodes(root, fromItems)
+        val visibleIds = _state.value.cloudFolderTree.map { it.id }
+        if (CloudFolderTree.shouldSeedFolderTreeAsap(visibleIds)) {
+            applyFolderTreeSeedNodes(root, fromItems)
+            return
+        }
+        // FPI1: QSN1 Notes-first painted → still merge missing cloud kids (no lasting empty cloud).
+        mergeMissingCloudFolderTreeKids(root, fromItems)
+    }
+
+    /**
+     * FPI1: when Folders tree already has Notes-only ASAP rows, merge listing/Soft Ready cloud
+     * folder ids that are missing — without wiping Notes or re-injecting map Soft Ready flicker.
+     */
+    private fun mergeMissingCloudFolderTreeKids(root: String, incoming: List<CloudFolderTree.Node>) {
+        val prior = folderTreeChildren.entries
+            .firstOrNull { it.key.equals(root, ignoreCase = true) }
+            ?.value
+            ?: return
+        val priorKeys = prior.mapTo(HashSet()) { it.id.lowercase() }
+        val missingCloud = incoming.filter { n ->
+            if (n.id.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(n.id)) return@filter false
+            if (QuickStoreLocalRootIds.isLocalBrowseId(n.id)) return@filter false
+            !priorKeys.contains(n.id.lowercase())
+        }
+        if (missingCloud.isEmpty()) return
+        val merged = CloudFolderTree.mergeStackedFolderRoots(
+            prior,
+            missingCloud,
+            root,
+            knownCloudRootIds
+        )
+        for (n in merged) {
+            folderTreeNames[n.id] = n.name
+            folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+            stampFolderTreePresenceForVisibleRow(n.id)
+        }
+        folderTreeChildren[root] = merged
+        folderTreeFolderCount = maxOf(
+            folderTreeFolderCount,
+            merged.count { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+        )
+        rebuildFolderTreeRows()
     }
 
     /** CTV1: copy CML1 presence / provisional paths from contents rows into tree caches. */
@@ -3195,6 +3242,8 @@ class MainViewModel @Inject constructor(
             for (n in keptHub) {
                 folderTreeNames[n.id] = n.name
                 folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+                folderTreePresence[n.id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
+                folderTreeUnderMap.removeAll { it.equals(n.id, ignoreCase = true) }
             }
             if (hubKids.isNotEmpty() && keptHub !== priorKids) {
                 folderTreeFolderCount =
@@ -3206,12 +3255,30 @@ class MainViewModel @Inject constructor(
             return
         }
 
-        // Smaller Take after Ready paint — avoid Take=200 IncludeValues contending with
-        // listing hydrate under sync GetEntities flood (Win InteractiveListingPageSize).
+        // QSL1/FPI1: unmapped local-only root/child — SAF folders only (no Api); Local chrome.
+        if (QuickStoreLocalRootIds.isLocalBrowseId(parentId) ||
+            (localOnlyBrowseById.containsKey(parentId) &&
+                !isFolderSynced(parentId) &&
+                !CloudInteractiveListing.isProvisionalLocalId(parentId))
+        ) {
+            val qslKids = buildQuickStoreLocalOnlyFolderTreeKids(parentId)
+            val keptQsl = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorKids, qslKids)
+            if (qslKids.isNotEmpty() && keptQsl !== priorKids) {
+                folderTreeFolderCount =
+                    (folderTreeFolderCount + qslKids.size)
+                        .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
+            }
+            folderTreeChildren[parentId] = keptQsl
+            folderTreeLoaded.add(parentId)
+            return
+        }
+
+        // FPI1 / Win parity: values-light tree Ensure — IncludeValues under sync GE flood
+        // soft-fails empty and left Notes-only ASAP with no cloud kids (AT-FPI1-5).
         val list = api.getEntities(
             GetEntitiesRequest(
                 parentIds = listOf(parentId),
-                includeValues = true,
+                includeValues = false,
                 take = CloudInteractiveListing.PAGE_SIZE
             )
         )
@@ -3363,19 +3430,19 @@ class MainViewModel @Inject constructor(
     }
 
     /**
-     * CTV1: under a mapping, merge local-disk/SAF folders into Folders-tree kids and stamp presence.
-     * Unmapped → clear presence (E8). Missing path / SAF soft-fails empty local (NFR-SYNC-1).
+     * CTV1/FPI1: under a mapping, merge local-disk/SAF folders into Folders-tree kids and stamp presence.
+     * Unmapped Api kids → CloudOnly tree chrome (FPI1). Missing path / SAF soft-fails empty local (NFR-SYNC-1).
      */
     private fun applyMappedLocalUnionToFolderTreeKids(
         parentId: String,
         cloudKids: List<CloudFolderTree.Node>
     ): List<CloudFolderTree.Node> {
         val mirror = resolveTreeFolderMirror(parentId)
-        if (mirror == null) {
+        val parentUnderMap = isFolderTreeParentUnderMap(parentId)
+        if (mirror == null || !parentUnderMap) {
             for (n in cloudKids) {
-                folderTreePresence.keys
-                    .filter { it.equals(n.id, ignoreCase = true) }
-                    .forEach { folderTreePresence.remove(it) }
+                if (CloudFolderTree.isStartupLoadingPlaceholder(n.id)) continue
+                stampFolderTreePresenceForVisibleRow(n.id)
             }
             return cloudKids
         }
@@ -3406,6 +3473,7 @@ class MainViewModel @Inject constructor(
             folderTreeNames[row.id] = row.name
             folderTreeCodes.putIfAbsent(row.id.lowercase(), CloudCodes.CLOUD_FOLDER)
             folderTreePresence[row.id] = row.presence
+            folderTreeUnderMap.add(row.id)
             if (!row.localRelativePath.isNullOrBlank()) {
                 folderTreeLocalRelPath[row.id] = row.localRelativePath
             }
@@ -3461,6 +3529,7 @@ class MainViewModel @Inject constructor(
             folderTreeNames[row.id] = row.name
             folderTreeCodes.putIfAbsent(row.id.lowercase(), CloudCodes.CLOUD_FOLDER)
             folderTreePresence[row.id] = row.presence
+            folderTreeUnderMap.add(row.id)
             if (!row.localRelativePath.isNullOrBlank()) {
                 folderTreeLocalRelPath[row.id] = row.localRelativePath
             }
@@ -3475,6 +3544,59 @@ class MainViewModel @Inject constructor(
                 isMappedRoot = false
             )
             CloudFolderTree.Node(row.id, row.name)
+        }
+    }
+
+    /** QSL1/FPI1: expand unmapped Notes SAF tree — nested folders stamp Local chrome. */
+    private fun buildQuickStoreLocalOnlyFolderTreeKids(parentId: String): List<CloudFolderTree.Node> {
+        val ref = localOnlyBrowseById[parentId] ?: return emptyList()
+        val kids = listLocalOnlyChildren(ref.treeUri, ref.documentId, rootUri = ref.treeUri)
+        val result = ArrayList<CloudFolderTree.Node>()
+        for (kid in kids) {
+            if (!kid.isFolder) continue
+            folderTreeNames[kid.id] = kid.name
+            folderTreeCodes.putIfAbsent(kid.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+            folderTreePresence[kid.id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
+            folderTreeUnderMap.removeAll { it.equals(kid.id, ignoreCase = true) }
+            result.add(CloudFolderTree.Node(kid.id, kid.name))
+        }
+        return result
+    }
+
+    private fun isFolderSynced(folderId: String): Boolean =
+        mappingStore.load().any { it.cloudFolderId.equals(folderId, ignoreCase = true) }
+
+    private fun isFolderTreeParentUnderMap(parentId: String): Boolean {
+        if (parentId.isBlank()) return false
+        if (isFolderSynced(parentId)) return true
+        if (CloudInteractiveListing.isProvisionalLocalId(parentId)) return true
+        return folderTreeUnderMap.any { it.equals(parentId, ignoreCase = true) }
+    }
+
+    /** FPI1: ensure visible stacked roots have Local / Cloud / Mapped chrome before paint. */
+    private fun stampFolderTreePresenceForVisibleRow(id: String) {
+        if (id.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(id)) return
+        if (QuickStoreLocalRootIds.isLocalBrowseId(id)) {
+            folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
+            folderTreeUnderMap.removeAll { it.equals(id, ignoreCase = true) }
+            return
+        }
+        if (isFolderSynced(id) || CloudInteractiveListing.isProvisionalLocalId(id)) {
+            folderTreeUnderMap.add(id)
+            val cur = folderTreePresence.entries
+                .firstOrNull { it.key.equals(id, ignoreCase = true) }
+                ?.value
+            if (cur == null || cur == CloudInteractiveListing.CloudPresenceKind.Unknown) {
+                folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.Both
+            }
+            return
+        }
+        val cur = folderTreePresence.entries
+            .firstOrNull { it.key.equals(id, ignoreCase = true) }
+            ?.value
+        if (cur == null || cur == CloudInteractiveListing.CloudPresenceKind.Unknown) {
+            folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.CloudOnly
+            folderTreeUnderMap.removeAll { it.equals(id, ignoreCase = true) }
         }
     }
 
@@ -3531,10 +3653,14 @@ class MainViewModel @Inject constructor(
         _state.update { s ->
             s.copy(
                 cloudFolderTree = visible.map { row ->
+                    stampFolderTreePresenceForVisibleRow(row.id)
                     val presence = folderTreePresence.entries
                         .firstOrNull { it.key.equals(row.id, ignoreCase = true) }
                         ?.value
                         ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+                    val underMap = folderTreeUnderMap.any { it.equals(row.id, ignoreCase = true) } ||
+                        isFolderSynced(row.id) ||
+                        CloudInteractiveListing.isProvisionalLocalId(row.id)
                     CloudFolderTreeRow(
                         id = row.id,
                         name = row.name,
@@ -3543,7 +3669,8 @@ class MainViewModel @Inject constructor(
                         isExpanded = row.isExpanded,
                         canExpand = row.canExpand,
                         isLoading = row.isLoading,
-                        presence = presence
+                        presence = presence,
+                        underSyncMap = underMap
                     )
                 }
             )
@@ -3554,6 +3681,7 @@ class MainViewModel @Inject constructor(
         folderTreeChildren.clear()
         folderTreeNames.clear()
         folderTreePresence.clear()
+        folderTreeUnderMap.clear()
         folderTreeMirror.clear()
         folderTreeLocalRelPath.clear()
         folderTreeExpanded.clear()

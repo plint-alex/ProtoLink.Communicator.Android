@@ -331,6 +331,18 @@ object CloudInteractiveListing {
         Both
     }
 
+    /**
+     * FPI1 Folders-tree human chrome (distinct from CML1 browse short labels).
+     * Local / Cloud / Mapped / Mapped-but-not-synced.
+     */
+    enum class FolderTreeChromeKind {
+        Unknown,
+        Local,
+        Cloud,
+        Mapped,
+        MappedNotSynced
+    }
+
     /** Immediate local-disk / SAF child under a mapped folder (CML1). */
     data class LocalDiskChild(
         val leafName: String,
@@ -359,6 +371,47 @@ object CloudInteractiveListing {
         CloudPresenceKind.CloudOnly -> "☁"
         CloudPresenceKind.Both -> "⇄"
         CloudPresenceKind.Unknown -> ""
+    }
+
+    /**
+     * FPI1: map CML1 presence + under-SyncMapping into Folders-tree chrome.
+     * Unmapped LocalOnly → Local; unmapped CloudOnly → Cloud; under map Both → Mapped;
+     * under map LocalOnly/CloudOnly → MappedNotSynced. Under map with Unknown → Mapped.
+     */
+    fun resolveFolderTreeChrome(
+        presence: CloudPresenceKind,
+        underSyncMap: Boolean
+    ): FolderTreeChromeKind {
+        if (underSyncMap) {
+            return when (presence) {
+                CloudPresenceKind.Both -> FolderTreeChromeKind.Mapped
+                CloudPresenceKind.LocalOnly,
+                CloudPresenceKind.CloudOnly -> FolderTreeChromeKind.MappedNotSynced
+                else -> FolderTreeChromeKind.Mapped
+            }
+        }
+        return when (presence) {
+            CloudPresenceKind.LocalOnly -> FolderTreeChromeKind.Local
+            CloudPresenceKind.CloudOnly -> FolderTreeChromeKind.Cloud
+            CloudPresenceKind.Both -> FolderTreeChromeKind.Mapped
+            CloudPresenceKind.Unknown -> FolderTreeChromeKind.Unknown
+        }
+    }
+
+    fun folderTreeChromeGlyph(chrome: FolderTreeChromeKind): String = when (chrome) {
+        FolderTreeChromeKind.Local -> "⌂"
+        FolderTreeChromeKind.Cloud -> "☁"
+        FolderTreeChromeKind.Mapped -> "⇄"
+        FolderTreeChromeKind.MappedNotSynced -> "⇅"
+        FolderTreeChromeKind.Unknown -> ""
+    }
+
+    fun folderTreeChromeLabel(chrome: FolderTreeChromeKind): String = when (chrome) {
+        FolderTreeChromeKind.Local -> "Local"
+        FolderTreeChromeKind.Cloud -> "Cloud"
+        FolderTreeChromeKind.Mapped -> "Mapped"
+        FolderTreeChromeKind.MappedNotSynced -> "Mapped · not synced"
+        FolderTreeChromeKind.Unknown -> ""
     }
 
     /**

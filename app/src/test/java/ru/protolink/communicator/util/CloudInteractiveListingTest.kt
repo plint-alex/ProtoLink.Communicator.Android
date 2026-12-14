@@ -518,6 +518,76 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun folderTreeChrome_fpi1_fourDistinctStates() {
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                underSyncMap = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Local)
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                underSyncMap = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Cloud)
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(
+                CloudInteractiveListing.CloudPresenceKind.Both,
+                underSyncMap = true
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                underSyncMap = true
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                underSyncMap = true
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+
+        assertThat(
+            CloudInteractiveListing.folderTreeChromeLabel(
+                CloudInteractiveListing.FolderTreeChromeKind.Local
+            )
+        ).isEqualTo("Local")
+        assertThat(
+            CloudInteractiveListing.folderTreeChromeLabel(
+                CloudInteractiveListing.FolderTreeChromeKind.Cloud
+            )
+        ).isEqualTo("Cloud")
+        assertThat(
+            CloudInteractiveListing.folderTreeChromeLabel(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped
+            )
+        ).isEqualTo("Mapped")
+        assertThat(
+            CloudInteractiveListing.folderTreeChromeLabel(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced
+            )
+        ).isEqualTo("Mapped · not synced")
+
+        assertThat(
+            CloudInteractiveListing.folderTreeChromeGlyph(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced
+            )
+        ).isEqualTo("⇅")
+        assertThat(
+            CloudInteractiveListing.folderTreeChromeLabel(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced
+            )
+        ).isNotEqualTo(
+            CloudInteractiveListing.folderTreeChromeLabel(
+                CloudInteractiveListing.FolderTreeChromeKind.Local
+            )
+        )
+    }
+
+    @Test
     fun mergeMappedLocalFolderTreeKids_localOnly_cloudOnly_both_ignoresFiles() {
         val bothId = "11111111-2222-3333-4444-555555555555"
         val cloudId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
