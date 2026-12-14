@@ -60,6 +60,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -172,14 +173,16 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
     var showAuthFlow by remember { mutableStateOf(false) }
     val config = LocalConfiguration.current
     val compactWidth = config.screenWidthDp < 600
-    val qsNarrowWidth = CloudNarrowShell.isNarrow(config.screenWidthDp)
     val notesEditing = tab == AuthShellGate.QUICK_STORE_TAB && state.selectedNotePath != null
     val messengerInChat = tab == AuthShellGate.MESSENGER_TAB && state.selectedContact != null
     // QBP1: hoist narrow panel so TopAppBar can host ← left of Settings.
     var qsNarrowPanel by remember { mutableStateOf(CloudNarrowShell.coldOpenPanel()) }
+    // TWX1: hoist actual tree paint from CloudScreen (maxWidth) — never guess via config.screenWidthDp.
+    // Default true so ← does not flash before first SideEffect on wide cold open with rows.
+    var qsTreePainted by remember { mutableStateOf(true) }
     val qsHasTreeRows = state.cloudFolderTree.isNotEmpty()
     val qsShowShellBack = tab == AuthShellGate.QUICK_STORE_TAB &&
-        CloudNarrowShell.shouldShowShellBack(qsNarrowWidth, qsNarrowPanel, qsHasTreeRows)
+        CloudNarrowShell.shouldShowShellBackForTreePaint(qsTreePainted, qsHasTreeRows)
     // MCA1: New group icon in TopAppBar near Settings (not contacts Chats panel).
     var showMessengerCreateGroup by remember { mutableStateOf(false) }
     // STP1: bottom tabs/nav always stay visible (status text may hide when idle).
@@ -609,7 +612,8 @@ fun CommunicatorAppScreen(vm: MainViewModel = hiltViewModel()) {
                     state,
                     onNotesWebViewChanged = { notesWebView = it },
                     narrowPanel = qsNarrowPanel,
-                    onNarrowPanelChange = { qsNarrowPanel = it }
+                    onNarrowPanelChange = { qsNarrowPanel = it },
+                    onTreePaintedChange = { qsTreePainted = it }
                 )
             }
         }
@@ -965,7 +969,8 @@ fun CloudScreen(
     state: UiState,
     onNotesWebViewChanged: (WebView?) -> Unit = {},
     narrowPanel: CloudNarrowShell.Panel? = null,
-    onNarrowPanelChange: ((CloudNarrowShell.Panel) -> Unit)? = null
+    onNarrowPanelChange: ((CloudNarrowShell.Panel) -> Unit)? = null,
+    onTreePaintedChange: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val notesScope = rememberCoroutineScope()
@@ -1130,6 +1135,8 @@ fun CloudScreen(
     val isNarrowShell = CloudNarrowShell.isNarrow(maxWidth.value)
     val hasTreeRows = state.cloudFolderTree.isNotEmpty()
     val showTreePanel = CloudNarrowShell.showTreePanel(isNarrowShell, narrowPanelState, hasTreeRows)
+    // TWX1: publish paint truth to shell TopAppBar so ← XOR never uses a divergent width.
+    SideEffect { onTreePaintedChange?.invoke(showTreePanel) }
     val showContentsPanel =
         CloudNarrowShell.showContentsPanel(isNarrowShell, narrowPanelState, hasTreeRows) &&
             showQsFolderList

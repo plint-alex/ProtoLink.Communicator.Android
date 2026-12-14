@@ -156,4 +156,41 @@ class CloudNarrowShellTest {
             )
         ).isFalse()
     }
+
+    /** TWX1 AT-TWX1-1: wide + rows ⇒ tree stays regardless of panel leftover. */
+    @Test
+    fun twx1_widePermanence_treeStaysRegardlessOfPanel() {
+        val tree = CloudNarrowShell.Panel.Tree
+        val contents = CloudNarrowShell.Panel.Contents
+        assertThat(CloudNarrowShell.mustKeepWideTreePainted(isNarrow = false, hasTreeRows = true))
+            .isTrue()
+        assertThat(CloudNarrowShell.mustKeepWideTreePainted(isNarrow = false, hasTreeRows = false))
+            .isFalse()
+        assertThat(CloudNarrowShell.mustKeepWideTreePainted(isNarrow = true, hasTreeRows = true))
+            .isFalse()
+        assertThat(CloudNarrowShell.showTreePanel(false, tree, true)).isTrue()
+        assertThat(CloudNarrowShell.showTreePanel(false, contents, true)).isTrue()
+        assertThat(CloudNarrowShell.mayPaintBackChrome(false, contents, true)).isFalse()
+        assertThat(CloudNarrowShell.shouldShowShellBack(false, contents, true)).isFalse()
+    }
+
+    /** TWX1 AT-TWX1-2: tree painted XOR MayPaint / paint-based shell ←. */
+    @Test
+    fun twx1_hardXor_treePaintedVsBack() {
+        val tree = CloudNarrowShell.Panel.Tree
+        val contents = CloudNarrowShell.Panel.Contents
+        assertThat(CloudNarrowShell.treeXorBackHolds(false, tree, true)).isTrue()
+        assertThat(CloudNarrowShell.treeXorBackHolds(false, contents, true)).isTrue()
+        assertThat(CloudNarrowShell.treeXorBackHolds(true, tree, true)).isTrue()
+        assertThat(CloudNarrowShell.treeXorBackHolds(true, contents, true)).isTrue()
+        assertThat(CloudNarrowShell.treeXorBackHolds(true, contents, false)).isTrue()
+
+        // Paint-based shell ← (TopAppBar) tracks CloudScreen paint, not config width.
+        assertThat(CloudNarrowShell.shouldShowShellBackForTreePaint(treePainted = true, hasTreeRows = true))
+            .isFalse()
+        assertThat(CloudNarrowShell.shouldShowShellBackForTreePaint(treePainted = false, hasTreeRows = true))
+            .isTrue()
+        assertThat(CloudNarrowShell.shouldShowShellBackForTreePaint(treePainted = false, hasTreeRows = false))
+            .isFalse()
+    }
 }
