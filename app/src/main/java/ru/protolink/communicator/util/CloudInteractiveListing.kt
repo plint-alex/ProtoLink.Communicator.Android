@@ -415,6 +415,21 @@ object CloudInteractiveListing {
     }
 
     /**
+     * FCI1: one Folders-tree leading face — folder silhouette fused with FPI1 chrome glyph.
+     * Unknown → plain folder; known kinds stay visually distinct (AT-FCI1-1/2).
+     */
+    fun folderTreeCompositeGlyph(chrome: FolderTreeChromeKind): String {
+        val status = folderTreeChromeGlyph(chrome)
+        return if (status.isEmpty()) "📁" else "📁$status"
+    }
+
+    /** FCI1 accessible name for the composite slot (AT-FCI1-3). */
+    fun folderTreeCompositeAutomationName(chrome: FolderTreeChromeKind): String {
+        val label = folderTreeChromeLabel(chrome)
+        return label.ifEmpty { "Folder" }
+    }
+
+    /**
      * Deterministic provisional UI id for a local-only child (relative path under the map).
      * Must not be posted as CreateEntity.
      */

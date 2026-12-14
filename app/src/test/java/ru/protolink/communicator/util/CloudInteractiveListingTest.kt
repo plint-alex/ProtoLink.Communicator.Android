@@ -588,6 +588,49 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun folderTreeComposite_fci1_oneSlotFourDistinctFaces() {
+        val local = CloudInteractiveListing.folderTreeCompositeGlyph(
+            CloudInteractiveListing.FolderTreeChromeKind.Local
+        )
+        val cloud = CloudInteractiveListing.folderTreeCompositeGlyph(
+            CloudInteractiveListing.FolderTreeChromeKind.Cloud
+        )
+        val mapped = CloudInteractiveListing.folderTreeCompositeGlyph(
+            CloudInteractiveListing.FolderTreeChromeKind.Mapped
+        )
+        val mappedNotSynced = CloudInteractiveListing.folderTreeCompositeGlyph(
+            CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced
+        )
+        val unknown = CloudInteractiveListing.folderTreeCompositeGlyph(
+            CloudInteractiveListing.FolderTreeChromeKind.Unknown
+        )
+
+        assertThat(local).isEqualTo("📁⌂")
+        assertThat(cloud).isEqualTo("📁☁")
+        assertThat(mapped).isEqualTo("📁⇄")
+        assertThat(mappedNotSynced).isEqualTo("📁⇅")
+        assertThat(unknown).isEqualTo("📁")
+
+        assertThat(setOf(local, cloud, mapped, mappedNotSynced)).hasSize(4)
+
+        assertThat(
+            CloudInteractiveListing.folderTreeCompositeAutomationName(
+                CloudInteractiveListing.FolderTreeChromeKind.Local
+            )
+        ).isEqualTo("Local")
+        assertThat(
+            CloudInteractiveListing.folderTreeCompositeAutomationName(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced
+            )
+        ).isEqualTo("Mapped · not synced")
+        assertThat(
+            CloudInteractiveListing.folderTreeCompositeAutomationName(
+                CloudInteractiveListing.FolderTreeChromeKind.Unknown
+            )
+        ).isEqualTo("Folder")
+    }
+
+    @Test
     fun mergeMappedLocalFolderTreeKids_localOnly_cloudOnly_both_ignoresFiles() {
         val bothId = "11111111-2222-3333-4444-555555555555"
         val cloudId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

@@ -73,6 +73,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -1475,11 +1477,14 @@ fun CloudScreen(
                                         ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        Icons.Default.Folder,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = Color(0xFF0095F6)
+                                    // FCI1: one leading composite slot (folder + FPI1 status); no trailing presence column.
+                                    Text(
+                                        text = row.compositeGlyph,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        modifier = Modifier.semantics {
+                                            contentDescription = row.folderTreeIconAutomationName
+                                        }
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
@@ -1491,15 +1496,6 @@ fun CloudScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    if (row.showPresence) {
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            text = row.presenceGlyph,
-                                            fontSize = 11.sp,
-                                            color = Color(0xFF8E8E8E),
-                                            maxLines = 1
-                                        )
-                                    }
                                 }
                             }
                             DropdownMenu(

@@ -230,6 +230,12 @@ data class CloudFolderTreeRow(
         get() = CloudInteractiveListing.folderTreeChromeGlyph(folderTreeChrome)
     val showPresence: Boolean
         get() = folderTreeChrome != CloudInteractiveListing.FolderTreeChromeKind.Unknown
+    /** FCI1 one leading face: folder + FPI1 chrome fused (AT-FCI1-1/2). */
+    val compositeGlyph: String
+        get() = CloudInteractiveListing.folderTreeCompositeGlyph(folderTreeChrome)
+    /** FCI1 accessible name for the composite slot (AT-FCI1-3). */
+    val folderTreeIconAutomationName: String
+        get() = CloudInteractiveListing.folderTreeCompositeAutomationName(folderTreeChrome)
 }
 
 /** Open CloudFile preview (AT-PC2 / AT-PC4). */
