@@ -429,15 +429,83 @@ object CloudInteractiveListing {
         FolderTreeChromeKind.Unknown -> ""
     }
 
-    /** RSI1 lasting Folders-tree leading glyph — plain folder only (AT-RSI1-1). */
+    /**
+     * RSC1 content-type for Folders-tree leading glyph (shape). Maps QS1 pane Decide:
+     * NotesOnly→Note, Both→NoteMixed, HideNotes→Plain.
+     */
+    enum class FolderContentKind {
+        Plain,
+        Note,
+        NoteMixed
+    }
+
+    /** RSC1 / RSI1 plain folder silhouette (non-note / missing path soft default). */
     const val FOLDER_TREE_PLAIN_GLYPH: String = "📁"
 
-    /** RSI1 accessible name for the plain folder slot (AT-RSI1-3). */
-    const val FOLDER_TREE_PLAIN_AUTOMATION_NAME: String = "Folder"
+    /** RSC1 note-only content glyph (Material Description maps to this kind). */
+    const val FOLDER_TREE_NOTE_GLYPH: String = "📄"
+
+    /** RSC1 note + sibling files content glyph (Material FolderCopy maps to this kind). */
+    const val FOLDER_TREE_NOTE_MIXED_GLYPH: String = "📑"
+
+    /** FTC1/RSC1 paint tokens (ARGB packed Int). Cloud uses cool near-white outline token on light tree bg. */
+    const val FOLDER_TREE_STATUS_LOCAL_ARGB: Int = 0xFFF0C000.toInt()
+    const val FOLDER_TREE_STATUS_CLOUD_DARK_ARGB: Int = 0xFFFFFFFF.toInt()
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB: Int = 0xFF9E9E9E.toInt()
+    const val FOLDER_TREE_STATUS_MAPPED_ARGB: Int = 0xFF43A047.toInt()
+    const val FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB: Int = 0xFFE53935.toInt()
+    const val FOLDER_TREE_STATUS_UNKNOWN_ARGB: Int = 0xFF8E8E8E.toInt()
 
     /**
-     * RSI1: every chrome kind paints the same plain folder for lasting tree chrome.
-     * Kind resolve + labels stay for FPI2 Info; tree paint must not fuse status marks.
+     * RSC1: map FPI1 chrome → status ARGB. Dark chrome uses pure white Cloud; light uses
+     * cool near-white/outline token so Cloud stays visible on white tree rows (AT-RSC1-1).
+     */
+    fun folderTreeStatusArgb(chrome: FolderTreeChromeKind, darkChrome: Boolean): Int = when (chrome) {
+        FolderTreeChromeKind.Local -> FOLDER_TREE_STATUS_LOCAL_ARGB
+        FolderTreeChromeKind.Cloud ->
+            if (darkChrome) FOLDER_TREE_STATUS_CLOUD_DARK_ARGB
+            else FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB
+        FolderTreeChromeKind.Mapped -> FOLDER_TREE_STATUS_MAPPED_ARGB
+        FolderTreeChromeKind.MappedNotSynced -> FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB
+        FolderTreeChromeKind.Unknown -> FOLDER_TREE_STATUS_UNKNOWN_ARGB
+    }
+
+    /** RSC1: QS1 pane mode → lasting content kind (AT-RSC1-3). */
+    fun folderContentKindFromQuickStoreMode(
+        mode: ru.protolink.communicator.navigation.QuickStoreNotesPaneMode
+    ): FolderContentKind = when (mode) {
+        ru.protolink.communicator.navigation.QuickStoreNotesPaneMode.NotesOnly ->
+            FolderContentKind.Note
+        ru.protolink.communicator.navigation.QuickStoreNotesPaneMode.Both ->
+            FolderContentKind.NoteMixed
+        else -> FolderContentKind.Plain
+    }
+
+    /** RSC1 content glyph for the one leading slot (no FPI1 status marks). */
+    fun folderTreeContentGlyph(content: FolderContentKind): String = when (content) {
+        FolderContentKind.Note -> FOLDER_TREE_NOTE_GLYPH
+        FolderContentKind.NoteMixed -> FOLDER_TREE_NOTE_MIXED_GLYPH
+        FolderContentKind.Plain -> FOLDER_TREE_PLAIN_GLYPH
+    }
+
+    fun folderContentLabel(content: FolderContentKind): String = when (content) {
+        FolderContentKind.Note -> "Note"
+        FolderContentKind.NoteMixed -> "Note + files"
+        FolderContentKind.Plain -> "Folder"
+    }
+
+    /** RSC1 accessible name: content kind + FPI1 status when known (AT-RSC1-6). */
+    fun folderTreeContentAutomationName(
+        content: FolderContentKind,
+        chrome: FolderTreeChromeKind
+    ): String {
+        val contentLabel = folderContentLabel(content)
+        val status = folderTreeChromeLabel(chrome)
+        return if (status.isEmpty()) contentLabel else "$contentLabel · $status"
+    }
+
+    /**
+     * RSI1 residual: content glyphs must never include lasting status marks for any chrome kind.
      */
     @Suppress("UNUSED_PARAMETER")
     fun folderTreePlainGlyphFor(chrome: FolderTreeChromeKind): String =

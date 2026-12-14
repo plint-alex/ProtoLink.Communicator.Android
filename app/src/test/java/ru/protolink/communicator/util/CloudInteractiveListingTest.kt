@@ -603,7 +603,29 @@ class CloudInteractiveListingTest {
     }
 
     @Test
-    fun folderTreePlainGlyph_rsi1_sameFaceForAllChromeKinds() {
+    fun folderTreeContentGlyph_rsc1_noStatusMarksDistinctShapes() {
+        val note = CloudInteractiveListing.folderTreeContentGlyph(
+            CloudInteractiveListing.FolderContentKind.Note
+        )
+        val mixed = CloudInteractiveListing.folderTreeContentGlyph(
+            CloudInteractiveListing.FolderContentKind.NoteMixed
+        )
+        val plain = CloudInteractiveListing.folderTreeContentGlyph(
+            CloudInteractiveListing.FolderContentKind.Plain
+        )
+
+        assertThat(note).isEqualTo("📄")
+        assertThat(mixed).isEqualTo("📑")
+        assertThat(plain).isEqualTo("📁")
+        assertThat(setOf(note, mixed, plain)).hasSize(3)
+
+        for (g in listOf(note, mixed, plain)) {
+            assertThat(g).doesNotContain("⌂")
+            assertThat(g).doesNotContain("☁")
+            assertThat(g).doesNotContain("⇄")
+            assertThat(g).doesNotContain("⇅")
+        }
+
         val kinds = listOf(
             CloudInteractiveListing.FolderTreeChromeKind.Local,
             CloudInteractiveListing.FolderTreeChromeKind.Cloud,
@@ -611,18 +633,96 @@ class CloudInteractiveListingTest {
             CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced,
             CloudInteractiveListing.FolderTreeChromeKind.Unknown
         )
-
         for (kind in kinds) {
-            val glyph = CloudInteractiveListing.folderTreePlainGlyphFor(kind)
-            assertThat(glyph).isEqualTo(CloudInteractiveListing.FOLDER_TREE_PLAIN_GLYPH)
-            assertThat(glyph).doesNotContain("⌂")
-            assertThat(glyph).doesNotContain("☁")
-            assertThat(glyph).doesNotContain("⇄")
-            assertThat(glyph).doesNotContain("⇅")
+            val plainFor = CloudInteractiveListing.folderTreePlainGlyphFor(kind)
+            assertThat(plainFor).isEqualTo(CloudInteractiveListing.FOLDER_TREE_PLAIN_GLYPH)
+            assertThat(plainFor).doesNotContain("⌂")
+            assertThat(plainFor).doesNotContain("☁")
+            assertThat(plainFor).doesNotContain("⇄")
+            assertThat(plainFor).doesNotContain("⇅")
         }
+    }
 
-        assertThat(CloudInteractiveListing.FOLDER_TREE_PLAIN_AUTOMATION_NAME).isEqualTo("Folder")
-        assertThat(kinds.map { CloudInteractiveListing.folderTreePlainGlyphFor(it) }.toSet()).hasSize(1)
+    @Test
+    fun folderTreeStatusArgb_rsc1_colorMapDistinct() {
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Local,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_LOCAL_ARGB)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Cloud,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Cloud,
+                darkChrome = true
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_DARK_ARGB)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_MAPPED_ARGB)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB)
+
+        val light = setOf(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Local, false
+            ),
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Cloud, false
+            ),
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped, false
+            ),
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced, false
+            )
+        )
+        assertThat(light).hasSize(4)
+    }
+
+    @Test
+    fun folderContentKind_rsc1_mapsQuickStoreDecide() {
+        assertThat(
+            CloudInteractiveListing.folderContentKindFromQuickStoreMode(
+                ru.protolink.communicator.navigation.QuickStoreNotesPaneMode.NotesOnly
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderContentKind.Note)
+        assertThat(
+            CloudInteractiveListing.folderContentKindFromQuickStoreMode(
+                ru.protolink.communicator.navigation.QuickStoreNotesPaneMode.Both
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderContentKind.NoteMixed)
+        assertThat(
+            CloudInteractiveListing.folderContentKindFromQuickStoreMode(
+                ru.protolink.communicator.navigation.QuickStoreNotesPaneMode.HideNotes
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderContentKind.Plain)
+
+        assertThat(
+            CloudInteractiveListing.folderTreeContentAutomationName(
+                CloudInteractiveListing.FolderContentKind.Note,
+                CloudInteractiveListing.FolderTreeChromeKind.Local
+            )
+        ).isEqualTo("Note · Local")
+        assertThat(
+            CloudInteractiveListing.folderTreeContentAutomationName(
+                CloudInteractiveListing.FolderContentKind.Plain,
+                CloudInteractiveListing.FolderTreeChromeKind.Unknown
+            )
+        ).isEqualTo("Folder")
     }
 
     @Test

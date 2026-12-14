@@ -221,19 +221,25 @@ data class CloudFolderTreeRow(
     val presence: CloudInteractiveListing.CloudPresenceKind =
         CloudInteractiveListing.CloudPresenceKind.Unknown,
     /** FPI1: true when this row is a SyncMapping root or under a mapped union. */
-    val underSyncMap: Boolean = false
+    val underSyncMap: Boolean = false,
+    /** RSC1 content kind (Note / NoteMixed / Plain) — shape channel. */
+    val folderContentKind: CloudInteractiveListing.FolderContentKind =
+        CloudInteractiveListing.FolderContentKind.Plain
 ) {
-    /** FPI1 chrome kind — kept for FPI2 Info Presence honesty (RSI1 tree paint is plain). */
+    /** FPI1 chrome kind — kept for FPI2 Info Presence honesty + RSC1 status tint. */
     val folderTreeChrome: CloudInteractiveListing.FolderTreeChromeKind
         get() = CloudInteractiveListing.resolveFolderTreeChrome(presence, underSyncMap)
-    /** FPI1 vocabulary for Info / soft cues (not lasting tree paint). */
+    /** FPI1 vocabulary for Info / soft cues / a11y. */
     val presenceLabel: String
         get() = CloudInteractiveListing.folderTreeChromeLabel(folderTreeChrome)
     val showPresence: Boolean
         get() = folderTreeChrome != CloudInteractiveListing.FolderTreeChromeKind.Unknown
-    /** RSI1 accessible name for the plain folder slot. */
+    /** RSC1 accessible name: content + status (AT-RSC1-6). */
     val folderTreeIconAutomationName: String
-        get() = CloudInteractiveListing.FOLDER_TREE_PLAIN_AUTOMATION_NAME
+        get() = CloudInteractiveListing.folderTreeContentAutomationName(
+            folderContentKind,
+            folderTreeChrome
+        )
 }
 
 /** Open CloudFile preview (AT-PC2 / AT-PC4). */
@@ -534,6 +540,9 @@ class MainViewModel @Inject constructor(
     private val folderTreeMirror = mutableMapOf<String, CloudFolderDelete.MirrorTarget>()
     /** CTV1: relative path under map root for provisional local-only tree ids. */
     private val folderTreeLocalRelPath = mutableMapOf<String, String>()
+    /** RSC1: cached content kind for Folders-tree leading glyph. */
+    private val folderTreeContentKind =
+        mutableMapOf<String, CloudInteractiveListing.FolderContentKind>()
     private val folderTreeExpanded = mutableSetOf<String>()
     private val folderTreeLoaded = mutableSetOf<String>()
     private val folderTreeLoading = mutableSetOf<String>()
@@ -3700,7 +3709,8 @@ class MainViewModel @Inject constructor(
                         canExpand = row.canExpand,
                         isLoading = row.isLoading,
                         presence = presence,
-                        underSyncMap = underMap
+                        underSyncMap = underMap,
+                        folderContentKind = resolveFolderTreeContentKind(row.id)
                     )
                 }
             )
@@ -3714,10 +3724,83 @@ class MainViewModel @Inject constructor(
         folderTreeUnderMap.clear()
         folderTreeMirror.clear()
         folderTreeLocalRelPath.clear()
+        folderTreeContentKind.clear()
         folderTreeExpanded.clear()
         folderTreeLoaded.clear()
         folderTreeLoading.clear()
         folderTreeFolderCount = 0
+    }
+
+    /**
+     * RSC1: QS1 Decide → content kind for lasting tree glyph. Missing/Cloud-only path → Plain
+     * (NFR-SYNC-1 soft continue). Cached per tree id until [resetFolderTreeCache].
+     */
+    private fun resolveFolderTreeContentKind(folderId: String): CloudInteractiveListing.FolderContentKind {
+        if (folderId.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(folderId)) {
+            return CloudInteractiveListing.FolderContentKind.Plain
+        }
+        folderTreeContentKind.entries
+            .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+            ?.value
+            ?.let { return it }
+
+        val kind = try {
+            detectFolderTreeContentKind(folderId)
+        } catch (e: Exception) {
+            Log.w("ProtoLinkCloud", "RSC1 content soft-fail for $folderId: ${e.message}")
+            CloudInteractiveListing.FolderContentKind.Plain
+        }
+        folderTreeContentKind[folderId] = kind
+        return kind
+    }
+
+    private fun detectFolderTreeContentKind(folderId: String): CloudInteractiveListing.FolderContentKind {
+        val qslRef = localOnlyBrowseById.entries
+            .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+            ?.value
+        val treeUri: Uri
+        val folderDocId: String
+        if (qslRef != null) {
+            treeUri = Uri.parse(qslRef.treeUri)
+            folderDocId = qslRef.documentId
+                ?: runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+                ?: return CloudInteractiveListing.FolderContentKind.Plain
+        } else {
+            val mirror = resolveTreeFolderMirror(folderId)
+                ?: return CloudInteractiveListing.FolderContentKind.Plain
+            if (mirror.rootUri.isBlank()) {
+                return CloudInteractiveListing.FolderContentKind.Plain
+            }
+            treeUri = Uri.parse(mirror.rootUri)
+            folderDocId = runCatching {
+                if (mirror.relativePath.isBlank()) {
+                    DocumentsContract.getTreeDocumentId(treeUri)
+                } else {
+                    NotesTreeBuilder.folderDocumentId(treeUri, mirror.relativePath)
+                }
+            }.getOrNull() ?: return CloudInteractiveListing.FolderContentKind.Plain
+        }
+        if (folderDocId.isBlank()) {
+            return CloudInteractiveListing.FolderContentKind.Plain
+        }
+
+        val entries = SafTreeLister.listChildren(appContext, treeUri, folderDocId)
+        val hasIndex = SafTreeLister.findIndexHtml(entries) != null ||
+            SafTreeLister.findIndexHtmlByGuess(appContext, treeUri, folderDocId) != null
+        val children = entries.map { e ->
+            val childHasIndex = if (e.isDirectory) {
+                SafTreeLister.resolveIndexHtml(appContext, treeUri, e.documentId) != null
+            } else {
+                false
+            }
+            QuickStoreNotesChild(
+                name = e.name,
+                isDirectory = e.isDirectory,
+                hasIndex = childHasIndex
+            )
+        }
+        val mode = QuickStoreNotesPaneVisibility.decide(hasIndex, children)
+        return CloudInteractiveListing.folderContentKindFromQuickStoreMode(mode)
     }
 
     private fun clearFolderTree() {

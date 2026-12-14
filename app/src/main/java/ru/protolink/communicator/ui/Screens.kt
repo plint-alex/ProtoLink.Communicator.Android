@@ -28,6 +28,9 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
@@ -1548,12 +1551,26 @@ fun CloudScreen(
                                         ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // RSI1: one leading plain folder icon (no FPI1/FCI1/FTC1 lasting status paint).
+                                    // RSC1: one leading content icon tinted by FPI1 status (no lasting status marks).
+                                    val darkChrome = isSystemInDarkTheme()
+                                    val contentIcon = when (row.folderContentKind) {
+                                        ru.protolink.communicator.util.CloudInteractiveListing
+                                            .FolderContentKind.Note -> Icons.Outlined.Description
+                                        ru.protolink.communicator.util.CloudInteractiveListing
+                                            .FolderContentKind.NoteMixed -> Icons.Outlined.FolderCopy
+                                        else -> Icons.Default.Folder
+                                    }
                                     Icon(
-                                        Icons.Default.Folder,
+                                        contentIcon,
                                         contentDescription = row.folderTreeIconAutomationName,
                                         modifier = Modifier.size(16.dp),
-                                        tint = igAccent
+                                        tint = Color(
+                                            ru.protolink.communicator.util.CloudInteractiveListing
+                                                .folderTreeStatusArgb(
+                                                    row.folderTreeChrome,
+                                                    darkChrome
+                                                )
+                                        )
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
