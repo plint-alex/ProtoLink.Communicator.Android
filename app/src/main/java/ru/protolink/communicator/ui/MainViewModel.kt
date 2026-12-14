@@ -2087,10 +2087,11 @@ class MainViewModel @Inject constructor(
             // Virtual hub never writes its own key — warm My Cloud root so cache dir+payload exist.
             warmCacheMyCloudRootAsap(excludeFolderId = folderId)
             Log.i("ProtoLinkCloud", "listing Ready id=$folderId count=${items.size} gen=$loadGen")
-            // Empty known CloudRoot while duplicates exist → re-resolve richer My Cloud
-            // (CLOUD_LISTING_DIVERGE_FOLDER_SET: sticky empty twin 5c33/ba92 vs healthy 8aec).
+            // Empty/sparse known CloudRoot while duplicates exist → re-resolve richer My Cloud
+            // (CLOUD_LISTING_DIVERGE_FOLDER_SET / AT-FPI1-5: sticky qfr1childtest twin vs healthy).
+            // Gate on low Ready count so healthy My Cloud does not re-probe roots every paint.
             if (!CloudVirtualNodes.isVirtual(folderId) &&
-                items.isEmpty() &&
+                items.size <= 3 &&
                 CloudRootSelection.isKnownCloudRoot(folderId, knownCloudRootIds)
             ) {
                 val userId = auth.current()?.userId
@@ -2106,7 +2107,7 @@ class MainViewModel @Inject constructor(
                     ) {
                         Log.w(
                             "ProtoLinkCloud",
-                            "empty CloudRoot heal from=$folderId to=$healed"
+                            "CloudRoot heal from=$folderId to=$healed listed=${items.size}"
                         )
                         assignCloudRootId(healed)
                         folderTreeCodes[healed.lowercase()] = CloudCodes.CLOUD_ROOT

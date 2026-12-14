@@ -82,7 +82,8 @@ class CloudRootSelectionTest {
     }
 
     @Test
-    fun pickCanonicalPreferringRichness_keepsPreferredWhenItHasKids() {
+    fun pickCanonicalPreferringRichness_sparsePreferredLosesToRicher() {
+        // AT-FPI1-5: LastOpen sparse twin (1 junk kid) must not block healthy My Cloud.
         val roots = listOf(
             CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00", drive),
             CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00", userId)
@@ -93,6 +94,30 @@ class CloudRootSelectionTest {
                 roots,
                 preferredId = drive,
                 folderChildCountByRemoteId = counts
+            )
+        ).isEqualTo(healthy)
+    }
+
+    @Test
+    fun pickCanonicalPreferringRichness_keepsPreferredWhenTiedOrRicher() {
+        val roots = listOf(
+            CloudRootSelection.Candidate(drive, "2023-01-01T00:00:00", drive),
+            CloudRootSelection.Candidate(healthy, "2024-06-01T00:00:00", userId)
+        )
+        val tied = mapOf(drive.lowercase() to 8, healthy.lowercase() to 8)
+        assertThat(
+            CloudRootSelection.pickCanonicalPreferringRichness(
+                roots,
+                preferredId = drive,
+                folderChildCountByRemoteId = tied
+            )
+        ).isEqualTo(drive)
+        val preferredRicher = mapOf(drive.lowercase() to 10, healthy.lowercase() to 8)
+        assertThat(
+            CloudRootSelection.pickCanonicalPreferringRichness(
+                roots,
+                preferredId = drive,
+                folderChildCountByRemoteId = preferredRicher
             )
         ).isEqualTo(drive)
     }
@@ -215,11 +240,20 @@ class CloudRootSelectionTest {
                 richerCanonicalId = healthy
             )
         ).isFalse()
+        // AT-FPI1-5: sparse twin (count>0) still heals when richer canonical differs.
         assertThat(
             CloudRootSelection.shouldHealEmptyCloudRootListing(
                 listedFolderId = newestGhost,
                 listedItemCount = 2,
                 knownCloudRootIds = setOf(newestGhost, healthy),
+                richerCanonicalId = healthy
+            )
+        ).isTrue()
+        assertThat(
+            CloudRootSelection.shouldHealEmptyCloudRootListing(
+                listedFolderId = newestGhost,
+                listedItemCount = 1,
+                knownCloudRootIds = setOf(newestGhost),
                 richerCanonicalId = healthy
             )
         ).isFalse()

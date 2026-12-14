@@ -52,11 +52,12 @@ object CloudRootSelection {
 
     /**
      * Same pool as [pickCanonical], but prefer the root with the most CloudFolder/CloudRoot
-     * children so an empty first-page twin / keep-data LastOpen cannot become My Cloud while
-     * Api kids live under another CloudRoot.
+     * children so an empty/sparse first-page twin / keep-data LastOpen cannot become My Cloud
+     * while Api kids live under another CloudRoot.
      *
-     * Preferred (LastOpen) is kept only when it has folder kids (>0) or nothing else is richer;
-     * an empty preferred loses to a richer pool member (ANDROID_SOFTREADY_EMPTY_LISTING).
+     * Preferred (LastOpen) is kept only when nothing else is strictly richer by folder-child
+     * count — empty **or sparse** preferred loses to a richer pool member
+     * (ANDROID_SOFTREADY_EMPTY_LISTING / AT-FPI1-5 qfr1childtest sparse twin).
      * When counts are unavailable/all-zero, prefer non-self-parented (MainParentId≠Id) over
      * self-parented ghosts so sticky empty LastOpen cannot crown 5c33/ba92/3e5a over 8aec.
      */
@@ -79,12 +80,11 @@ object CloudRootSelection {
                 .filterNot { it.id.equals(pref, ignoreCase = true) }
                 .maxOfOrNull { folderChildCountByRemoteId[it.id.lowercase()] ?: 0 }
                 ?: 0
-            // Keep LastOpen when it has content, or when nothing else is richer by count.
-            if (prefCount > 0 || maxOther < prefCount) {
-                return pool.first { it.id.equals(pref, ignoreCase = true) }.id
-            }
             if (maxOther > prefCount) {
-                // Empty preferred + richer sibling → fall through to richness sort.
+                // Empty or sparse preferred + richer sibling → fall through to richness sort.
+            } else if (prefCount > 0 || maxOther < prefCount) {
+                // Preferred tied-or-richer with real kids — keep LastOpen.
+                return pool.first { it.id.equals(pref, ignoreCase = true) }.id
             } else {
                 // All measured zero / tie — do not keep empty self-parented LastOpen ghost.
                 return preferNonSelfThenEarliest(pool, preferredId = pref).id
@@ -199,8 +199,9 @@ object CloudRootSelection {
     ): Boolean = isKnownCloudRoot(listedFolderId, knownCloudRootIds)
 
     /**
-     * After Ready paint of 0 kids on a known CloudRoot while duplicates exist, re-resolve
-     * may move My Cloud off an empty twin (CLOUD_LISTING_DIVERGE_FOLDER_SET).
+     * After Ready paint on a known CloudRoot while duplicates exist, re-resolve may move
+     * My Cloud off an empty **or sparse** twin (CLOUD_LISTING_DIVERGE_FOLDER_SET / AT-FPI1-5).
+     * [listedItemCount] is retained for callers/logs; heal is driven by richer ≠ listed.
      */
     fun shouldHealEmptyCloudRootListing(
         listedFolderId: String,
@@ -208,7 +209,7 @@ object CloudRootSelection {
         knownCloudRootIds: Set<String>,
         richerCanonicalId: String?
     ): Boolean {
-        if (listedItemCount > 0) return false
+        if (listedItemCount < 0) return false
         if (knownCloudRootIds.size <= 1) return false
         if (!isKnownCloudRoot(listedFolderId, knownCloudRootIds)) return false
         val richer = richerCanonicalId?.trim().orEmpty()
