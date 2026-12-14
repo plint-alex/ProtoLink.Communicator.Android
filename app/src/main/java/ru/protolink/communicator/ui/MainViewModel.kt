@@ -63,6 +63,7 @@ import ru.protolink.communicator.util.CloudInteractiveListing
 import ru.protolink.communicator.util.CloudListingStatus
 import ru.protolink.communicator.util.CloudMainParent
 import ru.protolink.communicator.util.CloudRecentList
+import ru.protolink.communicator.util.CloudRootDiscovery
 import ru.protolink.communicator.util.CloudRootSelection
 import ru.protolink.communicator.util.CloudSharedScope
 import ru.protolink.communicator.util.CloudBigFolderOpControl
@@ -4836,7 +4837,98 @@ class MainViewModel @Inject constructor(
             if (children.size < pageSize) break
             skip += pageSize
         }
+        // AT-FPI1-5 residual after 1.2.19: kind-parent returns only self-parented ghosts
+        // (5c33/a57f/b53b); healthy 8aec parents maps but has no kind edge / under-user row.
+        // Absorb CloudRoot ancestors of mapping folders, else climb owned-folder MainParent.
+        absorbMissingHealthyCloudRoots(userId, byId, ::absorb)
         return byId.values.toList()
+    }
+
+    /**
+     * When kind+under-user miss the non-self My Cloud, discover it via mapping
+     * IdsToFindParents / MainParent chain, or (maps empty / still ghosts-only) a short
+     * AND(folder-kind, me) sample climbed toward CloudRoot.
+     */
+    private suspend fun absorbMissingHealthyCloudRoots(
+        userId: String,
+        byId: LinkedHashMap<String, CloudRootSelection.Candidate>,
+        absorb: (EntityDto) -> Unit
+    ) {
+        val mappingIds = CloudRootDiscovery.mappingAnchorIds(
+            mappingStore.load().map { it.cloudFolderId }
+        )
+        for (id in mappingIds.take(CloudRootDiscovery.OWNED_FOLDER_ANCHOR_MAX)) {
+            absorbCloudRootAncestorsOf(id, absorb)
+        }
+        if (!CloudRootDiscovery.shouldClimbOwnedFolderAnchors(byId.values.toList())) return
+
+        val owned = runCatching {
+            api.getEntities(
+                GetEntitiesRequest(
+                    parentIds = listOf(CloudCodes.FOLDER_KIND_ENTITY_ID, userId),
+                    parentIdsMatchAny = false,
+                    includeValues = false,
+                    take = CloudRootDiscovery.OWNED_FOLDER_ANCHOR_MAX
+                )
+            )
+        }.getOrElse { emptyList() }
+        if (owned.isEmpty()) return
+
+        val parentById = HashMap<String, String?>()
+        for (e in owned) {
+            val id = e.id.trim()
+            if (id.isEmpty()) continue
+            parentById[id] = e.mainParentId
+            parentById[id.lowercase()] = e.mainParentId
+        }
+        val seeds = CloudRootDiscovery.climbSeedIds(owned.map { it.id }, parentById)
+        for (id in seeds) {
+            absorbCloudRootAncestorsOf(id, absorb)
+            if (!CloudRootDiscovery.shouldClimbOwnedFolderAnchors(byId.values.toList())) {
+                Log.i(
+                    "ProtoLinkCloud",
+                    "CloudRoot owned-folder climb absorbed non-self roots=${byId.size}"
+                )
+                return
+            }
+        }
+    }
+
+    /** IdsToFindParents CloudRoot hits + MainParentId chain (up to 3 hops). */
+    private suspend fun absorbCloudRootAncestorsOf(
+        entityId: String,
+        absorb: (EntityDto) -> Unit
+    ) {
+        val id = entityId.trim()
+        if (id.isEmpty()) return
+        val parents = runCatching {
+            api.getEntities(
+                GetEntitiesRequest(
+                    idsToFindParents = listOf(id),
+                    includeValues = false,
+                    take = 50
+                )
+            )
+        }.getOrElse { emptyList() }
+        for (p in parents) {
+            if (p.code.equals(CloudCodes.CLOUD_ROOT, ignoreCase = true)) absorb(p)
+        }
+        var cursor = id
+        repeat(3) {
+            val ents = runCatching {
+                api.getEntities(
+                    GetEntitiesRequest(ids = listOf(cursor), includeValues = false, take = 1)
+                )
+            }.getOrElse { emptyList() }
+            val e = ents.firstOrNull() ?: return
+            if (e.code.equals(CloudCodes.CLOUD_ROOT, ignoreCase = true)) {
+                absorb(e)
+                return
+            }
+            val mp = e.mainParentId?.trim().orEmpty()
+            if (mp.isEmpty()) return
+            cursor = mp
+        }
     }
 
     private suspend fun probeCloudRootFolderChildCounts(rootIds: List<String>): Map<String, Int> {
