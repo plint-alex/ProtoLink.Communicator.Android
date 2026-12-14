@@ -222,13 +222,19 @@ data class CloudFolderTreeRow(
         CloudInteractiveListing.CloudPresenceKind.Unknown,
     /** FPI1: true when this row is a SyncMapping root or under a mapped union. */
     val underSyncMap: Boolean = false,
+    /**
+     * SNL1: optional parent-rollup override (Mapped→MappedNotSynced when kids not synced).
+     * Null = resolve from presence + underSyncMap only.
+     */
+    val chromeRollup: CloudInteractiveListing.FolderTreeChromeKind? = null,
     /** RSC1 content kind (Note / NoteMixed / Plain) — shape channel. */
     val folderContentKind: CloudInteractiveListing.FolderContentKind =
         CloudInteractiveListing.FolderContentKind.Plain
 ) {
-    /** FPI1 chrome kind — kept for FPI2 Info Presence honesty + RSC1 status tint. */
+    /** FPI1/SNL1 chrome kind — RSC1 status tint; FPI2 Info uses presence+underSyncMap. */
     val folderTreeChrome: CloudInteractiveListing.FolderTreeChromeKind
-        get() = CloudInteractiveListing.resolveFolderTreeChrome(presence, underSyncMap)
+        get() = chromeRollup
+            ?: CloudInteractiveListing.resolveFolderTreeChrome(presence, underSyncMap)
     /** FPI1 vocabulary for Info / soft cues / a11y. */
     val presenceLabel: String
         get() = CloudInteractiveListing.folderTreeChromeLabel(folderTreeChrome)
@@ -2954,7 +2960,8 @@ class MainViewModel @Inject constructor(
         ensureFolderTreeChromeForSeed()
         val root = folderTreeRootId ?: return
         val fromItems = if (listedFolderId.equals(root, ignoreCase = true)) {
-            stampFolderTreePresenceFromListingItems(items)
+            // SNL1: pass listing parent so map kids get underSyncMap before Ensure* union.
+            stampFolderTreePresenceFromListingItems(items, listedFolderId)
             val built = CloudFolderTree.buildFolderNodesFromListingRows(
                 items
                     .filter { !CloudVirtualNodes.isVirtual(it.id) }
@@ -3010,8 +3017,16 @@ class MainViewModel @Inject constructor(
         rebuildFolderTreeRows()
     }
 
-    /** CTV1 / FPI2: copy CML1 presence / provisional paths from contents rows into tree caches. */
-    private fun stampFolderTreePresenceFromListingItems(items: List<CloudItem>) {
+    /**
+     * CTV1 / FPI2: copy CML1 presence / provisional paths from contents rows into tree caches.
+     * SNL1: when listing parent is under a SyncMapping, stamp kids underSyncMap (never Local).
+     */
+    private fun stampFolderTreePresenceFromListingItems(
+        items: List<CloudItem>,
+        listingParentId: String? = null
+    ) {
+        val parentUnderMap = !listingParentId.isNullOrBlank() &&
+            isFolderTreeParentUnderMap(listingParentId)
         for (item in items) {
             if (CloudVirtualNodes.isVirtual(item.id) || !item.isFolder) continue
             val isLocal = QuickStoreLocalRootIds.isLocalBrowseId(item.id)
@@ -3029,6 +3044,12 @@ class MainViewModel @Inject constructor(
             }
             if (isLocal) {
                 folderTreeUnderMap.removeAll { it.equals(item.id, ignoreCase = true) }
+            } else if (parentUnderMap ||
+                item.isLocalProvisional ||
+                CloudInteractiveListing.isProvisionalLocalId(item.id) ||
+                isFolderSynced(item.id)
+            ) {
+                folderTreeUnderMap.add(item.id)
             }
             if (item.isLocalProvisional && !item.localRelativePath.isNullOrBlank()) {
                 folderTreeLocalRelPath[item.id] = item.localRelativePath
@@ -3689,17 +3710,32 @@ class MainViewModel @Inject constructor(
                 loadingIds = folderTreeLoading
             )
         }
+        val stamped = visible.map { row ->
+            stampFolderTreePresenceForVisibleRow(row.id)
+            val presence = folderTreePresence.entries
+                .firstOrNull { it.key.equals(row.id, ignoreCase = true) }
+                ?.value
+                ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+            val underMap = folderTreeUnderMap.any { it.equals(row.id, ignoreCase = true) } ||
+                isFolderSynced(row.id) ||
+                CloudInteractiveListing.isProvisionalLocalId(row.id)
+            Triple(row, presence, underMap)
+        }
+        // SNL1: nested kids under a Mapped/synced ancestor inherit UnderSyncMap (never yellow Local).
+        val depths = stamped.map { it.first.depth }
+        val underPropagated = CloudInteractiveListing.propagateUnderSyncMapByDepth(
+            depths,
+            stamped.map { it.third }
+        )
+        val baseChrome = stamped.mapIndexed { i, triple ->
+            CloudInteractiveListing.resolveFolderTreeChrome(triple.second, underPropagated[i])
+        }
+        val rolled = CloudInteractiveListing.applyFolderTreeChromeRollup(depths, baseChrome)
         _state.update { s ->
             s.copy(
-                cloudFolderTree = visible.map { row ->
-                    stampFolderTreePresenceForVisibleRow(row.id)
-                    val presence = folderTreePresence.entries
-                        .firstOrNull { it.key.equals(row.id, ignoreCase = true) }
-                        ?.value
-                        ?: CloudInteractiveListing.CloudPresenceKind.Unknown
-                    val underMap = folderTreeUnderMap.any { it.equals(row.id, ignoreCase = true) } ||
-                        isFolderSynced(row.id) ||
-                        CloudInteractiveListing.isProvisionalLocalId(row.id)
+                cloudFolderTree = stamped.mapIndexed { i, triple ->
+                    val row = triple.first
+                    val resolved = baseChrome[i]
                     CloudFolderTreeRow(
                         id = row.id,
                         name = row.name,
@@ -3708,8 +3744,9 @@ class MainViewModel @Inject constructor(
                         isExpanded = row.isExpanded,
                         canExpand = row.canExpand,
                         isLoading = row.isLoading,
-                        presence = presence,
-                        underSyncMap = underMap,
+                        presence = triple.second,
+                        underSyncMap = underPropagated[i],
+                        chromeRollup = if (rolled[i] != resolved) rolled[i] else null,
                         folderContentKind = resolveFolderTreeContentKind(row.id)
                     )
                 }

@@ -603,6 +603,56 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun folderTreeChrome_snl1_propagateUnderMapAndParentRollup() {
+        // Soft Ready leak: LocalOnly kid under Mapped parent without stamped underMap.
+        val depths = listOf(0, 1, 1)
+        val stamped = listOf(true, false, false)
+        val under = CloudInteractiveListing.propagateUnderSyncMapByDepth(depths, stamped)
+        assertThat(under[0]).isTrue()
+        assertThat(under[1]).isTrue()
+        assertThat(under[2]).isTrue()
+
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                under[1]
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+
+        val base = listOf(
+            CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+            CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced,
+            CloudInteractiveListing.FolderTreeChromeKind.Mapped
+        )
+        val rolled = CloudInteractiveListing.applyFolderTreeChromeRollup(depths, base)
+        assertThat(rolled[0]).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+        assertThat(rolled[1]).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+        assertThat(rolled[2]).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+
+        // AT-SNL1-4: unmapped Local parent with Local kids stays Local.
+        assertThat(
+            CloudInteractiveListing.rollupFolderTreeChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.Local,
+                listOf(
+                    CloudInteractiveListing.FolderTreeChromeKind.Local,
+                    CloudInteractiveListing.FolderTreeChromeKind.Local
+                )
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Local)
+
+        // Synced parent with only Mapped kids stays Mapped.
+        assertThat(
+            CloudInteractiveListing.rollupFolderTreeChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                listOf(
+                    CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                    CloudInteractiveListing.FolderTreeChromeKind.Mapped
+                )
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+    }
+
+    @Test
     fun folderTreeContentGlyph_rsc1_noStatusMarksDistinctShapes() {
         val note = CloudInteractiveListing.folderTreeContentGlyph(
             CloudInteractiveListing.FolderContentKind.Note

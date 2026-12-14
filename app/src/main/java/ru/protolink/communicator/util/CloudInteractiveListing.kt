@@ -392,6 +392,7 @@ object CloudInteractiveListing {
      * FPI1: map CML1 presence + under-SyncMapping into Folders-tree chrome.
      * Unmapped LocalOnly → Local; unmapped CloudOnly → Cloud; under map Both → Mapped;
      * under map LocalOnly/CloudOnly → MappedNotSynced. Under map with Unknown → Mapped.
+     * SNL1: under map never returns Local (LocalOnly → MappedNotSynced).
      */
     fun resolveFolderTreeChrome(
         presence: CloudPresenceKind,
@@ -411,6 +412,78 @@ object CloudInteractiveListing {
             CloudPresenceKind.Both -> FolderTreeChromeKind.Mapped
             CloudPresenceKind.Unknown -> FolderTreeChromeKind.Unknown
         }
+    }
+
+    /**
+     * SNL1: Mapped parent with any not-synced child (Local / MappedNotSynced / Cloud)
+     * paints MappedNotSynced. Other parent kinds unchanged (QSL1 Local stays Local).
+     */
+    fun rollupFolderTreeChrome(
+        parent: FolderTreeChromeKind,
+        children: Iterable<FolderTreeChromeKind>
+    ): FolderTreeChromeKind {
+        if (parent != FolderTreeChromeKind.Mapped) return parent
+        for (child in children) {
+            if (child == FolderTreeChromeKind.Local ||
+                child == FolderTreeChromeKind.MappedNotSynced ||
+                child == FolderTreeChromeKind.Cloud
+            ) {
+                return FolderTreeChromeKind.MappedNotSynced
+            }
+        }
+        return parent
+    }
+
+    /**
+     * SNL1: DFS-visible rows inherit UnderSyncMap from the nearest ancestor (depth−1).
+     * Soft Ready / stamp leaks that miss nested map kids still never paint Local under Mapped.
+     */
+    fun propagateUnderSyncMapByDepth(
+        depths: List<Int>,
+        stampedUnderMap: List<Boolean>
+    ): BooleanArray {
+        require(depths.size == stampedUnderMap.size) {
+            "depths and stampedUnderMap length mismatch."
+        }
+        val result = BooleanArray(depths.size)
+        if (depths.isEmpty()) return result
+        var maxDepth = 0
+        for (d in depths) if (d > maxDepth) maxDepth = d
+        val underAtDepth = BooleanArray(maxDepth + 1)
+        for (i in depths.indices) {
+            var d = depths[i]
+            if (d < 0) d = 0
+            if (d > maxDepth) d = maxDepth
+            val inherited = d > 0 && underAtDepth[d - 1]
+            result[i] = stampedUnderMap[i] || inherited
+            underAtDepth[d] = result[i]
+        }
+        return result
+    }
+
+    /**
+     * SNL1: bottom-up rollup on a DFS-visible flat tree (immediate kids = depth+1).
+     */
+    fun applyFolderTreeChromeRollup(
+        depths: List<Int>,
+        baseChrome: List<FolderTreeChromeKind>
+    ): List<FolderTreeChromeKind> {
+        require(depths.size == baseChrome.size) {
+            "depths and baseChrome length mismatch."
+        }
+        val result = baseChrome.toMutableList()
+        for (i in result.indices.reversed()) {
+            val d = depths[i]
+            val kids = ArrayList<FolderTreeChromeKind>()
+            var j = i + 1
+            while (j < result.size) {
+                if (depths[j] <= d) break
+                if (depths[j] == d + 1) kids.add(result[j])
+                j++
+            }
+            result[i] = rollupFolderTreeChrome(result[i], kids)
+        }
+        return result
     }
 
     fun folderTreeChromeGlyph(chrome: FolderTreeChromeKind): String = when (chrome) {
