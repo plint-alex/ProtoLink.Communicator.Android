@@ -1156,11 +1156,16 @@ fun CloudScreen(
             id: String?,
             name: String,
             isFolder: Boolean,
-            sizeDisplay: String? = null
+            sizeDisplay: String? = null,
+            treePresence: ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind? = null,
+            treeUnderSyncMap: Boolean? = null
         ) {
             if (id.isNullOrBlank() && name.isBlank()) return
             val row = id?.let { rid ->
                 state.cloudItems.firstOrNull { it.id.equals(rid, ignoreCase = true) }
+            }
+            val treeRow = id?.let { rid ->
+                state.cloudFolderTree.firstOrNull { it.id.equals(rid, ignoreCase = true) }
             }
             val sync = row?.syncStatusLabel?.takeIf { it.isNotBlank() }
                 ?: if (isFolder && id != null && mappedIds.any { it.equals(id, ignoreCase = true) }) {
@@ -1178,8 +1183,44 @@ fun CloudScreen(
             } else {
                 null
             }
+            // FPI2: Presence from listing/tree chrome — never leave Id-only when presence is known.
+            var presenceKind = treePresence
+                ?: row?.presence
+                ?: treeRow?.presence
+                ?: ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.Unknown
+            if (presenceKind ==
+                ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.Unknown &&
+                id != null &&
+                ru.protolink.communicator.util.QuickStoreLocalRootIds.isLocalBrowseId(id)
+            ) {
+                presenceKind =
+                    ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.LocalOnly
+            }
+            if (presenceKind ==
+                ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.Unknown &&
+                id != null &&
+                (mappedIds.any { it.equals(id, ignoreCase = true) } ||
+                    ru.protolink.communicator.util.CloudInteractiveListing.isProvisionalLocalId(id))
+            ) {
+                presenceKind =
+                    ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.Both
+            }
+            val underMap = treeUnderSyncMap
+                ?: treeRow?.underSyncMap
+                ?: (id != null && (
+                    mappedIds.any { it.equals(id, ignoreCase = true) } ||
+                        ru.protolink.communicator.util.CloudInteractiveListing.isProvisionalLocalId(id)
+                    ))
+            val presenceLabel = if (isFolder) {
+                ru.protolink.communicator.util.CloudInteractiveListing
+                    .infoPresenceLabel(presenceKind, underMap)
+                    .takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
             infoSnapshot = ru.protolink.communicator.util.CloudItemInfoFacts.Snapshot(
                 title = name.ifBlank { id.orEmpty() }.ifBlank { "Info" },
+                presenceLabel = presenceLabel,
                 syncLabel = sync,
                 idText = id?.takeIf {
                     it.isNotBlank() && !ru.protolink.communicator.util.CloudVirtualNodes.isVirtual(it)
@@ -1529,7 +1570,13 @@ fun CloudScreen(
                                     text = { Text("Info") },
                                     onClick = {
                                         treeMenuId = null
-                                        openCloudInfo(id = row.id, name = row.name, isFolder = true)
+                                        openCloudInfo(
+                                            id = row.id,
+                                            name = row.name,
+                                            isFolder = true,
+                                            treePresence = row.presence,
+                                            treeUnderSyncMap = row.underSyncMap
+                                        )
                                     }
                                 )
                                 if (canRenameTree) {

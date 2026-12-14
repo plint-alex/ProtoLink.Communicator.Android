@@ -646,6 +646,52 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun coalesceFolderTreePresence_fpi2_localNeverCloud() {
+        assertThat(
+            CloudInteractiveListing.coalesceFolderTreePresence(
+                CloudInteractiveListing.CloudPresenceKind.Unknown,
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                isLocalBrowseId = true
+            )
+        ).isEqualTo(CloudInteractiveListing.CloudPresenceKind.LocalOnly)
+
+        assertThat(
+            CloudInteractiveListing.coalesceFolderTreePresence(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                isLocalBrowseId = false
+            )
+        ).isEqualTo(CloudInteractiveListing.CloudPresenceKind.LocalOnly)
+
+        assertThat(
+            CloudInteractiveListing.coalesceFolderTreePresence(
+                CloudInteractiveListing.CloudPresenceKind.Unknown,
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                isLocalBrowseId = false
+            )
+        ).isEqualTo(CloudInteractiveListing.CloudPresenceKind.CloudOnly)
+
+        assertThat(
+            CloudInteractiveListing.infoPresenceLabel(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                underSyncMap = false
+            )
+        ).isEqualTo("Local")
+        assertThat(
+            CloudInteractiveListing.infoPresenceLabel(
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                underSyncMap = false
+            )
+        ).isEqualTo("Cloud")
+        assertThat(
+            CloudInteractiveListing.infoPresenceLabel(
+                CloudInteractiveListing.CloudPresenceKind.Both,
+                underSyncMap = true
+            )
+        ).isEqualTo("Mapped")
+    }
+
+    @Test
     fun mergeMappedLocalFolderTreeKids_localOnly_cloudOnly_both_ignoresFiles() {
         val bothId = "11111111-2222-3333-4444-555555555555"
         val cloudId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

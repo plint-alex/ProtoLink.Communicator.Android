@@ -3004,12 +3004,25 @@ class MainViewModel @Inject constructor(
         rebuildFolderTreeRows()
     }
 
-    /** CTV1: copy CML1 presence / provisional paths from contents rows into tree caches. */
+    /** CTV1 / FPI2: copy CML1 presence / provisional paths from contents rows into tree caches. */
     private fun stampFolderTreePresenceFromListingItems(items: List<CloudItem>) {
         for (item in items) {
             if (CloudVirtualNodes.isVirtual(item.id) || !item.isFolder) continue
-            if (item.presence != CloudInteractiveListing.CloudPresenceKind.Unknown) {
-                folderTreePresence[item.id] = item.presence
+            val isLocal = QuickStoreLocalRootIds.isLocalBrowseId(item.id)
+            val existing = folderTreePresence.entries
+                .firstOrNull { it.key.equals(item.id, ignoreCase = true) }
+                ?.value
+                ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+            val coalesced = CloudInteractiveListing.coalesceFolderTreePresence(
+                existing,
+                item.presence,
+                isLocal
+            )
+            if (coalesced != CloudInteractiveListing.CloudPresenceKind.Unknown) {
+                folderTreePresence[item.id] = coalesced
+            }
+            if (isLocal) {
+                folderTreeUnderMap.removeAll { it.equals(item.id, ignoreCase = true) }
             }
             if (item.isLocalProvisional && !item.localRelativePath.isNullOrBlank()) {
                 folderTreeLocalRelPath[item.id] = item.localRelativePath
@@ -9196,11 +9209,14 @@ class MainViewModel @Inject constructor(
                     isFolder = true,
                     typeLabel = "Folder",
                     sizeDisplay = "—",
-                    presence = CloudInteractiveListing.CloudPresenceKind.Unknown,
+                    presence = CloudInteractiveListing.CloudPresenceKind.LocalOnly,
                     isLocalProvisional = false,
                     localRelativePath = null
                 )
             )
+            // FPI2: QSL1 Notes roots stamp LocalOnly immediately — Soft Ready must not Cloud-paint them.
+            folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
+            folderTreeUnderMap.removeAll { it.equals(id, ignoreCase = true) }
         }
         return result
     }

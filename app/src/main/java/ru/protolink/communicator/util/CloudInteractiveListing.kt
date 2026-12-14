@@ -445,6 +445,33 @@ object CloudInteractiveListing {
     }
 
     /**
+     * FPI2: coalesce Folders-tree presence stamps. True local-browse (QSL1) always LocalOnly;
+     * Soft Ready / listing must never overwrite LocalOnly → CloudOnly.
+     */
+    fun coalesceFolderTreePresence(
+        existing: CloudPresenceKind,
+        incoming: CloudPresenceKind,
+        isLocalBrowseId: Boolean
+    ): CloudPresenceKind {
+        if (isLocalBrowseId) return CloudPresenceKind.LocalOnly
+        if (incoming == CloudPresenceKind.Unknown) {
+            return if (existing == CloudPresenceKind.Unknown) CloudPresenceKind.Unknown else existing
+        }
+        if (existing == CloudPresenceKind.LocalOnly &&
+            incoming == CloudPresenceKind.CloudOnly
+        ) {
+            return CloudPresenceKind.LocalOnly
+        }
+        return incoming
+    }
+
+    /** FPI2 Info popup Presence fact — FPI1 chrome vocabulary when known. */
+    fun infoPresenceLabel(presence: CloudPresenceKind, underSyncMap: Boolean): String {
+        val chrome = resolveFolderTreeChrome(presence, underSyncMap)
+        return folderTreeChromeLabel(chrome)
+    }
+
+    /**
      * Deterministic provisional UI id for a local-only child (relative path under the map).
      * Must not be posted as CreateEntity.
      */
