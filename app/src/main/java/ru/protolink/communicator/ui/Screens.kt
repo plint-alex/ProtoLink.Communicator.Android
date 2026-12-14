@@ -70,7 +70,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -1549,22 +1548,12 @@ fun CloudScreen(
                                         ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // FCI1+FTC1: one leading composite slot tinted by FPI1 kind (whole glyph).
-                                    val darkChrome = isSystemInDarkTheme()
-                                    Text(
-                                        text = row.compositeGlyphTintable,
-                                        fontSize = 12.sp,
-                                        color = Color(
-                                            ru.protolink.communicator.util.CloudInteractiveListing
-                                                .folderTreeStatusArgb(
-                                                    row.folderTreeChrome,
-                                                    darkChrome
-                                                )
-                                        ),
-                                        maxLines = 1,
-                                        modifier = Modifier.semantics {
-                                            contentDescription = row.folderTreeIconAutomationName
-                                        }
+                                    // RSI1: one leading plain folder icon (no FPI1/FCI1/FTC1 lasting status paint).
+                                    Icon(
+                                        Icons.Default.Folder,
+                                        contentDescription = row.folderTreeIconAutomationName,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = igAccent
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(

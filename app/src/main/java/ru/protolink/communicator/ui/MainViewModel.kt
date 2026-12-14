@@ -223,23 +223,17 @@ data class CloudFolderTreeRow(
     /** FPI1: true when this row is a SyncMapping root or under a mapped union. */
     val underSyncMap: Boolean = false
 ) {
+    /** FPI1 chrome kind — kept for FPI2 Info Presence honesty (RSI1 tree paint is plain). */
     val folderTreeChrome: CloudInteractiveListing.FolderTreeChromeKind
         get() = CloudInteractiveListing.resolveFolderTreeChrome(presence, underSyncMap)
+    /** FPI1 vocabulary for Info / soft cues (not lasting tree paint). */
     val presenceLabel: String
         get() = CloudInteractiveListing.folderTreeChromeLabel(folderTreeChrome)
-    val presenceGlyph: String
-        get() = CloudInteractiveListing.folderTreeChromeGlyph(folderTreeChrome)
     val showPresence: Boolean
         get() = folderTreeChrome != CloudInteractiveListing.FolderTreeChromeKind.Unknown
-    /** FCI1 one leading face: folder + FPI1 chrome fused (AT-FCI1-1/2). */
-    val compositeGlyph: String
-        get() = CloudInteractiveListing.folderTreeCompositeGlyph(folderTreeChrome)
-    /** FTC1: tintable composite text for the leading slot (text-style emoji). */
-    val compositeGlyphTintable: String
-        get() = CloudInteractiveListing.folderTreeCompositeGlyphTintable(folderTreeChrome)
-    /** FCI1 accessible name for the composite slot (AT-FCI1-3). */
+    /** RSI1 accessible name for the plain folder slot. */
     val folderTreeIconAutomationName: String
-        get() = CloudInteractiveListing.folderTreeCompositeAutomationName(folderTreeChrome)
+        get() = CloudInteractiveListing.FOLDER_TREE_PLAIN_AUTOMATION_NAME
 }
 
 /** Open CloudFile preview (AT-PC2 / AT-PC4). */
