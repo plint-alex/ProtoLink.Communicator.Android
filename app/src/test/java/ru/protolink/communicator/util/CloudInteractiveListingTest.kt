@@ -963,6 +963,16 @@ class CloudInteractiveListingTest {
         assertThat(fileDebtOnly[1]).isFalse()
         assertThat(fileDebtOnly[2]).isFalse()
 
+        // AT-UAM1-3: LocalOnly folder kid self-debt/NeedsSyncAttention must bang the kid row
+        // (ancestor-only debt left visible kids clear on 1.2.32).
+        val treeSelf = CloudInteractiveListing.applySyncAttentionRollup(
+            depths,
+            listOf(true, true, false)
+        )
+        assertThat(treeSelf[0]).isTrue()
+        assertThat(treeSelf[1]).isTrue()
+        assertThat(treeSelf[2]).isFalse()
+
         val none = CloudInteractiveListing.applySyncAttentionRollup(
             depths,
             listOf(false, false, false)

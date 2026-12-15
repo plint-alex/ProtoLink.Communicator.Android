@@ -3080,26 +3080,38 @@ class MainViewModel @Inject constructor(
         for (item in items) {
             if (CloudVirtualNodes.isVirtual(item.id) || !item.isFolder) continue
             val isLocal = QuickStoreLocalRootIds.isLocalBrowseId(item.id)
-            val existing = folderTreePresence.entries
-                .firstOrNull { it.key.equals(item.id, ignoreCase = true) }
-                ?.value
-                ?: CloudInteractiveListing.CloudPresenceKind.Unknown
-            val coalesced = CloudInteractiveListing.coalesceFolderTreePresence(
-                existing,
-                item.presence,
-                isLocal
-            )
-            if (coalesced != CloudInteractiveListing.CloudPresenceKind.Unknown) {
-                folderTreePresence[item.id] = coalesced
-            }
-            if (isLocal) {
-                folderTreeUnderMap.removeAll { it.equals(item.id, ignoreCase = true) }
-            } else if (parentUnderMap ||
-                item.isLocalProvisional ||
-                CloudInteractiveListing.isProvisionalLocalId(item.id) ||
-                isFolderSynced(item.id)
+            // UAM1 AT-UAM1-3: listing LocalOnly under map wins over Soft Ready CloudOnly/Both on the
+            // tree cache — coalesce alone allowed Both to stick and kill needsSyncAttention self bang.
+            if (!isLocal &&
+                item.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly &&
+                (parentUnderMap ||
+                    item.isLocalProvisional ||
+                    CloudInteractiveListing.isProvisionalLocalId(item.id))
             ) {
+                folderTreePresence[item.id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
                 folderTreeUnderMap.add(item.id)
+            } else {
+                val existing = folderTreePresence.entries
+                    .firstOrNull { it.key.equals(item.id, ignoreCase = true) }
+                    ?.value
+                    ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+                val coalesced = CloudInteractiveListing.coalesceFolderTreePresence(
+                    existing,
+                    item.presence,
+                    isLocal
+                )
+                if (coalesced != CloudInteractiveListing.CloudPresenceKind.Unknown) {
+                    folderTreePresence[item.id] = coalesced
+                }
+                if (isLocal) {
+                    folderTreeUnderMap.removeAll { it.equals(item.id, ignoreCase = true) }
+                } else if (parentUnderMap ||
+                    item.isLocalProvisional ||
+                    CloudInteractiveListing.isProvisionalLocalId(item.id) ||
+                    isFolderSynced(item.id)
+                ) {
+                    folderTreeUnderMap.add(item.id)
+                }
             }
             if (item.isLocalProvisional && !item.localRelativePath.isNullOrBlank()) {
                 folderTreeLocalRelPath[item.id] = item.localRelativePath
@@ -3161,16 +3173,29 @@ class MainViewModel @Inject constructor(
     /**
      * UAM1: parent has LocalOnly-under-map files *or folders* in the current contents listing.
      * Folder-only debt must stamp the mapped parent — visible DFS rollup alone misses collapsed ancestors.
+     * Also stamp each LocalOnly *folder* id itself so visible tree self bang (AT-UAM1-3) does not
+     * depend solely on Presence surviving Soft Ready / Ensure* coalesces.
      */
     private fun stampFolderTreeFileDebtFromListing(parentId: String, items: List<CloudItem>) {
         if (parentId.isBlank() || !isFolderTreeParentUnderMap(parentId)) {
             folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
             return
         }
-        val hasAttentionDebt = items.any {
-            !CloudVirtualNodes.isVirtual(it.id) &&
-                it.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly
+        var hasLocalOnlyFolder = false
+        for (item in items) {
+            if (CloudVirtualNodes.isVirtual(item.id) || !item.isFolder || item.id.isBlank()) continue
+            folderTreeFileDebt.removeAll { it.equals(item.id, ignoreCase = true) }
+            if (item.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly) {
+                folderTreeFileDebt.add(item.id)
+                hasLocalOnlyFolder = true
+            }
         }
+        val hasAttentionDebt = hasLocalOnlyFolder ||
+            items.any {
+                !CloudVirtualNodes.isVirtual(it.id) &&
+                    !it.isFolder &&
+                    it.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly
+            }
         folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
         if (hasAttentionDebt) folderTreeFileDebt.add(parentId)
     }
@@ -3877,15 +3902,11 @@ class MainViewModel @Inject constructor(
             return
         }
 
-        // UAM1: provisional LocalOnly under map — never default to Both (that killed tree bang).
+        // UAM1: provisional id ⇒ LocalOnly under map always (AT-UAM1-3). Soft Ready/Ensure* may have
+        // left CloudOnly/Both on the same id; MappedNotSynced chrome alone must not skip the bang.
         if (CloudInteractiveListing.isProvisionalLocalId(id)) {
             folderTreeUnderMap.add(id)
-            val cur = folderTreePresence.entries
-                .firstOrNull { it.key.equals(id, ignoreCase = true) }
-                ?.value
-            if (cur == null || cur == CloudInteractiveListing.CloudPresenceKind.Unknown) {
-                folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
-            }
+            folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
             return
         }
         val cur = folderTreePresence.entries
