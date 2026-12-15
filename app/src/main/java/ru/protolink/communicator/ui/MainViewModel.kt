@@ -1431,7 +1431,13 @@ class MainViewModel @Inject constructor(
         if (CloudVirtualNodes.isVirtual(folderId)) return cloudRows
         val breadcrumb = _state.value.breadcrumb
         val mappings = mappingStore.load()
+        // MLC1: tree-stamped mirror when breadcrumb lacks map ancestry (deep expand / provisional).
         val mirror = resolveListedFolderMirror(folderId, breadcrumb, mappings)
+            ?: resolveTreeFolderMirror(folderId)?.takeIf {
+                isFolderTreeParentUnderMap(folderId) ||
+                    CloudInteractiveListing.isProvisionalLocalId(folderId) ||
+                    isFolderSynced(folderId)
+            }
         if (mirror == null) {
             return cloudRows.map {
                 it.copy(
@@ -3332,7 +3338,13 @@ class MainViewModel @Inject constructor(
 
     private suspend fun ensureFolderTreeChildrenLoaded(parentId: String) {
         if (folderTreeLoaded.any { it.equals(parentId, ignoreCase = true) }) return
-        if (folderTreeFolderCount >= CloudFolderTree.DEFAULT_MAX_FOLDERS) {
+        // MLC1: do not blank under-map expands solely for DEFAULT_MAX_FOLDERS while disk may have kids.
+        if (CloudFolderTree.shouldBlankExpandForFolderCap(
+                folderTreeFolderCount,
+                CloudFolderTree.DEFAULT_MAX_FOLDERS,
+                isFolderTreeParentUnderMap(parentId)
+            )
+        ) {
             folderTreeChildren[parentId] = emptyList()
             folderTreeLoaded.add(parentId)
             return
@@ -3410,11 +3422,13 @@ class MainViewModel @Inject constructor(
         }
         // CSF1: ResolveRowName prefers Name→Code→sync-meta/mapping; never lasting folder-{id}.
         val folderKids = ArrayList<CloudFolderTree.Node>()
+        val parentUnderMap = isFolderTreeParentUnderMap(parentId)
         for (e in list.filter { CloudFolderTree.isFolderTreeEntity(it.typeEntityId, it.code) }
             .sortedBy {
                 CloudInteractiveListing.resolveRowName(it, ::resolveListingMetaName).lowercase()
             }) {
-            if (folderTreeFolderCount >= CloudFolderTree.DEFAULT_MAX_FOLDERS) break
+            // MLC1: under-map soft-truncate exempt — still collect cloud kids for local∪cloud union.
+            if (!parentUnderMap && folderTreeFolderCount >= CloudFolderTree.DEFAULT_MAX_FOLDERS) break
             folderTreeCodes[e.id.lowercase()] = e.code ?: CloudCodes.CLOUD_FOLDER
             val name = CloudInteractiveListing.resolveRowName(e, ::resolveListingMetaName)
             folderTreeNames[e.id] = name
@@ -3470,7 +3484,16 @@ class MainViewModel @Inject constructor(
                         .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
             }
         }
-        // CTV1: under a mapping, union local-disk/SAF folders + presence.
+        // MLC1 Soft Ready honesty: non-empty Api must not drop prior provisional LocalOnly under-map kids.
+        if (isFolderTreeParentUnderMap(parentId)) {
+            kept = CloudFolderTree.mergePriorProvisionalLocalOnlyKids(
+                priorReal,
+                kept,
+                CloudInteractiveListing::isProvisionalLocalId
+            )
+        }
+        // CTV1/MLC1: under a mapping, union local-disk/SAF folders + presence.
+        // Runs even when cloud kids were soft-truncated at DEFAULT_MAX_FOLDERS.
         val beforeMergeCount = kept.size
         kept = applyMappedLocalUnionToFolderTreeKids(parentId, kept, cloudLeafNames)
         val addedLocalOnly = (kept.size - beforeMergeCount).coerceAtLeast(0)

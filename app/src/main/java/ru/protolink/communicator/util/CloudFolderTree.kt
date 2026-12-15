@@ -282,6 +282,40 @@ object CloudFolderTree {
     }
 
     /**
+     * MLC1: global folder cap must not blank a mapped under-map expand while disk may still
+     * have kids. Unmapped / non-under-map parents may still early-empty at the cap.
+     */
+    fun shouldBlankExpandForFolderCap(
+        folderCount: Int,
+        maxFolders: Int,
+        parentUnderMap: Boolean
+    ): Boolean = folderCount >= maxFolders && !parentUnderMap
+
+    /**
+     * MLC1 Soft Ready honesty: PreferIncoming drops prior provisional LocalOnly kids when
+     * Api/Soft Ready incoming is non-empty — reattach provisional ids still missing from
+     * incoming (disk union also re-adds them; this covers missing LocalPath soft-fail).
+     */
+    fun mergePriorProvisionalLocalOnlyKids(
+        priorKids: List<Node>?,
+        incomingKids: List<Node>?,
+        isProvisionalLocalId: (String) -> Boolean
+    ): List<Node> {
+        val incoming = incomingKids.orEmpty()
+        val prior = priorKids.orEmpty()
+        if (prior.isEmpty()) return incoming
+        val seen = incoming.map { it.id.lowercase() }.toMutableSet()
+        val extra = prior.filter { n ->
+            n.id.isNotBlank() &&
+                !isStartupLoadingPlaceholder(n.id) &&
+                isProvisionalLocalId(n.id) &&
+                seen.add(n.id.lowercase())
+        }
+        if (extra.isEmpty()) return incoming
+        return incoming + extra.sortedBy { it.name.lowercase() }
+    }
+
+    /**
      * E9g Drive-twin / Soft Ready seed: union folder kids into the canonical browse-parent
      * stacked list. Skips empty ids, browse parent, known CloudRoot ids, duplicates, and
      * CTS1 Loading placeholder. Win [MergeStackedFolderRoots].

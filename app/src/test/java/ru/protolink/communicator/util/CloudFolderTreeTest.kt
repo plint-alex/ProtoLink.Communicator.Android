@@ -513,6 +513,57 @@ class CloudFolderTreeTest {
     }
 
     @Test
+    fun shouldBlankExpandForFolderCap_mlc1_underMapNeverBlanks() {
+        assertThat(
+            CloudFolderTree.shouldBlankExpandForFolderCap(
+                folderCount = CloudFolderTree.DEFAULT_MAX_FOLDERS,
+                maxFolders = CloudFolderTree.DEFAULT_MAX_FOLDERS,
+                parentUnderMap = false
+            )
+        ).isTrue()
+        assertThat(
+            CloudFolderTree.shouldBlankExpandForFolderCap(
+                folderCount = CloudFolderTree.DEFAULT_MAX_FOLDERS,
+                maxFolders = CloudFolderTree.DEFAULT_MAX_FOLDERS,
+                parentUnderMap = true
+            )
+        ).isFalse()
+        assertThat(
+            CloudFolderTree.shouldBlankExpandForFolderCap(
+                folderCount = 0,
+                maxFolders = CloudFolderTree.DEFAULT_MAX_FOLDERS,
+                parentUnderMap = false
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun mergePriorProvisionalLocalOnlyKids_mlc1_reattachesMissingProvisional() {
+        val provisional = CloudInteractiveListing.provisionalLocalId("roles/frontend-developer")
+        val fromApi = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val prior = listOf(
+            CloudFolderTree.Node(provisional, "frontend-developer"),
+            CloudFolderTree.Node(fromApi, "User_Test_1")
+        )
+        val incoming = listOf(CloudFolderTree.Node(fromApi, "User_Test_1"))
+        val merged = CloudFolderTree.mergePriorProvisionalLocalOnlyKids(
+            prior,
+            incoming,
+            CloudInteractiveListing::isProvisionalLocalId
+        )
+        assertThat(merged).hasSize(2)
+        assertThat(merged.any { it.id == provisional && it.name == "frontend-developer" }).isTrue()
+        assertThat(merged.any { it.id.equals(fromApi, ignoreCase = true) }).isTrue()
+
+        val unchanged = CloudFolderTree.mergePriorProvisionalLocalOnlyKids(
+            prior,
+            prior,
+            CloudInteractiveListing::isProvisionalLocalId
+        )
+        assertThat(unchanged).isSameInstanceAs(prior)
+    }
+
+    @Test
     fun shouldSeedFolderTreeAsap_cts1_emptyOrLoadingOnly() {
         assertThat(CloudFolderTree.shouldSeedFolderTreeAsap(null)).isTrue()
         assertThat(CloudFolderTree.shouldSeedFolderTreeAsap(emptyList())).isTrue()
