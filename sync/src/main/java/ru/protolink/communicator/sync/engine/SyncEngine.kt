@@ -211,7 +211,8 @@ class SyncEngine(
             // Sync Walk stops at Agents folder — ApplyLocal must skip the whole Agents tree
             // (not only queues) or Agents/docs looks local-Added and re-uploads forever
             // (companion to ApplyRemote isUnderAgentsTree Removed protect; 1.0.115 FAIL).
-            localCount += applyLocalPhase(
+            // SFC1: bounded multi-pass settle-to-Both (missing-parent / listing-fail unlock).
+            localCount += applyLocalUntilSettled(
                 mapping,
                 dirty,
                 skipSizeUpdates = true,
@@ -246,7 +247,8 @@ class SyncEngine(
             val dirty = mutableSetOf<String>()
             // Win PushLocalChanges: excludeAgentsQueues so Autopush settles under mapped
             // MyNotesFolder while AgentTeam rewrites task HTML (1.0.118 churn class).
-            applied += applyLocalPhase(
+            // SFC1: bounded multi-pass so nested Adds settle without Force.
+            applied += applyLocalUntilSettled(
                 mapping,
                 dirty,
                 skipSizeUpdates = false,
@@ -608,7 +610,8 @@ class SyncEngine(
         }
     }
 
-    private suspend fun applyLocalPhase(
+    /** SFC1: ApplyLocal until nested Adds settle or progress stops (bounded). */
+    private suspend fun applyLocalUntilSettled(
         mapping: SyncMapping,
         dirty: MutableSet<String>,
         skipSizeUpdates: Boolean,
@@ -616,6 +619,31 @@ class SyncEngine(
         excludeAgentsQueues: Boolean = false,
         excludeEntireAgentsTree: Boolean = false
     ): Int {
+        var totalApplied = 0
+        for (pass in 0 until SyncFolderCompleteSettle.MaxLocalSettlePasses) {
+            coroutineContext.ensureActive()
+            val last = applyLocalPhase(
+                mapping,
+                dirty,
+                skipSizeUpdates,
+                remoteInMapping,
+                excludeAgentsQueues,
+                excludeEntireAgentsTree
+            )
+            totalApplied += last.applied
+            if (!SyncFolderCompleteSettle.shouldRunAnotherPass(pass + 1, last)) break
+        }
+        return totalApplied
+    }
+
+    private suspend fun applyLocalPhase(
+        mapping: SyncMapping,
+        dirty: MutableSet<String>,
+        skipSizeUpdates: Boolean,
+        remoteInMapping: List<RemoteChangeClassifier.RemoteLocated> = emptyList(),
+        excludeAgentsQueues: Boolean = false,
+        excludeEntireAgentsTree: Boolean = false
+    ): SyncFolderCompleteSettle.PassResult {
         // Win ApplyLocal: reconcile → size/structure only; push → hash for same-size Updated.
         // AutoPush: queue-only skip (Win 1.0.118). Sync+Walk Agents stop: whole Agents tree.
         val skipPath: ((String) -> Boolean)? = when {
@@ -640,6 +668,7 @@ class SyncEngine(
         }
         val changes = localClassifier.classify(snap, meta)
         var applied = 0
+        var retriableSkips = 0
         val remoteByPath = remoteInMapping.associateBy { PathUtil.normalize(it.relativePath) }
         // Parent→children cache for match-before-create (push / walk miss).
         val siblingCache = mutableMapOf<String, List<RemoteEntry>>()
@@ -849,10 +878,12 @@ class SyncEngine(
             )
             if (parentId == null) {
                 // Missing parent meta — do not hoist under map root (flatten-to-root / wrong PreferExisting).
+                // SFC1: retriable — later settle pass may unlock after parent Create/Adopt.
                 android.util.Log.w(
                     "ProtoLinkSync",
                     "skip create $path: missing parent '$parentPath'"
                 )
+                retriableSkips++
                 continue
             }
             val name = PathUtil.nameOf(a.entry.relativePath)
@@ -893,6 +924,8 @@ class SyncEngine(
                         "skip create $path: sibling listing failed under $parentId"
                     }
                 )
+                // Listing fail is retriable (SFC1 multi-pass). WouldCollapse without ghost = honest unfinished.
+                if (!collapseReuse) retriableSkips++
                 continue
             }
             try {
@@ -1081,7 +1114,21 @@ class SyncEngine(
             applied++
         }
 
-        return applied
+        // SFC1: unset local paths after this pass (LocalOnly candidates for UAM1 honesty).
+        val metaAfter = store.getAll(mapping.id).let { all ->
+            when {
+                excludeEntireAgentsTree ->
+                    all.filter { !AgentsRoleQueuePaths.isUnderAgentsTree(it.relativePath) }
+                excludeAgentsQueues ->
+                    all.filter { !AgentsRoleQueuePaths.shouldSkipLocalPush(it.relativePath) }
+                else -> all
+            }
+        }
+        val remainingUnset = SyncFolderCompleteSettle.countUnsetLocalPaths(
+            snap.map { it.relativePath },
+            metaAfter.map { it.relativePath }
+        )
+        return SyncFolderCompleteSettle.PassResult(applied, remainingUnset, retriableSkips)
     }
 
     private suspend fun applyRemotePhase(
@@ -2443,136 +2490,171 @@ class SyncEngine(
         }
         var files = 0
         val siblingCache = mutableMapOf<String, List<RemoteEntry>>()
-        for (entry in snap) {
+        // SFC1: pass 0 always Force-overwrites; later passes only unlock missing-parent residue.
+        for (pass in 0 until SyncFolderCompleteSettle.MaxLocalSettlePasses) {
             coroutineContext.ensureActive()
-            val path = PathUtil.normalize(entry.relativePath)
-            val parentPath = PathUtil.parentOf(path)
-            val parentId = SyncMetaRemoteIdUniqueness.resolveCreateParentId(
-                mapping.cloudFolderId, parentPath, resolveParentId(mapping, parentPath)
-            )
-            if (parentId == null) {
-                android.util.Log.w(
-                    "ProtoLinkSync",
-                    "ForcePush skip $path: missing parent '$parentPath'"
+            if (pass > 0) {
+                val remainingBefore = SyncFolderCompleteSettle.countUnsetLocalPaths(
+                    snap.map { it.relativePath },
+                    store.getAll(mapping.id).map { it.relativePath }
                 )
-                continue
+                if (remainingBefore == 0) break
             }
-            val name = PathUtil.nameOf(path)
-            val existing = store.getAll(mapping.id)
-                .firstOrNull { PathUtil.normalize(it.relativePath) == path }
-            if (entry.isFolder) {
-                if (existing != null) continue
-                val (reuseFolder, folderListingOk) = resolveExistingSibling(
-                    parentId, name, isFolder = true, emptyList(), siblingCache
+
+            var appliedThisPass = 0
+            var retriableSkips = 0
+            val unsetOnly = pass > 0
+
+            for (entry in snap) {
+                coroutineContext.ensureActive()
+                val path = PathUtil.normalize(entry.relativePath)
+                val name = PathUtil.nameOf(path)
+                val existing = store.getAll(mapping.id)
+                    .firstOrNull { PathUtil.normalize(it.relativePath) == path }
+                if (unsetOnly && existing != null) continue
+
+                val parentPath = PathUtil.parentOf(path)
+                val parentId = SyncMetaRemoteIdUniqueness.resolveCreateParentId(
+                    mapping.cloudFolderId, parentPath, resolveParentId(mapping, parentPath)
                 )
-                val collapseFolder = reuseFolder != null &&
-                    SyncMetaRemoteIdUniqueness.wouldCollapse(
-                        store.getAll(mapping.id), mapping.id, path, reuseFolder.id
+                if (parentId == null) {
+                    android.util.Log.w(
+                        "ProtoLinkSync",
+                        "ForcePush skip $path: missing parent '$parentPath'"
                     )
-                var folderDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
-                    reuseFolder, folderListingOk, collapseFolder
-                )
-                if (folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip &&
-                    collapseFolder &&
-                    reuseFolder != null &&
-                    tryReleaseGhostRemoteIdConflict(mapping, path, reuseFolder.id)
-                ) {
-                    folderDecision = SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt
+                    retriableSkips++
+                    continue
                 }
-                if (folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) continue
-                val id = if (
-                    folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
-                    reuseFolder != null
-                ) {
-                    reuseFolder.id
-                } else {
-                    remote.addFolder(parentId, name).also {
-                        rememberSibling(siblingCache, parentId, it, name, isFolder = true)
+                if (entry.isFolder) {
+                    if (existing != null) continue
+                    val (reuseFolder, folderListingOk) = resolveExistingSibling(
+                        parentId, name, isFolder = true, emptyList(), siblingCache
+                    )
+                    val collapseFolder = reuseFolder != null &&
+                        SyncMetaRemoteIdUniqueness.wouldCollapse(
+                            store.getAll(mapping.id), mapping.id, path, reuseFolder.id
+                        )
+                    var folderDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
+                        reuseFolder, folderListingOk, collapseFolder
+                    )
+                    if (folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip &&
+                        collapseFolder &&
+                        reuseFolder != null &&
+                        tryReleaseGhostRemoteIdConflict(mapping, path, reuseFolder.id)
+                    ) {
+                        folderDecision = SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt
                     }
+                    if (folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) {
+                        if (!collapseFolder) retriableSkips++
+                        continue
+                    }
+                    val id = if (
+                        folderDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
+                        reuseFolder != null
+                    ) {
+                        reuseFolder.id
+                    } else {
+                        remote.addFolder(parentId, name).also {
+                            rememberSibling(siblingCache, parentId, it, name, isFolder = true)
+                        }
+                    }
+                    store.upsert(
+                        SyncItemMeta(
+                            mappingId = mapping.id,
+                            remoteId = id,
+                            parentRemoteId = parentId,
+                            relativePath = path,
+                            isFolder = true,
+                            sizeBytes = 0,
+                            contentHash = "",
+                            remoteUpdateTime = Instant.now()
+                        )
+                    )
+                    appliedThisPass++
+                    continue
+                }
+                val bytes = try {
+                    fs.readFile(mapping.localRootPath, path)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (SyncMissingLocalPath.isMissing(e)) {
+                        SyncMissingLocalPath.log("ForcePush", path, path, e)
+                        continue
+                    }
+                    throw e
+                }
+                val hash = ContentHashUtil.sha256Hex(bytes)
+                val wasUnset = existing == null
+                val remoteId = try {
+                    if (existing != null) {
+                        uploadFile(existing.remoteId, name, bytes, mimeOf(name))
+                        existing.remoteId
+                    } else {
+                        val (reuseFile, fileListingOk) = resolveExistingSibling(
+                            parentId, name, isFolder = false, emptyList(), siblingCache
+                        )
+                        val collapseFile = reuseFile != null &&
+                            SyncMetaRemoteIdUniqueness.wouldCollapse(
+                                store.getAll(mapping.id), mapping.id, path, reuseFile.id
+                            )
+                        var fileDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
+                            reuseFile, fileListingOk, collapseFile
+                        )
+                        if (fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip &&
+                            collapseFile &&
+                            reuseFile != null &&
+                            tryReleaseGhostRemoteIdConflict(mapping, path, reuseFile.id)
+                        ) {
+                            fileDecision = SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt
+                        }
+                        if (fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) {
+                            if (!collapseFile) retriableSkips++
+                            continue
+                        }
+                        if (
+                            fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
+                            reuseFile != null
+                        ) {
+                            uploadFile(reuseFile.id, name, bytes, mimeOf(name))
+                            reuseFile.id
+                        } else {
+                            remote.addFile(parentId, name, bytes, mimeOf(name)).also {
+                                rememberSibling(siblingCache, parentId, it, name, isFolder = false)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (SyncMissingLocalPath.isMissing(e)) {
+                        SyncMissingLocalPath.log("ForcePush", path, path, e)
+                        continue
+                    }
+                    throw e
                 }
                 store.upsert(
                     SyncItemMeta(
                         mappingId = mapping.id,
-                        remoteId = id,
+                        remoteId = remoteId,
                         parentRemoteId = parentId,
                         relativePath = path,
-                        isFolder = true,
-                        sizeBytes = 0,
-                        contentHash = "",
+                        isFolder = false,
+                        sizeBytes = bytes.size.toLong(),
+                        contentHash = hash,
                         remoteUpdateTime = Instant.now()
                     )
                 )
-                continue
+                files++
+                if (wasUnset) appliedThisPass++
             }
-            val bytes = try {
-                fs.readFile(mapping.localRootPath, path)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                if (SyncMissingLocalPath.isMissing(e)) {
-                    SyncMissingLocalPath.log("ForcePush", path, path, e)
-                    continue
-                }
-                throw e
-            }
-            val hash = ContentHashUtil.sha256Hex(bytes)
-            val remoteId = try {
-                if (existing != null) {
-                    uploadFile(existing.remoteId, name, bytes, mimeOf(name))
-                    existing.remoteId
-                } else {
-                    val (reuseFile, fileListingOk) = resolveExistingSibling(
-                        parentId, name, isFolder = false, emptyList(), siblingCache
-                    )
-                    val collapseFile = reuseFile != null &&
-                        SyncMetaRemoteIdUniqueness.wouldCollapse(
-                            store.getAll(mapping.id), mapping.id, path, reuseFile.id
-                        )
-                    var fileDecision = SameNamedCloudSibling.decideMatchBeforeCreate(
-                        reuseFile, fileListingOk, collapseFile
-                    )
-                    if (fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip &&
-                        collapseFile &&
-                        reuseFile != null &&
-                        tryReleaseGhostRemoteIdConflict(mapping, path, reuseFile.id)
-                    ) {
-                        fileDecision = SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt
-                    }
-                    if (fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Skip) {
-                        continue
-                    }
-                    if (
-                        fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
-                        reuseFile != null
-                    ) {
-                        uploadFile(reuseFile.id, name, bytes, mimeOf(name))
-                        reuseFile.id
-                    } else {
-                        remote.addFile(parentId, name, bytes, mimeOf(name)).also {
-                            rememberSibling(siblingCache, parentId, it, name, isFolder = false)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                if (SyncMissingLocalPath.isMissing(e)) {
-                    SyncMissingLocalPath.log("ForcePush", path, path, e)
-                    continue
-                }
-                throw e
-            }
-            store.upsert(
-                SyncItemMeta(
-                    mappingId = mapping.id,
-                    remoteId = remoteId,
-                    parentRemoteId = parentId,
-                    relativePath = path,
-                    isFolder = false,
-                    sizeBytes = bytes.size.toLong(),
-                    contentHash = hash,
-                    remoteUpdateTime = Instant.now()
-                )
+
+            val remainingAfter = SyncFolderCompleteSettle.countUnsetLocalPaths(
+                snap.map { it.relativePath },
+                store.getAll(mapping.id).map { it.relativePath }
             )
-            files++
+            val passResult = SyncFolderCompleteSettle.PassResult(
+                appliedThisPass, remainingAfter, retriableSkips
+            )
+            if (!SyncFolderCompleteSettle.shouldRunAnotherPass(pass + 1, passResult)) break
         }
         // Win ForcePushMappingCoreAsync does not throw when the tree is folders-only — it just
         // finishes. Android-only "0 files" abort hid Sync delete residuals behind Force chrome
