@@ -1053,6 +1053,57 @@ class CloudInteractiveListingTest {
         assertThat(merged.none { it.name == "local-only.bin" }).isTrue()
     }
 
+    @Test
+    fun dedupeCloudFolderKidsByLeafName_ftd1_prefersApiOverProvisional() {
+        val provisional = CloudInteractiveListing.provisionalLocalId("map/Agents")
+        val apiId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val deduped = CloudInteractiveListing.dedupeCloudFolderKidsByLeafName(
+            listOf(
+                provisional to "Agents",
+                apiId to "agents",
+                "11111111-2222-3333-4444-555555555555" to "Other"
+            )
+        )
+        assertThat(deduped).hasSize(2)
+        assertThat(deduped.single { it.second.equals("Agents", ignoreCase = true) }.first)
+            .isEqualTo(apiId)
+        assertThat(deduped.none { it.first == provisional }).isTrue()
+    }
+
+    @Test
+    fun mergeMappedLocalFolderTreeKids_ftd1_provisionalPlusApiSameLeaf_oneRow() {
+        val provisional = CloudInteractiveListing.provisionalLocalId("map/Agents")
+        val apiId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val merged = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
+            cloudFolderKids = listOf(provisional to "Agents", apiId to "Agents"),
+            localChildren = listOf(
+                CloudInteractiveListing.LocalDiskChild("Agents", true)
+            ),
+            mapRelPrefix = "map"
+        )
+        assertThat(merged).hasSize(1)
+        assertThat(merged[0].id).isEqualTo(apiId)
+        assertThat(merged[0].name).isEqualTo("Agents")
+        assertThat(merged[0].presence)
+            .isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
+    }
+
+    @Test
+    fun mergeMappedLocalFolderTreeKids_ftd1_localOnlyStillOnce() {
+        val merged = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
+            cloudFolderKids = emptyList(),
+            localChildren = listOf(
+                CloudInteractiveListing.LocalDiskChild("UnsyncedNest", true)
+            ),
+            mapRelPrefix = "User_Test_1"
+        )
+        assertThat(merged).hasSize(1)
+        assertThat(merged[0].name).isEqualTo("UnsyncedNest")
+        assertThat(merged[0].presence)
+            .isEqualTo(CloudInteractiveListing.CloudPresenceKind.LocalOnly)
+        assertThat(CloudInteractiveListing.isProvisionalLocalId(merged[0].id)).isTrue()
+    }
+
     private fun parseUpdateMillis(update: String?): Long {
         if (update.isNullOrBlank()) return 0L
         return runCatching { Instant.parse(update).toEpochMilli() }.getOrDefault(0L)

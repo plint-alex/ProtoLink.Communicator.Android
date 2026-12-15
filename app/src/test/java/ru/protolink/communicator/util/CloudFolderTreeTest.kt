@@ -564,6 +564,51 @@ class CloudFolderTreeTest {
     }
 
     @Test
+    fun mergePriorProvisionalLocalOnlyKids_ftd1_sameLeafDifferentId_noTwin() {
+        val provisional = CloudInteractiveListing.provisionalLocalId("map/Agents")
+        val fromApi = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val prior = listOf(
+            CloudFolderTree.Node(provisional, "Agents"),
+            CloudFolderTree.Node(fromApi, "User_Test_1")
+        )
+        val incoming = listOf(
+            CloudFolderTree.Node(fromApi, "User_Test_1"),
+            CloudFolderTree.Node("11111111-2222-3333-4444-555555555555", "Agents")
+        )
+
+        val merged = CloudFolderTree.mergePriorProvisionalLocalOnlyKids(
+            prior,
+            incoming,
+            CloudInteractiveListing::isProvisionalLocalId
+        )
+
+        assertThat(merged).hasSize(2)
+        assertThat(merged.none { it.id == provisional }).isTrue()
+        assertThat(merged.count { it.name.equals("Agents", ignoreCase = true) }).isEqualTo(1)
+    }
+
+    @Test
+    fun mergePriorProvisionalLocalOnlyKids_ftd1_dualProvisionalsSameLeaf_oneRow() {
+        val a = CloudInteractiveListing.provisionalLocalId("map/Agents")
+        val b = CloudInteractiveListing.provisionalLocalId("other-prefix/Agents")
+        assertThat(a).isNotEqualTo(b)
+        val prior = listOf(
+            CloudFolderTree.Node(a, "Agents"),
+            CloudFolderTree.Node(b, "Agents")
+        )
+
+        val merged = CloudFolderTree.mergePriorProvisionalLocalOnlyKids(
+            prior,
+            emptyList(),
+            CloudInteractiveListing::isProvisionalLocalId
+        )
+
+        assertThat(merged).hasSize(1)
+        assertThat(merged[0].name).isEqualTo("Agents")
+        assertThat(merged[0].id).isEqualTo(a)
+    }
+
+    @Test
     fun shouldSeedFolderTreeAsap_cts1_emptyOrLoadingOnly() {
         assertThat(CloudFolderTree.shouldSeedFolderTreeAsap(null)).isTrue()
         assertThat(CloudFolderTree.shouldSeedFolderTreeAsap(emptyList())).isTrue()

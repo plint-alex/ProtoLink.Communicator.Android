@@ -295,6 +295,8 @@ object CloudFolderTree {
      * MLC1 Soft Ready honesty: PreferIncoming drops prior provisional LocalOnly kids when
      * Api/Soft Ready incoming is non-empty — reattach provisional ids still missing from
      * incoming (disk union also re-adds them; this covers missing LocalPath soft-fail).
+     * FTD1: also skip reattach when incoming already has the same leaf name (or another
+     * provisional with that name) — Guid-only keep-prior double-painted LocalOnly+cloud twins.
      */
     fun mergePriorProvisionalLocalOnlyKids(
         priorKids: List<Node>?,
@@ -304,12 +306,19 @@ object CloudFolderTree {
         val incoming = incomingKids.orEmpty()
         val prior = priorKids.orEmpty()
         if (prior.isEmpty()) return incoming
-        val seen = incoming.map { it.id.lowercase() }.toMutableSet()
+        val seenIds = incoming.map { it.id.lowercase() }.toMutableSet()
+        val seenNames = incoming.mapNotNull { n ->
+            n.name.trim().takeIf { it.isNotEmpty() }?.lowercase()
+        }.toMutableSet()
         val extra = prior.filter { n ->
-            n.id.isNotBlank() &&
-                !isStartupLoadingPlaceholder(n.id) &&
-                isProvisionalLocalId(n.id) &&
-                seen.add(n.id.lowercase())
+            if (n.id.isBlank() || isStartupLoadingPlaceholder(n.id) || !isProvisionalLocalId(n.id)) {
+                return@filter false
+            }
+            if (!seenIds.add(n.id.lowercase())) return@filter false
+            val leaf = n.name.trim()
+            // FTD1: same leaf under parent already present (Api/Both/other provisional) → no twin.
+            if (leaf.isNotEmpty() && !seenNames.add(leaf.lowercase())) return@filter false
+            true
         }
         if (extra.isEmpty()) return incoming
         return incoming + extra.sortedBy { it.name.lowercase() }

@@ -857,9 +857,48 @@ object CloudInteractiveListing {
     )
 
     /**
+     * FTD1: one cloud folder kid per leaf name (ignoreCase). Prefer non-provisional Api id
+     * when provisional + Api share a leaf; first wins among same class.
+     */
+    fun dedupeCloudFolderKidsByLeafName(
+        cloudFolderKids: List<Pair<String, String>>
+    ): List<Pair<String, String>> {
+        if (cloudFolderKids.size <= 1) return cloudFolderKids
+
+        val byLeaf = linkedMapOf<String, Pair<String, String>>()
+        for ((id, rawName) in cloudFolderKids) {
+            val leaf = rawName.trim()
+            if (leaf.isEmpty()) continue
+            val key = leaf.lowercase()
+            val existing = byLeaf[key]
+            if (existing == null) {
+                byLeaf[key] = id to leaf
+                continue
+            }
+            // Prefer Api id over provisional twin for the same leaf.
+            if (isProvisionalLocalId(existing.first) && !isProvisionalLocalId(id)) {
+                byLeaf[key] = id to leaf
+            }
+        }
+
+        // Preserve first-seen leaf order from input.
+        val result = ArrayList<Pair<String, String>>(byLeaf.size)
+        val emitted = hashSetOf<String>()
+        for ((_, rawName) in cloudFolderKids) {
+            val leaf = rawName.trim()
+            if (leaf.isEmpty()) continue
+            val key = leaf.lowercase()
+            if (!emitted.add(key)) continue
+            byLeaf[key]?.let { result.add(it) }
+        }
+        return result
+    }
+
+    /**
      * CTV1: union GetEntities folder kids with local-disk/SAF *folders* under a mapping.
      * Local-only → provisional UI id by relative path (same CML1 marker). Unmapped callers
      * must skip this helper (E8 / Unknown). File local kids are ignored (tree is folders-only).
+     * FTD1: cloud kids are leaf-name deduped (prefer Api over provisional) before union.
      */
     fun mergeMappedLocalFolderTreeKids(
         cloudFolderKids: List<Pair<String, String>>,
@@ -867,11 +906,12 @@ object CloudInteractiveListing {
         mapRelPrefix: String
     ): List<FolderTreeUnionRow> {
         val folderLocals = localChildren.filter { it.isFolder }
-        if (cloudFolderKids.isEmpty() && folderLocals.isEmpty()) return emptyList()
+        val dedupedCloud = dedupeCloudFolderKidsByLeafName(cloudFolderKids)
+        if (dedupedCloud.isEmpty() && folderLocals.isEmpty()) return emptyList()
 
         data class CloudFolderRow(val id: String, val name: String)
         val matches = mergeMappedLocalUnion(
-            cloudRows = cloudFolderKids.map { CloudFolderRow(it.first, it.second) },
+            cloudRows = dedupedCloud.map { CloudFolderRow(it.first, it.second) },
             nameOf = { it.name },
             isFolderOf = { true },
             localChildren = folderLocals
