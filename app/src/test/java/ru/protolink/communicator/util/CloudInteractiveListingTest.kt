@@ -822,6 +822,90 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun needsSyncAttention_uam1_localOnlyUnderMapOnly() {
+        assertThat(
+            CloudInteractiveListing.needsSyncAttention(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                underSyncMap = true
+            )
+        ).isTrue()
+        assertThat(
+            CloudInteractiveListing.needsSyncAttention(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                underSyncMap = false
+            )
+        ).isFalse()
+        assertThat(
+            CloudInteractiveListing.needsSyncAttention(
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                underSyncMap = true
+            )
+        ).isFalse()
+        assertThat(
+            CloudInteractiveListing.needsSyncAttention(
+                CloudInteractiveListing.CloudPresenceKind.Both,
+                underSyncMap = true
+            )
+        ).isFalse()
+        assertThat(CloudInteractiveListing.SYNC_ATTENTION_GLYPH).isEqualTo("!")
+        assertThat(CloudInteractiveListing.SYNC_ATTENTION_AUTOMATION_NAME).isEqualTo("Needs sync")
+        assertThat(CloudInteractiveListing.SYNC_ATTENTION_TOOLTIP)
+            .contains("missing from cloud")
+    }
+
+    @Test
+    fun hasLocalOnlyFileDebt_uam1_ignoresFoldersAndMatchedFiles() {
+        val locals = listOf(
+            CloudInteractiveListing.LocalDiskChild("notes", isFolder = true),
+            CloudInteractiveListing.LocalDiskChild("a.txt", isFolder = false),
+            CloudInteractiveListing.LocalDiskChild("b.txt", isFolder = false)
+        )
+        assertThat(
+            CloudInteractiveListing.hasLocalOnlyFileDebt(locals, listOf("a.txt", "b.txt", "notes"))
+        ).isFalse()
+        assertThat(
+            CloudInteractiveListing.hasLocalOnlyFileDebt(locals, listOf("a.txt", "notes"))
+        ).isTrue()
+        assertThat(
+            CloudInteractiveListing.hasLocalOnlyFileDebt(emptyList(), listOf("a.txt"))
+        ).isFalse()
+        assertThat(
+            CloudInteractiveListing.hasLocalOnlyFileDebt(
+                listOf(CloudInteractiveListing.LocalDiskChild("kid", isFolder = true)),
+                cloudLeafNames = null
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun applySyncAttentionRollup_uam1_fileDebtAndAncestorOr() {
+        val depths = listOf(0, 1, 1)
+        val rolled = CloudInteractiveListing.applySyncAttentionRollup(
+            depths,
+            listOf(false, true, false)
+        )
+        assertThat(rolled[0]).isTrue()
+        assertThat(rolled[1]).isTrue()
+        assertThat(rolled[2]).isFalse()
+
+        val fileDebtOnly = CloudInteractiveListing.applySyncAttentionRollup(
+            depths,
+            listOf(true, false, false)
+        )
+        assertThat(fileDebtOnly[0]).isTrue()
+        assertThat(fileDebtOnly[1]).isFalse()
+        assertThat(fileDebtOnly[2]).isFalse()
+
+        val none = CloudInteractiveListing.applySyncAttentionRollup(
+            depths,
+            listOf(false, false, false)
+        )
+        assertThat(none[0]).isFalse()
+        assertThat(none[1]).isFalse()
+        assertThat(none[2]).isFalse()
+    }
+
+    @Test
     fun mergeMappedLocalFolderTreeKids_localOnly_cloudOnly_both_ignoresFiles() {
         val bothId = "11111111-2222-3333-4444-555555555555"
         val cloudId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

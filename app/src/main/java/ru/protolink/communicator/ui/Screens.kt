@@ -1580,6 +1580,22 @@ fun CloudScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    // UAM1: trailing bang (not RSI1 four-state marks).
+                                    if (row.showSyncAttention) {
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = ru.protolink.communicator.util.CloudInteractiveListing
+                                                .SYNC_ATTENTION_GLYPH,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF8E8E8E),
+                                            modifier = Modifier.semantics {
+                                                contentDescription =
+                                                    ru.protolink.communicator.util.CloudInteractiveListing
+                                                        .SYNC_ATTENTION_AUTOMATION_NAME
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             DropdownMenu(
@@ -1840,15 +1856,21 @@ fun CloudScreen(
                                         color = Color(0xFF8E8E8E),
                                         textAlign = TextAlign.End
                                     )
-                                    // CML1 presence glyph (Local only / Cloud only / Both) and/or CMS1 phase.
+                                    // UAM1 bang for LocalOnly-under-map; CML1 CloudOnly / Both + CMS1 otherwise.
                                     val presenceGlyph = item.presenceGlyph
                                     val showCms1 = ru.protolink.communicator.sync.model.CloudItemSyncStatus
                                         .showsUnsyncedAffordance(item.syncPhase)
+                                    val needsSyncAttention =
+                                        ru.protolink.communicator.util.CloudInteractiveListing
+                                            .needsSyncAttention(
+                                                item.presence,
+                                                underSyncMap = true
+                                            )
                                     val badge = when {
-                                        item.presence ==
+                                        needsSyncAttention ->
                                             ru.protolink.communicator.util.CloudInteractiveListing
-                                                .CloudPresenceKind.LocalOnly ||
-                                            item.presence ==
+                                                .SYNC_ATTENTION_GLYPH
+                                        item.presence ==
                                             ru.protolink.communicator.util.CloudInteractiveListing
                                                 .CloudPresenceKind.CloudOnly -> presenceGlyph
                                         item.presence ==
@@ -1867,7 +1889,18 @@ fun CloudScreen(
                                     if (badge.isNotEmpty()) {
                                         Text(
                                             badge,
-                                            Modifier.width(18.dp),
+                                            Modifier
+                                                .width(18.dp)
+                                                .then(
+                                                    if (needsSyncAttention) {
+                                                        Modifier.semantics {
+                                                            contentDescription =
+                                                                ru.protolink.communicator.util
+                                                                    .CloudInteractiveListing
+                                                                    .SYNC_ATTENTION_AUTOMATION_NAME
+                                                        }
+                                                    } else Modifier
+                                                ),
                                             fontSize = 11.sp,
                                             color = Color(0xFF8E8E8E),
                                             textAlign = TextAlign.Center

@@ -229,7 +229,12 @@ data class CloudFolderTreeRow(
     val chromeRollup: CloudInteractiveListing.FolderTreeChromeKind? = null,
     /** RSC1 content kind (Note / NoteMixed / Plain) — shape channel. */
     val folderContentKind: CloudInteractiveListing.FolderContentKind =
-        CloudInteractiveListing.FolderContentKind.Plain
+        CloudInteractiveListing.FolderContentKind.Plain,
+    /**
+     * UAM1: trailing bang when self LocalOnly-under-map, file-debt, or rolled descendant debt.
+     * Not an FPI1/RSI1 four-state mark column.
+     */
+    val showSyncAttention: Boolean = false
 ) {
     /** FPI1/SNL1 chrome kind — RSC1 status tint; FPI2 Info uses presence+underSyncMap. */
     val folderTreeChrome: CloudInteractiveListing.FolderTreeChromeKind
@@ -542,6 +547,8 @@ class MainViewModel @Inject constructor(
         mutableMapOf<String, CloudInteractiveListing.CloudPresenceKind>()
     /** FPI1: tree ids that sit under a SyncMapping (mapped chrome vs plain Local/Cloud). */
     private val folderTreeUnderMap = mutableSetOf<String>()
+    /** UAM1: mapped folders with one or more LocalOnly-under-map files (file-debt). */
+    private val folderTreeFileDebt = mutableSetOf<String>()
     /** CTV1: SAF/file mirror for a tree folder id (mapped / provisional). */
     private val folderTreeMirror = mutableMapOf<String, CloudFolderDelete.MirrorTarget>()
     /** CTV1: relative path under map root for provisional local-only tree ids. */
@@ -1493,7 +1500,10 @@ class MainViewModel @Inject constructor(
                     )
                 }
             }
-        }.let { sortCloudListing(it) }
+        }.let { sortCloudListing(it) }.also { result ->
+            // UAM1/CTV1: feed contents presence + LocalOnly file-debt into Folders-tree caches.
+            stampFolderTreePresenceFromListingItems(result, folderId)
+        }
     }
 
     /**
@@ -3020,6 +3030,7 @@ class MainViewModel @Inject constructor(
     /**
      * CTV1 / FPI2: copy CML1 presence / provisional paths from contents rows into tree caches.
      * SNL1: when listing parent is under a SyncMapping, stamp kids underSyncMap (never Local).
+     * UAM1: stamp parent file-debt from LocalOnly files in the listing.
      */
     private fun stampFolderTreePresenceFromListingItems(
         items: List<CloudItem>,
@@ -3054,6 +3065,40 @@ class MainViewModel @Inject constructor(
             if (item.isLocalProvisional && !item.localRelativePath.isNullOrBlank()) {
                 folderTreeLocalRelPath[item.id] = item.localRelativePath
             }
+        }
+        if (!listingParentId.isNullOrBlank()) {
+            stampFolderTreeFileDebtFromListing(listingParentId, items)
+        }
+    }
+
+    /** UAM1: parent has LocalOnly-under-map files in the current contents listing. */
+    private fun stampFolderTreeFileDebtFromListing(parentId: String, items: List<CloudItem>) {
+        if (parentId.isBlank() || !isFolderTreeParentUnderMap(parentId)) {
+            folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
+            return
+        }
+        val hasFileDebt = items.any {
+            !CloudVirtualNodes.isVirtual(it.id) &&
+                !it.isFolder &&
+                it.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly
+        }
+        folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
+        if (hasFileDebt) folderTreeFileDebt.add(parentId)
+    }
+
+    /** UAM1: compare local files vs cloud leaf names under a mapped parent. */
+    private fun stampFolderTreeFileDebt(
+        parentId: String,
+        localKids: List<CloudInteractiveListing.LocalDiskChild>,
+        cloudLeafNames: Iterable<String>?
+    ) {
+        if (parentId.isBlank() || !isFolderTreeParentUnderMap(parentId)) {
+            folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
+            return
+        }
+        folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
+        if (CloudInteractiveListing.hasLocalOnlyFileDebt(localKids, cloudLeafNames)) {
+            folderTreeFileDebt.add(parentId)
         }
     }
 
@@ -3342,6 +3387,11 @@ class MainViewModel @Inject constructor(
                 take = CloudInteractiveListing.PAGE_SIZE
             )
         )
+        // UAM1: all cloud leaf names (files + folders) for LocalOnly file-debt under maps.
+        val cloudLeafNames = list.mapNotNull {
+            CloudInteractiveListing.resolveRowName(it, ::resolveListingMetaName)
+                .takeIf { n -> n.isNotBlank() }
+        }
         // CSF1: ResolveRowName prefers Name→Code→sync-meta/mapping; never lasting folder-{id}.
         val folderKids = ArrayList<CloudFolderTree.Node>()
         for (e in list.filter { CloudFolderTree.isFolderTreeEntity(it.typeEntityId, it.code) }
@@ -3406,7 +3456,7 @@ class MainViewModel @Inject constructor(
         }
         // CTV1: under a mapping, union local-disk/SAF folders + presence.
         val beforeMergeCount = kept.size
-        kept = applyMappedLocalUnionToFolderTreeKids(parentId, kept)
+        kept = applyMappedLocalUnionToFolderTreeKids(parentId, kept, cloudLeafNames)
         val addedLocalOnly = (kept.size - beforeMergeCount).coerceAtLeast(0)
         if (addedLocalOnly > 0) {
             folderTreeFolderCount =
@@ -3492,14 +3542,17 @@ class MainViewModel @Inject constructor(
     /**
      * CTV1/FPI1: under a mapping, merge local-disk/SAF folders into Folders-tree kids and stamp presence.
      * Unmapped Api kids → CloudOnly tree chrome (FPI1). Missing path / SAF soft-fails empty local (NFR-SYNC-1).
+     * UAM1: stamp parent file-debt from LocalOnly files vs [cloudLeafNames].
      */
     private fun applyMappedLocalUnionToFolderTreeKids(
         parentId: String,
-        cloudKids: List<CloudFolderTree.Node>
+        cloudKids: List<CloudFolderTree.Node>,
+        cloudLeafNames: List<String>? = null
     ): List<CloudFolderTree.Node> {
         val mirror = resolveTreeFolderMirror(parentId)
         val parentUnderMap = isFolderTreeParentUnderMap(parentId)
         if (mirror == null || !parentUnderMap) {
+            folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
             for (n in cloudKids) {
                 if (CloudFolderTree.isStartupLoadingPlaceholder(n.id)) continue
                 stampFolderTreePresenceForVisibleRow(n.id)
@@ -3520,6 +3573,12 @@ class MainViewModel @Inject constructor(
                 }
                 .filter { it.leafName.isNotBlank() }
         }.getOrDefault(emptyList())
+
+        stampFolderTreeFileDebt(
+            parentId,
+            localKids,
+            cloudLeafNames ?: cloudKids.map { it.name }
+        )
 
         val mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
         val union = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
@@ -3579,6 +3638,8 @@ class MainViewModel @Inject constructor(
                 }
                 .filter { it.leafName.isNotBlank() }
         }.getOrDefault(emptyList())
+        // UAM1: provisional LocalOnly tree has no cloud kids — any local file is file-debt.
+        stampFolderTreeFileDebt(parentId, localKids, emptyList())
         val mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
         val union = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
             cloudFolderKids = emptyList(),
@@ -3731,6 +3792,12 @@ class MainViewModel @Inject constructor(
             CloudInteractiveListing.resolveFolderTreeChrome(triple.second, underPropagated[i])
         }
         val rolled = CloudInteractiveListing.applyFolderTreeChromeRollup(depths, baseChrome)
+        // UAM1: self LocalOnly-under-map OR stamped file-debt; roll bang up ancestors.
+        val selfAttention = stamped.mapIndexed { i, triple ->
+            CloudInteractiveListing.needsSyncAttention(triple.second, underPropagated[i]) ||
+                folderTreeFileDebt.any { it.equals(triple.first.id, ignoreCase = true) }
+        }
+        val attention = CloudInteractiveListing.applySyncAttentionRollup(depths, selfAttention)
         _state.update { s ->
             s.copy(
                 cloudFolderTree = stamped.mapIndexed { i, triple ->
@@ -3747,7 +3814,8 @@ class MainViewModel @Inject constructor(
                         presence = triple.second,
                         underSyncMap = underPropagated[i],
                         chromeRollup = if (rolled[i] != resolved) rolled[i] else null,
-                        folderContentKind = resolveFolderTreeContentKind(row.id)
+                        folderContentKind = resolveFolderTreeContentKind(row.id),
+                        showSyncAttention = attention[i]
                     )
                 }
             )
@@ -3759,6 +3827,7 @@ class MainViewModel @Inject constructor(
         folderTreeNames.clear()
         folderTreePresence.clear()
         folderTreeUnderMap.clear()
+        folderTreeFileDebt.clear()
         folderTreeMirror.clear()
         folderTreeLocalRelPath.clear()
         folderTreeContentKind.clear()

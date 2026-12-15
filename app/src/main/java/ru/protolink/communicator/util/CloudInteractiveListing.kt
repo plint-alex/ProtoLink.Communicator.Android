@@ -415,6 +415,74 @@ object CloudInteractiveListing {
     }
 
     /**
+     * UAM1: LocalOnly under a SyncMapping / mapped subtree = must sync (upload debt).
+     * Distinct from FPI1 MappedNotSynced chrome (which also covers CloudOnly download pending).
+     */
+    fun needsSyncAttention(presence: CloudPresenceKind, underSyncMap: Boolean): Boolean =
+        underSyncMap && presence == CloudPresenceKind.LocalOnly
+
+    /** UAM1 trailing attention glyph (tree + contents). */
+    const val SYNC_ATTENTION_GLYPH: String = "!"
+
+    /** UAM1 contentDescription / a11y short name. */
+    const val SYNC_ATTENTION_AUTOMATION_NAME: String = "Needs sync"
+
+    /** UAM1 tooltip / a11y long form. */
+    const val SYNC_ATTENTION_TOOLTIP: String =
+        "Not synced — on disk, missing from cloud"
+
+    /**
+     * UAM1: true when any local-disk *file* has no cloud leaf match (LocalOnly file debt).
+     * Folders ignored — SNL1/FPI1 chrome covers folder kids. NFR-SYNC-1 soft empty → false.
+     */
+    fun hasLocalOnlyFileDebt(
+        localChildren: List<LocalDiskChild>,
+        cloudLeafNames: Iterable<String>?
+    ): Boolean {
+        if (localChildren.isEmpty()) return false
+        val cloud = HashSet<String>()
+        if (cloudLeafNames != null) {
+            for (name in cloudLeafNames) {
+                val leaf = name.trim()
+                if (leaf.isNotEmpty()) cloud.add(leaf.lowercase())
+            }
+        }
+        for (local in localChildren) {
+            if (local.isFolder) continue
+            if (local.leafName.isBlank()) continue
+            if (!cloud.contains(local.leafName.lowercase())) return true
+        }
+        return false
+    }
+
+    /**
+     * UAM1: bottom-up OR of self attention (incl. file-debt) onto ancestors (immediate kids = depth+1).
+     */
+    fun applySyncAttentionRollup(
+        depths: List<Int>,
+        selfAttention: List<Boolean>
+    ): BooleanArray {
+        require(depths.size == selfAttention.size) {
+            "depths and selfAttention length mismatch."
+        }
+        val result = BooleanArray(selfAttention.size) { selfAttention[it] }
+        for (i in result.indices.reversed()) {
+            if (result[i]) continue
+            val d = depths[i]
+            var j = i + 1
+            while (j < result.size) {
+                if (depths[j] <= d) break
+                if (depths[j] == d + 1 && result[j]) {
+                    result[i] = true
+                    break
+                }
+                j++
+            }
+        }
+        return result
+    }
+
+    /**
      * SNL1: Mapped parent with any not-synced child (Local / MappedNotSynced / Cloud)
      * paints MappedNotSynced. Other parent kinds unchanged (QSL1 Local stays Local).
      */
