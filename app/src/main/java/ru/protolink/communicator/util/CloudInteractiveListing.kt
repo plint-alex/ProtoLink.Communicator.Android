@@ -483,6 +483,33 @@ object CloudInteractiveListing {
     }
 
     /**
+     * UAM1: walk cached (possibly collapsed) kids — true when any descendant has self attention.
+     * Visible DFS rollup alone misses debt under collapsed Mapped ancestors (AT-UAM1-4).
+     */
+    fun hasCachedDescendantSyncAttention(
+        rootId: String,
+        childrenOf: (String) -> Iterable<String>?,
+        nodeHasSelfAttention: (String) -> Boolean,
+        maxNodes: Int = 4096
+    ): Boolean {
+        if (rootId.isBlank() || maxNodes <= 0) return false
+        val stack = ArrayDeque<String>()
+        childrenOf(rootId)?.forEach { kid ->
+            if (kid.isNotBlank()) stack.addLast(kid)
+        }
+        var seen = 0
+        while (stack.isNotEmpty() && seen < maxNodes) {
+            seen++
+            val id = stack.removeLast()
+            if (nodeHasSelfAttention(id)) return true
+            childrenOf(id)?.forEach { kid ->
+                if (kid.isNotBlank()) stack.addLast(kid)
+            }
+        }
+        return false
+    }
+
+    /**
      * SNL1: Mapped parent with any not-synced child (Local / MappedNotSynced / Cloud)
      * paints MappedNotSynced. Other parent kinds unchanged (QSL1 Local stays Local).
      */

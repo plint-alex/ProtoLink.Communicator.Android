@@ -3068,7 +3068,8 @@ class MainViewModel @Inject constructor(
     /**
      * CTV1 / FPI2: copy CML1 presence / provisional paths from contents rows into tree caches.
      * SNL1: when listing parent is under a SyncMapping, stamp kids underSyncMap (never Local).
-     * UAM1: stamp parent file-debt from LocalOnly files in the listing.
+     * UAM1: stamp parent attention debt from LocalOnly files *or folders*; merge folder kids into
+     * the tree cache; always rebuild so collapsed ancestors bang (AT-UAM1-3/4).
      */
     private fun stampFolderTreePresenceFromListingItems(
         items: List<CloudItem>,
@@ -3105,23 +3106,104 @@ class MainViewModel @Inject constructor(
             }
         }
         if (!listingParentId.isNullOrBlank()) {
+            if (parentUnderMap) {
+                mergeUnderMapListingFoldersIntoTreeChildren(listingParentId, items)
+            }
             stampFolderTreeFileDebtFromListing(listingParentId, items)
+        }
+        // Nested Soft Ready seed often skips rebuild when root kids are unchanged —
+        // still refresh showSyncAttention after debt/presence stamps.
+        if (folderTreeRootId != null && _state.value.cloudFolderTree.isNotEmpty()) {
+            rebuildFolderTreeRows()
         }
     }
 
-    /** UAM1: parent has LocalOnly-under-map files in the current contents listing. */
+    /**
+     * UAM1: keep under-map listing folders in [folderTreeChildren] so expand/self bang and
+     * collapsed-descendant rollup see LocalOnly kids without waiting for Ensure* (AT-UAM1-3).
+     * Does not mark Loaded — Api Ensure* still owns canonical cloud kids.
+     */
+    private fun mergeUnderMapListingFoldersIntoTreeChildren(
+        parentId: String,
+        items: List<CloudItem>
+    ) {
+        val listingFolders = items
+            .filter { !CloudVirtualNodes.isVirtual(it.id) && it.isFolder }
+            .map { CloudFolderTree.Node(it.id, it.name) }
+        if (listingFolders.isEmpty()) return
+
+        val prior = folderTreeChildren.entries
+            .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
+            ?.value
+            .orEmpty()
+        val byId = linkedMapOf<String, CloudFolderTree.Node>()
+        for (n in prior) {
+            if (CloudFolderTree.isStartupLoadingPlaceholder(n.id)) continue
+            byId[n.id.lowercase()] = n
+        }
+        for (n in listingFolders) {
+            byId[n.id.lowercase()] = n
+            folderTreeNames[n.id] = n.name
+            folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+        }
+        val merged = byId.values.sortedBy { it.name.lowercase() }
+        folderTreeChildren.keys
+            .filter { it.equals(parentId, ignoreCase = true) }
+            .toList()
+            .forEach { folderTreeChildren.remove(it) }
+        folderTreeChildren[parentId] = merged
+        folderTreeFolderCount = maxOf(
+            folderTreeFolderCount,
+            merged.count { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+        )
+    }
+
+    /**
+     * UAM1: parent has LocalOnly-under-map files *or folders* in the current contents listing.
+     * Folder-only debt must stamp the mapped parent — visible DFS rollup alone misses collapsed ancestors.
+     */
     private fun stampFolderTreeFileDebtFromListing(parentId: String, items: List<CloudItem>) {
         if (parentId.isBlank() || !isFolderTreeParentUnderMap(parentId)) {
             folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
             return
         }
-        val hasFileDebt = items.any {
+        val hasAttentionDebt = items.any {
             !CloudVirtualNodes.isVirtual(it.id) &&
-                !it.isFolder &&
                 it.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly
         }
         folderTreeFileDebt.removeAll { it.equals(parentId, ignoreCase = true) }
-        if (hasFileDebt) folderTreeFileDebt.add(parentId)
+        if (hasAttentionDebt) folderTreeFileDebt.add(parentId)
+    }
+
+    /**
+     * UAM1: expand stamped debt ids to tree + breadcrumb under-map ancestors (AT-UAM1-4).
+     * Nested provisional debt may lack a tree-parent link until expand — breadcrumb covers that.
+     */
+    private fun resolveFolderTreeSyncAttentionDebtIds(): Set<String> {
+        val debt = folderTreeFileDebt.mapTo(mutableSetOf()) { it.lowercase() }
+        for (id in folderTreeFileDebt.toList()) {
+            var walk = id
+            for (guard in 0 until CloudFolderTree.DEFAULT_MAX_DEPTH) {
+                val parent = folderTreeChildren.entries.firstOrNull { (_, kids) ->
+                    kids.any { n -> n.id.equals(walk, ignoreCase = true) }
+                }?.key ?: break
+                debt.add(parent.lowercase())
+                walk = parent
+            }
+        }
+        val crumbs = _state.value.breadcrumb
+        for (i in crumbs.indices) {
+            val cid = crumbs[i].first
+            if (cid.isBlank() || !debt.contains(cid.lowercase())) continue
+            for (j in 0 until i) {
+                val ancestor = crumbs[j].first
+                if (ancestor.isBlank()) continue
+                if (isFolderTreeParentUnderMap(ancestor) || isFolderSynced(ancestor)) {
+                    debt.add(ancestor.lowercase())
+                }
+            }
+        }
+        return debt
     }
 
     /** UAM1: compare local files vs cloud leaf names under a mapped parent. */
@@ -3868,10 +3950,34 @@ class MainViewModel @Inject constructor(
             CloudInteractiveListing.resolveFolderTreeChrome(triple.second, underPropagated[i])
         }
         val rolled = CloudInteractiveListing.applyFolderTreeChromeRollup(depths, baseChrome)
-        // UAM1: self LocalOnly-under-map OR stamped file-debt; roll bang up ancestors.
+        // UAM1: self LocalOnly-under-map OR stamped debt (files+folders, ancestor-expanded)
+        // OR cached collapsed descendants; then OR rollup across visible depths.
+        val debtIds = resolveFolderTreeSyncAttentionDebtIds()
         val selfAttention = stamped.mapIndexed { i, triple ->
+            val rowId = triple.first.id
             CloudInteractiveListing.needsSyncAttention(triple.second, underPropagated[i]) ||
-                folderTreeFileDebt.any { it.equals(triple.first.id, ignoreCase = true) }
+                debtIds.contains(rowId.lowercase()) ||
+                CloudInteractiveListing.hasCachedDescendantSyncAttention(
+                    rootId = rowId,
+                    childrenOf = { parent ->
+                        folderTreeChildren.entries
+                            .firstOrNull { it.key.equals(parent, ignoreCase = true) }
+                            ?.value
+                            ?.filter { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+                            ?.map { it.id }
+                    },
+                    nodeHasSelfAttention = { childId ->
+                        val presence = folderTreePresence.entries
+                            .firstOrNull { it.key.equals(childId, ignoreCase = true) }
+                            ?.value
+                            ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+                        val under = folderTreeUnderMap.any { it.equals(childId, ignoreCase = true) } ||
+                            isFolderSynced(childId) ||
+                            CloudInteractiveListing.isProvisionalLocalId(childId)
+                        CloudInteractiveListing.needsSyncAttention(presence, under) ||
+                            debtIds.contains(childId.lowercase())
+                    }
+                )
         }
         val attention = CloudInteractiveListing.applySyncAttentionRollup(depths, selfAttention)
         _state.update { s ->

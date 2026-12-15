@@ -958,6 +958,36 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun hasCachedDescendantSyncAttention_uam1_collapsedKids() {
+        val parent = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        val kidDebt = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        val kidClear = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        val children = mapOf(parent to listOf(kidDebt, kidClear))
+
+        assertThat(
+            CloudInteractiveListing.hasCachedDescendantSyncAttention(
+                rootId = parent,
+                childrenOf = { children[it] },
+                nodeHasSelfAttention = { it.equals(kidDebt, ignoreCase = true) }
+            )
+        ).isTrue()
+        assertThat(
+            CloudInteractiveListing.hasCachedDescendantSyncAttention(
+                rootId = parent,
+                childrenOf = { children[it] },
+                nodeHasSelfAttention = { false }
+            )
+        ).isFalse()
+        assertThat(
+            CloudInteractiveListing.hasCachedDescendantSyncAttention(
+                rootId = "",
+                childrenOf = { emptyList() },
+                nodeHasSelfAttention = { true }
+            )
+        ).isFalse()
+    }
+
+    @Test
     fun mergeMappedLocalFolderTreeKids_localOnly_cloudOnly_both_ignoresFiles() {
         val bothId = "11111111-2222-3333-4444-555555555555"
         val cloudId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
