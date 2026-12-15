@@ -1207,11 +1207,19 @@ fun CloudScreen(
             if (presenceKind ==
                 ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.Unknown &&
                 id != null &&
-                (mappedIds.any { it.equals(id, ignoreCase = true) } ||
-                    ru.protolink.communicator.util.CloudInteractiveListing.isProvisionalLocalId(id))
+                mappedIds.any { it.equals(id, ignoreCase = true) }
             ) {
                 presenceKind =
                     ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.Both
+            }
+            // UAM1: provisional LocalOnly under map — never Info-default to Both.
+            if (presenceKind ==
+                ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.Unknown &&
+                id != null &&
+                ru.protolink.communicator.util.CloudInteractiveListing.isProvisionalLocalId(id)
+            ) {
+                presenceKind =
+                    ru.protolink.communicator.util.CloudInteractiveListing.CloudPresenceKind.LocalOnly
             }
             val underMap = treeUnderSyncMap
                 ?: treeRow?.underSyncMap
@@ -1856,16 +1864,11 @@ fun CloudScreen(
                                         color = Color(0xFF8E8E8E),
                                         textAlign = TextAlign.End
                                     )
-                                    // UAM1 bang for LocalOnly-under-map; CML1 CloudOnly / Both + CMS1 otherwise.
+                                    // UAM1 bang for LocalOnly-under-map only (AT-UAM1-5 gate).
                                     val presenceGlyph = item.presenceGlyph
                                     val showCms1 = ru.protolink.communicator.sync.model.CloudItemSyncStatus
                                         .showsUnsyncedAffordance(item.syncPhase)
-                                    val needsSyncAttention =
-                                        ru.protolink.communicator.util.CloudInteractiveListing
-                                            .needsSyncAttention(
-                                                item.presence,
-                                                underSyncMap = true
-                                            )
+                                    val needsSyncAttention = item.needsSyncAttention
                                     val badge = when {
                                         needsSyncAttention ->
                                             ru.protolink.communicator.util.CloudInteractiveListing

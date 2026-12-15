@@ -186,6 +186,11 @@ data class CloudItem(
     /** CML1 presence under a mapped folder (Unknown when unmapped / E8). */
     val presence: CloudInteractiveListing.CloudPresenceKind =
         CloudInteractiveListing.CloudPresenceKind.Unknown,
+    /**
+     * UAM1/FPI1: true when this contents row is under a SyncMapping / mapped union.
+     * QSL1 unmapped Local roots stay false so bang does not fire (AT-UAM1-5).
+     */
+    val underSyncMap: Boolean = false,
     /** True when [id] is a CML1 provisional local-only UI key (not an Api entity). */
     val isLocalProvisional: Boolean = false,
     /** Relative path under the map root for provisional / Open on disk nested browse. */
@@ -193,8 +198,14 @@ data class CloudItem(
 ) {
     val presenceLabel: String get() = CloudInteractiveListing.presenceLabel(presence)
     val presenceGlyph: String get() = CloudInteractiveListing.presenceGlyph(presence)
+    /** UAM1: LocalOnly under SyncMapping / mapped subtree. */
+    val needsSyncAttention: Boolean
+        get() = CloudInteractiveListing.needsSyncAttention(presence, underSyncMap)
     val rowStatusToolTip: String
         get() {
+            if (needsSyncAttention) {
+                return CloudInteractiveListing.SYNC_ATTENTION_TOOLTIP
+            }
             val p = presenceLabel
             if (p.isEmpty()) return syncStatusLabel
             return if (ru.protolink.communicator.sync.model.CloudItemSyncStatus
@@ -1425,6 +1436,7 @@ class MainViewModel @Inject constructor(
             return cloudRows.map {
                 it.copy(
                     presence = CloudInteractiveListing.CloudPresenceKind.Unknown,
+                    underSyncMap = false,
                     isLocalProvisional = false,
                     localRelativePath = null
                 )
@@ -1476,6 +1488,7 @@ class MainViewModel @Inject constructor(
                                 ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhasePendingMeta
                             ),
                         presence = CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                        underSyncMap = true,
                         isLocalProvisional = true,
                         localRelativePath = rel
                     )
@@ -1493,6 +1506,7 @@ class MainViewModel @Inject constructor(
                     }
                     cloud.copy(
                         presence = m.presence,
+                        underSyncMap = true,
                         isLocalProvisional = false,
                         syncPhase = phase,
                         syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus
@@ -1636,9 +1650,10 @@ class MainViewModel @Inject constructor(
                             hydrated = hydratedItems,
                             id = { it.id },
                             merge = { lightRow: CloudItem, hydratedRow: CloudItem ->
-                                // Keep CML1 presence from Ready paint when hydrate row lacks it.
+                                // Keep CML1 presence / UAM1 under-map from Ready paint.
                                 hydratedRow.copy(
                                     presence = lightRow.presence,
+                                    underSyncMap = lightRow.underSyncMap,
                                     isLocalProvisional = lightRow.isLocalProvisional,
                                     localRelativePath = lightRow.localRelativePath
                                 )
@@ -1793,6 +1808,7 @@ class MainViewModel @Inject constructor(
                             merge = { lightRow: CloudItem, hydratedRow: CloudItem ->
                                 hydratedRow.copy(
                                     presence = lightRow.presence,
+                                    underSyncMap = lightRow.underSyncMap,
                                     isLocalProvisional = lightRow.isLocalProvisional,
                                     localRelativePath = lightRow.localRelativePath
                                 )
@@ -3702,13 +3718,25 @@ class MainViewModel @Inject constructor(
             folderTreeUnderMap.removeAll { it.equals(id, ignoreCase = true) }
             return
         }
-        if (isFolderSynced(id) || CloudInteractiveListing.isProvisionalLocalId(id)) {
+        if (isFolderSynced(id)) {
             folderTreeUnderMap.add(id)
             val cur = folderTreePresence.entries
                 .firstOrNull { it.key.equals(id, ignoreCase = true) }
                 ?.value
             if (cur == null || cur == CloudInteractiveListing.CloudPresenceKind.Unknown) {
                 folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.Both
+            }
+            return
+        }
+
+        // UAM1: provisional LocalOnly under map — never default to Both (that killed tree bang).
+        if (CloudInteractiveListing.isProvisionalLocalId(id)) {
+            folderTreeUnderMap.add(id)
+            val cur = folderTreePresence.entries
+                .firstOrNull { it.key.equals(id, ignoreCase = true) }
+                ?.value
+            if (cur == null || cur == CloudInteractiveListing.CloudPresenceKind.Unknown) {
+                folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
             }
             return
         }
@@ -9395,7 +9423,9 @@ class MainViewModel @Inject constructor(
                     isFolder = true,
                     typeLabel = "Folder",
                     sizeDisplay = "—",
+                    // FPI2 LocalOnly chrome; UAM1 bang gated off (AT-UAM1-5 — not under SyncMapping).
                     presence = CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                    underSyncMap = false,
                     isLocalProvisional = false,
                     localRelativePath = null
                 )
