@@ -2,6 +2,7 @@ package ru.protolink.communicator.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -1557,8 +1558,10 @@ fun CloudScreen(
                                         ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // RSC1: one leading content icon tinted by FPI1 status (no lasting status marks).
+                                    // RSC1/ASC1: one leading content icon tinted by FPI1 status (no lasting status marks).
+                                    // ASC1 light Cloud: near-white fill + outline so Cloud ≠ chevron/Unknown mute gray.
                                     val darkChrome = isSystemInDarkTheme()
+                                    val chrome = row.folderTreeChrome
                                     val contentIcon = when (row.folderContentKind) {
                                         ru.protolink.communicator.util.CloudInteractiveListing
                                             .FolderContentKind.Note -> Icons.Outlined.Description
@@ -1566,18 +1569,48 @@ fun CloudScreen(
                                             .FolderContentKind.NoteMixed -> Icons.Outlined.FolderCopy
                                         else -> Icons.Default.Folder
                                     }
-                                    Icon(
-                                        contentIcon,
-                                        contentDescription = row.folderTreeIconAutomationName,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = Color(
+                                    val cloudLightOutline =
+                                        chrome == ru.protolink.communicator.util.CloudInteractiveListing
+                                            .FolderTreeChromeKind.Cloud && !darkChrome
+                                    val statusTint = Color(
+                                        if (cloudLightOutline) {
                                             ru.protolink.communicator.util.CloudInteractiveListing
-                                                .folderTreeStatusArgb(
-                                                    row.folderTreeChrome,
-                                                    darkChrome
-                                                )
-                                        )
+                                                .FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB
+                                        } else {
+                                            ru.protolink.communicator.util.CloudInteractiveListing
+                                                .folderTreeStatusArgb(chrome, darkChrome)
+                                        }
                                     )
+                                    if (cloudLightOutline) {
+                                        Box(
+                                            Modifier
+                                                .size(16.dp)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = Color(
+                                                        ru.protolink.communicator.util
+                                                            .CloudInteractiveListing
+                                                            .FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB
+                                                    ),
+                                                    shape = RoundedCornerShape(2.dp)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                contentIcon,
+                                                contentDescription = row.folderTreeIconAutomationName,
+                                                modifier = Modifier.size(12.dp),
+                                                tint = statusTint
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            contentIcon,
+                                            contentDescription = row.folderTreeIconAutomationName,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = statusTint
+                                        )
+                                    }
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = row.name,

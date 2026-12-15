@@ -744,6 +744,58 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun annotateCloudRootListingPresence_asc1_mappedAndLocalNotMuteCloud() {
+        val mapped = CloudInteractiveListing.annotateCloudRootListingPresence(
+            isMappedRoot = true,
+            isLocalBrowse = false
+        )
+        assertThat(mapped.first).isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
+        assertThat(mapped.second).isTrue()
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(mapped.first, mapped.second)
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_MAPPED_ARGB)
+
+        val local = CloudInteractiveListing.annotateCloudRootListingPresence(
+            isMappedRoot = false,
+            isLocalBrowse = true
+        )
+        assertThat(local.first).isEqualTo(CloudInteractiveListing.CloudPresenceKind.LocalOnly)
+        assertThat(local.second).isFalse()
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(local.first, local.second)
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Local)
+        assertThat(
+            CloudInteractiveListing.folderTreeStatusArgb(
+                CloudInteractiveListing.FolderTreeChromeKind.Local,
+                darkChrome = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_LOCAL_ARGB)
+
+        val cloud = CloudInteractiveListing.annotateCloudRootListingPresence(
+            isMappedRoot = false,
+            isLocalBrowse = false
+        )
+        assertThat(cloud.first).isEqualTo(CloudInteractiveListing.CloudPresenceKind.CloudOnly)
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(cloud.first, cloud.second)
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Cloud)
+
+        // ASC1: Cloud light fill+outline tokens distinct from Unknown/chevron mute gray.
+        assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB)
+            .isNotEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_UNKNOWN_ARGB)
+        assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB)
+            .isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB)
+        assertThat(CloudInteractiveListing.softReadyPresenceForMappedRoot())
+            .isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
+    }
+
+    @Test
     fun folderContentKind_rsc1_mapsQuickStoreDecide() {
         assertThat(
             CloudInteractiveListing.folderContentKindFromQuickStoreMode(

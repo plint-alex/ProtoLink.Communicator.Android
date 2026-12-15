@@ -592,7 +592,16 @@ object CloudInteractiveListing {
     /** FTC1/RSC1 paint tokens (ARGB packed Int). Cloud uses cool near-white outline token on light tree bg. */
     const val FOLDER_TREE_STATUS_LOCAL_ARGB: Int = 0xFFF0C000.toInt()
     const val FOLDER_TREE_STATUS_CLOUD_DARK_ARGB: Int = 0xFFFFFFFF.toInt()
-    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB: Int = 0xFF9E9E9E.toInt()
+    /**
+     * ASC1/FTC1 Cloud fill on light chrome (near-white). Android Screens paints a 1px
+     * [FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB] border so Cloud ≠ chevron/Unknown mute gray.
+     * Win Soft keeps solid [FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB] brush unless shared outline lands.
+     */
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB: Int = 0xFFFAFAFA.toInt()
+    /** ASC1 Cloud outline on light tree (FTC1 1px outline token). */
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB: Int = 0xFF9E9E9E.toInt()
+    /** Legacy solid Cloud-on-light token (Win Soft / offline equality); outline+fill preferred on Android. */
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB: Int = FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB
     const val FOLDER_TREE_STATUS_MAPPED_ARGB: Int = 0xFF43A047.toInt()
     const val FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB: Int = 0xFFE53935.toInt()
     const val FOLDER_TREE_STATUS_UNKNOWN_ARGB: Int = 0xFF8E8E8E.toInt()
@@ -600,6 +609,7 @@ object CloudInteractiveListing {
     /**
      * RSC1: map FPI1 chrome → status ARGB. Dark chrome uses pure white Cloud; light uses
      * cool near-white/outline token so Cloud stays visible on white tree rows (AT-RSC1-1).
+     * ASC1 Android light Cloud: prefer [FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB] + outline in UI.
      */
     fun folderTreeStatusArgb(chrome: FolderTreeChromeKind, darkChrome: Boolean): Int = when (chrome) {
         FolderTreeChromeKind.Local -> FOLDER_TREE_STATUS_LOCAL_ARGB
@@ -609,6 +619,25 @@ object CloudInteractiveListing {
         FolderTreeChromeKind.Mapped -> FOLDER_TREE_STATUS_MAPPED_ARGB
         FolderTreeChromeKind.MappedNotSynced -> FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB
         FolderTreeChromeKind.Unknown -> FOLDER_TREE_STATUS_UNKNOWN_ARGB
+    }
+
+    /**
+     * ASC1: Soft Ready / CloudRoot listing row presence when the id is a SyncMapping root.
+     * Soft Ready must not stay Unknown→CloudOnly gray (AT-ASC1-1…4 Soft Ready soft FAIL residual).
+     */
+    fun softReadyPresenceForMappedRoot(): CloudPresenceKind = CloudPresenceKind.Both
+
+    /**
+     * ASC1: annotate CloudRoot / unmapped listing rows so SyncMapping roots keep Mapped chrome
+     * instead of wiping to Unknown (which Soft Ready then defaulted to mute Cloud).
+     */
+    fun annotateCloudRootListingPresence(
+        isMappedRoot: Boolean,
+        isLocalBrowse: Boolean
+    ): Pair<CloudPresenceKind, Boolean> = when {
+        isLocalBrowse -> CloudPresenceKind.LocalOnly to false
+        isMappedRoot -> softReadyPresenceForMappedRoot() to true
+        else -> CloudPresenceKind.CloudOnly to false
     }
 
     /** RSC1: QS1 pane mode → lasting content kind (AT-RSC1-3). */

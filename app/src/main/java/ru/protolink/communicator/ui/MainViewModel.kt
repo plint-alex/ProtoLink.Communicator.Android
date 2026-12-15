@@ -1341,7 +1341,10 @@ class MainViewModel @Inject constructor(
                             updateTimeMillis = row.updateTimeMillis,
                             syncPhase = effectivePhase,
                             syncStatusLabel = ru.protolink.communicator.sync.model.CloudItemSyncStatus
-                                .labelForPhase(effectivePhase)
+                                .labelForPhase(effectivePhase),
+                            // ASC1: Soft Ready under a SyncMapping stays underMap (not mute Cloud).
+                            presence = CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                            underSyncMap = true
                         )
                     }
             }
@@ -1361,6 +1364,8 @@ class MainViewModel @Inject constructor(
         return fromMaps
             .filter { !isDeletedRemoteId(it.id) }
             .map { row ->
+                // ASC1: Soft Ready map roots carry Both+underMap so tree paints Mapped green
+                // (not mute Cloud after Unknown wipe / Soft Ready soft FAIL residual).
                 CloudItem(
                     id = row.id,
                     name = row.name,
@@ -1368,7 +1373,9 @@ class MainViewModel @Inject constructor(
                     typeLabel = "Folder",
                     sizeDisplay = "—",
                     dateDisplay = ChatTime.formatListMeta(row.updateTimeMillis),
-                    updateTimeMillis = row.updateTimeMillis
+                    updateTimeMillis = row.updateTimeMillis,
+                    presence = CloudInteractiveListing.softReadyPresenceForMappedRoot(),
+                    underSyncMap = true
                 )
             }
     }
@@ -1439,13 +1446,22 @@ class MainViewModel @Inject constructor(
                     isFolderSynced(folderId)
             }
         if (mirror == null) {
-            return cloudRows.map {
-                it.copy(
-                    presence = CloudInteractiveListing.CloudPresenceKind.Unknown,
-                    underSyncMap = false,
+            // ASC1: CloudRoot / unmapped listing must not wipe SyncMapping roots to Unknown
+            // (Soft Ready then defaulted mute Cloud). Annotate mapped + QSL1 Local roots.
+            return cloudRows.map { row ->
+                val isLocal = QuickStoreLocalRootIds.isLocalBrowseId(row.id)
+                val (presence, underMap) = CloudInteractiveListing.annotateCloudRootListingPresence(
+                    isMappedRoot = isFolderSynced(row.id),
+                    isLocalBrowse = isLocal
+                )
+                row.copy(
+                    presence = presence,
+                    underSyncMap = underMap,
                     isLocalProvisional = false,
                     localRelativePath = null
                 )
+            }.also { annotated ->
+                stampFolderTreePresenceFromListingItems(annotated, folderId)
             }
         }
 
@@ -3131,6 +3147,9 @@ class MainViewModel @Inject constructor(
         val seed: List<CloudFolderTree.Node> = run {
             val soft = softReadyCloudItems(treeRootId)
             if (soft.isNotEmpty()) {
+                // ASC1: Soft Ready ASAP must stamp Mapped/Local before first paint
+                // (do not rely on rebuild alone after Unknown Soft Ready soft residual).
+                stampFolderTreePresenceFromListingItems(soft, treeRootId)
                 return@run CloudFolderTree.buildFolderNodesFromListingRows(
                     soft
                         .filter { !CloudVirtualNodes.isVirtual(it.id) }
@@ -3746,7 +3765,13 @@ class MainViewModel @Inject constructor(
             val cur = folderTreePresence.entries
                 .firstOrNull { it.key.equals(id, ignoreCase = true) }
                 ?.value
-            if (cur == null || cur == CloudInteractiveListing.CloudPresenceKind.Unknown) {
+            // ASC1: Soft Ready / CloudRoot wipe may leave CloudOnly on a SyncMapping root —
+            // upgrade to Both so chrome is Mapped green (not mute Cloud / not stuck CloudOnly).
+            // Keep LocalOnly (UAM1 bang / MappedNotSynced honesty under map).
+            if (cur == null ||
+                cur == CloudInteractiveListing.CloudPresenceKind.Unknown ||
+                cur == CloudInteractiveListing.CloudPresenceKind.CloudOnly
+            ) {
                 folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.Both
             }
             return
