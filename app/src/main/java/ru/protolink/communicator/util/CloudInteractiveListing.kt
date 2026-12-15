@@ -829,17 +829,72 @@ object CloudInteractiveListing {
     }
 
     /**
+     * FTD1 contents: one cloud/Soft Ready/hydrate row per leaf name (ignoreCase).
+     * Prefer non-provisional Api id when provisional + Api share a leaf (Android
+     * mergeHydrateUnionById keeps both by id — without this, applyMappedLocalUnion
+     * double-paints the same under-map LocalOnly leftover). First wins among same class.
+     */
+    fun <T> dedupeCloudRowsByLeafName(
+        cloudRows: List<T>,
+        nameOf: (T) -> String,
+        idOf: (T) -> String
+    ): List<T> {
+        if (cloudRows.size <= 1) return cloudRows
+
+        val byLeaf = linkedMapOf<String, T>()
+        val idByLeaf = linkedMapOf<String, String>()
+        for (row in cloudRows) {
+            val leaf = nameOf(row).trim()
+            if (leaf.isEmpty()) continue
+            val key = leaf.lowercase()
+            val existing = byLeaf[key]
+            if (existing == null) {
+                byLeaf[key] = row
+                idByLeaf[key] = idOf(row)
+                continue
+            }
+            val existingId = idByLeaf[key].orEmpty()
+            val newId = idOf(row)
+            if (isProvisionalLocalId(existingId) && !isProvisionalLocalId(newId)) {
+                byLeaf[key] = row
+                idByLeaf[key] = newId
+            }
+        }
+
+        val result = ArrayList<T>(byLeaf.size)
+        val emitted = hashSetOf<String>()
+        for (row in cloudRows) {
+            val leaf = nameOf(row).trim()
+            if (leaf.isEmpty()) continue
+            val key = leaf.lowercase()
+            if (!emitted.add(key)) continue
+            byLeaf[key]?.let { result.add(it) }
+        }
+        return result
+    }
+
+    /**
      * CML1: union cloud/graph children with local-disk children by leaf name (case-insensitive).
      * Unmapped callers pass empty local → presence stays Unknown only when both empty;
      * when local empty and cloud non-empty each row is CloudOnly (caller may clear when unmapped).
+     * FTD1: cloud/Soft Ready/hydrate kids are leaf-name deduped (prefer Api over provisional)
+     * before emitting matches — contents parity with Folders-tree [dedupeCloudFolderKidsByLeafName].
      */
     fun <T> mergeMappedLocalUnion(
         cloudRows: List<T>,
         nameOf: (T) -> String,
         isFolderOf: (T) -> Boolean,
-        localChildren: List<LocalDiskChild>
+        localChildren: List<LocalDiskChild>,
+        idOf: ((T) -> String)? = null
     ): List<MappedUnionMatch<T>> {
         if (cloudRows.isEmpty() && localChildren.isEmpty()) return emptyList()
+
+        val dedupedCloud = if (idOf != null) {
+            dedupeCloudRowsByLeafName(cloudRows, nameOf, idOf)
+        } else {
+            // No id → first-wins by leaf (still collapses Soft Ready / hydrate twins).
+            dedupeCloudRowsByLeafName(cloudRows, nameOf) { "" }
+        }
 
         val localByName = linkedMapOf<String, LocalDiskChild>()
         for (local in localChildren) {
@@ -849,9 +904,9 @@ object CloudInteractiveListing {
         }
 
         val matchedLocal = hashSetOf<String>()
-        val result = ArrayList<MappedUnionMatch<T>>(cloudRows.size + localByName.size)
+        val result = ArrayList<MappedUnionMatch<T>>(dedupedCloud.size + localByName.size)
 
-        for (cloud in cloudRows) {
+        for (cloud in dedupedCloud) {
             val leaf = nameOf(cloud).trim()
             if (leaf.isEmpty()) continue
             val isFolder = isFolderOf(cloud)
@@ -966,7 +1021,8 @@ object CloudInteractiveListing {
             cloudRows = dedupedCloud.map { CloudFolderRow(it.first, it.second) },
             nameOf = { it.name },
             isFolderOf = { true },
-            localChildren = folderLocals
+            localChildren = folderLocals,
+            idOf = { it.id }
         )
 
         val prefix = mapRelPrefix.replace('\\', '/').trim('/')

@@ -1482,11 +1482,14 @@ class MainViewModel @Inject constructor(
         if (localKids.isEmpty() && cloudRows.isEmpty()) return cloudRows
 
         val mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
+        // FTD1: pass id so Soft Ready/hydrate provisional+Api same-leaf twins collapse
+        // before contents union (tree already dedupes via mergeMappedLocalFolderTreeKids).
         val matches = CloudInteractiveListing.mergeMappedLocalUnion(
             cloudRows = cloudRows,
             nameOf = { it.name },
             isFolderOf = { it.isFolder },
-            localChildren = localKids
+            localChildren = localKids,
+            idOf = { it.id }
         )
 
         return matches.mapNotNull { m ->

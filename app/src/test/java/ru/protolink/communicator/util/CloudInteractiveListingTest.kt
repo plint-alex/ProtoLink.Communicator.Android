@@ -1140,6 +1140,56 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun mergeMappedLocalUnion_ftd1_contentsProvisionalPlusApiSameLeaf_oneRow() {
+        // Live Android gap: mergeHydrateUnionById keeps provisional LocalOnly + Api by id;
+        // contents union must still emit one leaf (PNG at_uam1_* twin under User_Test_1).
+        data class Row(val id: String, val name: String, val isFolder: Boolean)
+        val provisional = CloudInteractiveListing.provisionalLocalId(
+            "User_Test_1/at_uam1_localonly_folder_test"
+        )
+        val apiId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val cloud = listOf(
+            Row(provisional, "at_uam1_localonly_folder_test", true),
+            Row(apiId, "at_uam1_localonly_folder_test", true),
+            Row("11111111-2222-3333-4444-555555555555", "OtherFolder", true)
+        )
+        val local = listOf(
+            CloudInteractiveListing.LocalDiskChild("at_uam1_localonly_folder_test", true),
+            CloudInteractiveListing.LocalDiskChild("OtherFolder", true)
+        )
+        val merged = CloudInteractiveListing.mergeMappedLocalUnion(
+            cloudRows = cloud,
+            nameOf = { it.name },
+            isFolderOf = { it.isFolder },
+            localChildren = local,
+            idOf = { it.id }
+        )
+        assertThat(merged).hasSize(2)
+        val twinLeaf = merged.single { it.leafName == "at_uam1_localonly_folder_test" }
+        assertThat(twinLeaf.presence)
+            .isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
+        assertThat(twinLeaf.cloudRow?.id).isEqualTo(apiId)
+        assertThat(merged.count { it.leafName == "at_uam1_localonly_folder_test" }).isEqualTo(1)
+    }
+
+    @Test
+    fun dedupeCloudRowsByLeafName_ftd1_hydrateTwinPrefersApi() {
+        data class Row(val id: String, val name: String)
+        val provisional = CloudInteractiveListing.provisionalLocalId("map/debt")
+        val apiId = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+        val deduped = CloudInteractiveListing.dedupeCloudRowsByLeafName(
+            listOf(
+                Row(provisional, "at_uam1_file_debt_test"),
+                Row(apiId, "at_uam1_file_debt_test")
+            ),
+            nameOf = { it.name },
+            idOf = { it.id }
+        )
+        assertThat(deduped).hasSize(1)
+        assertThat(deduped[0].id).isEqualTo(apiId)
+    }
+
+    @Test
     fun mergeMappedLocalFolderTreeKids_ftd1_provisionalPlusApiSameLeaf_oneRow() {
         val provisional = CloudInteractiveListing.provisionalLocalId("map/Agents")
         val apiId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
