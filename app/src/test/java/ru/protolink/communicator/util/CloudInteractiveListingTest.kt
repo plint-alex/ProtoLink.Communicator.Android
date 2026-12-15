@@ -786,13 +786,28 @@ class CloudInteractiveListingTest {
             CloudInteractiveListing.resolveFolderTreeChrome(cloud.first, cloud.second)
         ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Cloud)
 
-        // ASC1: Cloud light fill+outline tokens distinct from Unknown/chevron mute gray.
+        // ASC1: Cloud light chip tokens distinct from Unknown/chevron mute gray; Win Soft ARGB unchanged.
         assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB)
             .isNotEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_UNKNOWN_ARGB)
         assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB)
-            .isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB)
+            .isNotEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_UNKNOWN_ARGB)
+        assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB)
+            .isEqualTo(0xFF9E9E9E.toInt())
+        assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB)
+            .isEqualTo(0xFF607D8B.toInt())
         assertThat(CloudInteractiveListing.softReadyPresenceForMappedRoot())
             .isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
+    }
+
+    @Test
+    fun coalesceFolderTreePresence_asc1_bothNotWipedByCloudOnly() {
+        assertThat(
+            CloudInteractiveListing.coalesceFolderTreePresence(
+                CloudInteractiveListing.CloudPresenceKind.Both,
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                isLocalBrowseId = false
+            )
+        ).isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
     }
 
     @Test

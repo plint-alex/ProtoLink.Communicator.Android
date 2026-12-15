@@ -1559,7 +1559,7 @@ fun CloudScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     // RSC1/ASC1: one leading content icon tinted by FPI1 status (no lasting status marks).
-                                    // ASC1 light Cloud: near-white fill + outline so Cloud ≠ chevron/Unknown mute gray.
+                                    // ASC1 light Cloud: white glyph on cool-slate chip (≠ chevron mute; FAFAFA-on-white was invisible).
                                     val darkChrome = isSystemInDarkTheme()
                                     val chrome = row.folderTreeChrome
                                     val contentIcon = when (row.folderContentKind) {
@@ -1569,22 +1569,30 @@ fun CloudScreen(
                                             .FolderContentKind.NoteMixed -> Icons.Outlined.FolderCopy
                                         else -> Icons.Default.Folder
                                     }
-                                    val cloudLightOutline =
+                                    val cloudLightChip =
                                         chrome == ru.protolink.communicator.util.CloudInteractiveListing
                                             .FolderTreeChromeKind.Cloud && !darkChrome
                                     val statusTint = Color(
-                                        if (cloudLightOutline) {
+                                        if (cloudLightChip) {
                                             ru.protolink.communicator.util.CloudInteractiveListing
-                                                .FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB
+                                                .FOLDER_TREE_STATUS_CLOUD_DARK_ARGB
                                         } else {
                                             ru.protolink.communicator.util.CloudInteractiveListing
                                                 .folderTreeStatusArgb(chrome, darkChrome)
                                         }
                                     )
-                                    if (cloudLightOutline) {
+                                    if (cloudLightChip) {
                                         Box(
                                             Modifier
                                                 .size(16.dp)
+                                                .background(
+                                                    Color(
+                                                        ru.protolink.communicator.util
+                                                            .CloudInteractiveListing
+                                                            .FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB
+                                                    ),
+                                                    RoundedCornerShape(2.dp)
+                                                )
                                                 .border(
                                                     width = 1.dp,
                                                     color = Color(

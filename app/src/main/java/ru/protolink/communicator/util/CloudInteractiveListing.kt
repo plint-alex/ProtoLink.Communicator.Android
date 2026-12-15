@@ -620,15 +620,16 @@ object CloudInteractiveListing {
     const val FOLDER_TREE_STATUS_LOCAL_ARGB: Int = 0xFFF0C000.toInt()
     const val FOLDER_TREE_STATUS_CLOUD_DARK_ARGB: Int = 0xFFFFFFFF.toInt()
     /**
-     * ASC1/FTC1 Cloud fill on light chrome (near-white). Android Screens paints a 1px
-     * [FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB] border so Cloud ≠ chevron/Unknown mute gray.
-     * Win Soft keeps solid [FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB] brush unless shared outline lands.
+     * ASC1 light Soft Ready Cloud chip (cool slate). Android Screens paints a white glyph on this
+     * chip so Cloud is PNG-visible and ≠ chevron/Unknown mute gray (#8E8E8E). Prior FAFAFA glyph on
+     * white tree chrome was invisible (gray outline-only residual).
+     * Win Soft keeps solid [FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB] brush unless shared chip lands.
      */
-    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB: Int = 0xFFFAFAFA.toInt()
-    /** ASC1 Cloud outline on light tree (FTC1 1px outline token). */
-    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB: Int = 0xFF9E9E9E.toInt()
-    /** Legacy solid Cloud-on-light token (Win Soft / offline equality); outline+fill preferred on Android. */
-    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB: Int = FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB: Int = 0xFF607D8B.toInt()
+    /** ASC1 Cloud chip outline on light tree (cooler than Unknown mute). */
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB: Int = 0xFF455A64.toInt()
+    /** Legacy solid Cloud-on-light token (Win Soft / offline equality); Android prefers chip+white. */
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB: Int = 0xFF9E9E9E.toInt()
     const val FOLDER_TREE_STATUS_MAPPED_ARGB: Int = 0xFF43A047.toInt()
     const val FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB: Int = 0xFFE53935.toInt()
     const val FOLDER_TREE_STATUS_UNKNOWN_ARGB: Int = 0xFF8E8E8E.toInt()
@@ -709,8 +710,9 @@ object CloudInteractiveListing {
         FOLDER_TREE_PLAIN_GLYPH
 
     /**
-     * FPI2: coalesce Folders-tree presence stamps. True local-browse (QSL1) always LocalOnly;
-     * Soft Ready / listing must never overwrite LocalOnly → CloudOnly.
+     * FPI2/ASC1: coalesce Folders-tree presence stamps. True local-browse (QSL1) always LocalOnly;
+     * Soft Ready / listing must never overwrite LocalOnly → CloudOnly; Soft Ready Mapped (Both)
+     * must not be wiped to mute CloudOnly by a later sparse Api stamp.
      */
     fun coalesceFolderTreePresence(
         existing: CloudPresenceKind,
@@ -725,6 +727,12 @@ object CloudInteractiveListing {
             incoming == CloudPresenceKind.CloudOnly
         ) {
             return CloudPresenceKind.LocalOnly
+        }
+        // ASC1: Soft Ready map roots stamp Both — keep Mapped green across sparse CloudOnly hydrate.
+        if (existing == CloudPresenceKind.Both &&
+            incoming == CloudPresenceKind.CloudOnly
+        ) {
+            return CloudPresenceKind.Both
         }
         return incoming
     }

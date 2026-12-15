@@ -3240,19 +3240,37 @@ class MainViewModel @Inject constructor(
             }
             val fromDisk = cloudListingDiskCache.tryLoad(treeRootId)
             if (PreferOnlineUiCache.shouldPaintCacheBeforeOnline(fromDisk.isNotEmpty())) {
+                val diskRows = fromDisk.filter { !isDeletedRemoteId(it.id) }
+                // ASC1: disk Soft Ready must stamp Mapped/Local before first paint (same as soft path).
+                stampFolderTreePresenceFromListingItems(
+                    diskRows.map { row ->
+                        val isLocal = QuickStoreLocalRootIds.isLocalBrowseId(row.id)
+                        val (presence, underMap) =
+                            CloudInteractiveListing.annotateCloudRootListingPresence(
+                                isMappedRoot = isFolderSynced(row.id),
+                                isLocalBrowse = isLocal
+                            )
+                        CloudItem(
+                            id = row.id,
+                            name = row.name,
+                            isFolder = row.isFolder,
+                            presence = presence,
+                            underSyncMap = underMap
+                        )
+                    },
+                    treeRootId
+                )
                 return@run CloudFolderTree.buildFolderNodesFromListingRows(
-                    fromDisk
-                        .filter { !isDeletedRemoteId(it.id) }
-                        .map { Triple(it.id, it.name, it.isFolder) }
+                    diskRows.map { Triple(it.id, it.name, it.isFolder) }
                 )
             }
             if (listedFolderId.equals(treeRootId, ignoreCase = true) &&
                 _state.value.cloudItems.isNotEmpty()
             ) {
+                val live = _state.value.cloudItems.filter { !CloudVirtualNodes.isVirtual(it.id) }
+                stampFolderTreePresenceFromListingItems(live, treeRootId)
                 return@run CloudFolderTree.buildFolderNodesFromListingRows(
-                    _state.value.cloudItems
-                        .filter { !CloudVirtualNodes.isVirtual(it.id) }
-                        .map { Triple(it.id, it.name, it.isFolder) }
+                    live.map { Triple(it.id, it.name, it.isFolder) }
                 )
             }
             emptyList()
@@ -4892,6 +4910,9 @@ class MainViewModel @Inject constructor(
                 mapWizardPrefillUri = null
             )
         }
+        // ASC1: stamp Mapped green on the SyncMapping root before sync hydrate (live PNG hard).
+        stampFolderTreePresenceForVisibleRow(folderId)
+        if (folderTreeRootId != null) rebuildFolderTreeRows()
         syncNow()
     }
 
