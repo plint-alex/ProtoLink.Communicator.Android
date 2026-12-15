@@ -3988,7 +3988,33 @@ class MainViewModel @Inject constructor(
         val baseChrome = stamped.mapIndexed { i, triple ->
             CloudInteractiveListing.resolveFolderTreeChrome(triple.second, underPropagated[i])
         }
-        val rolled = CloudInteractiveListing.applyFolderTreeChromeRollup(depths, baseChrome)
+        val rolledVisible = CloudInteractiveListing.applyFolderTreeChromeRollup(depths, baseChrome)
+        val folderTreeKidsOf: (String) -> Iterable<String>? = { parent ->
+            folderTreeChildren.entries
+                .firstOrNull { it.key.equals(parent, ignoreCase = true) }
+                ?.value
+                ?.filter { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+                ?.map { it.id }
+        }
+        val folderTreeBaseChromeOf: (String) -> CloudInteractiveListing.FolderTreeChromeKind = { childId ->
+            val presence = folderTreePresence.entries
+                .firstOrNull { it.key.equals(childId, ignoreCase = true) }
+                ?.value
+                ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+            val under = folderTreeUnderMap.any { it.equals(childId, ignoreCase = true) } ||
+                isFolderSynced(childId) ||
+                CloudInteractiveListing.isProvisionalLocalId(childId)
+            CloudInteractiveListing.resolveFolderTreeChrome(presence, under)
+        }
+        // FSC1: collapsed not-synced kids are absent from visible DFS — still roll Mapped→red.
+        val rolled = rolledVisible.mapIndexed { i, chrome ->
+            CloudInteractiveListing.applyCachedChromeRollupIfMapped(
+                chrome,
+                stamped[i].first.id,
+                folderTreeKidsOf,
+                folderTreeBaseChromeOf
+            )
+        }
         // UAM1: self LocalOnly-under-map OR stamped debt (files+folders, ancestor-expanded)
         // OR cached collapsed descendants; then OR rollup across visible depths.
         val debtIds = resolveFolderTreeSyncAttentionDebtIds()
@@ -3998,13 +4024,7 @@ class MainViewModel @Inject constructor(
                 debtIds.contains(rowId.lowercase()) ||
                 CloudInteractiveListing.hasCachedDescendantSyncAttention(
                     rootId = rowId,
-                    childrenOf = { parent ->
-                        folderTreeChildren.entries
-                            .firstOrNull { it.key.equals(parent, ignoreCase = true) }
-                            ?.value
-                            ?.filter { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
-                            ?.map { it.id }
-                    },
+                    childrenOf = folderTreeKidsOf,
                     nodeHasSelfAttention = { childId ->
                         val presence = folderTreePresence.entries
                             .firstOrNull { it.key.equals(childId, ignoreCase = true) }

@@ -510,6 +510,58 @@ object CloudInteractiveListing {
     }
 
     /**
+     * FSC1: walk cached (possibly collapsed) kids — true when any descendant base chrome
+     * would roll a Mapped parent to MappedNotSynced (Local / MappedNotSynced / Cloud).
+     * Visible DFS [applyFolderTreeChromeRollup] alone misses collapsed debt (AT-FSC1-1/3).
+     */
+    fun hasCachedDescendantNotSyncedChrome(
+        rootId: String,
+        childrenOf: (String) -> Iterable<String>?,
+        nodeBaseChrome: (String) -> FolderTreeChromeKind,
+        maxNodes: Int = 4096
+    ): Boolean {
+        if (rootId.isBlank() || maxNodes <= 0) return false
+        val stack = ArrayDeque<String>()
+        childrenOf(rootId)?.forEach { kid ->
+            if (kid.isNotBlank()) stack.addLast(kid)
+        }
+        var seen = 0
+        while (stack.isNotEmpty() && seen < maxNodes) {
+            seen++
+            val id = stack.removeLast()
+            val chrome = nodeBaseChrome(id)
+            if (chrome == FolderTreeChromeKind.Local ||
+                chrome == FolderTreeChromeKind.MappedNotSynced ||
+                chrome == FolderTreeChromeKind.Cloud
+            ) {
+                return true
+            }
+            childrenOf(id)?.forEach { kid ->
+                if (kid.isNotBlank()) stack.addLast(kid)
+            }
+        }
+        return false
+    }
+
+    /**
+     * FSC1: after visible SNL1 rollup, Mapped parents still fold collapsed cache debt.
+     * Non-Mapped kinds unchanged.
+     */
+    fun applyCachedChromeRollupIfMapped(
+        visibleRolled: FolderTreeChromeKind,
+        rowId: String,
+        childrenOf: (String) -> Iterable<String>?,
+        nodeBaseChrome: (String) -> FolderTreeChromeKind
+    ): FolderTreeChromeKind {
+        if (visibleRolled != FolderTreeChromeKind.Mapped) return visibleRolled
+        return if (hasCachedDescendantNotSyncedChrome(rowId, childrenOf, nodeBaseChrome)) {
+            FolderTreeChromeKind.MappedNotSynced
+        } else {
+            visibleRolled
+        }
+    }
+
+    /**
      * SNL1: Mapped parent with any not-synced child (Local / MappedNotSynced / Cloud)
      * paints MappedNotSynced. Other parent kinds unchanged (QSL1 Local stays Local).
      */

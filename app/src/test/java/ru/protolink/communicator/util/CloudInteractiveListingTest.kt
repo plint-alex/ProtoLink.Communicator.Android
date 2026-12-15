@@ -1013,6 +1013,75 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun applyCachedChromeRollupIfMapped_fsc1_collapsedEqualsExpanded() {
+        // AT-FSC1-1/3: Mapped parent with LocalOnly-under-map kid in cache but not in visible
+        // DFS (collapsed) must still paint MappedNotSynced — same as expanded visible rollup.
+        val parent = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        val localDebt = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        val syncedKid = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        val children = mapOf(parent to listOf(localDebt, syncedKid))
+        val presence = mapOf(
+            parent to CloudInteractiveListing.CloudPresenceKind.Both,
+            localDebt to CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+            syncedKid to CloudInteractiveListing.CloudPresenceKind.Both
+        )
+        val baseChromeOf: (String) -> CloudInteractiveListing.FolderTreeChromeKind = { id ->
+            val p = presence[id] ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+            CloudInteractiveListing.resolveFolderTreeChrome(p, underSyncMap = true)
+        }
+
+        assertThat(
+            CloudInteractiveListing.applyCachedChromeRollupIfMapped(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                parent,
+                { children[it] },
+                baseChromeOf
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+
+        val depths = listOf(0, 1, 1)
+        val base = listOf(
+            CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+            CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced,
+            CloudInteractiveListing.FolderTreeChromeKind.Mapped
+        )
+        val visibleRolled = CloudInteractiveListing.applyFolderTreeChromeRollup(depths, base)
+        assertThat(visibleRolled[0])
+            .isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+        assertThat(
+            CloudInteractiveListing.applyCachedChromeRollupIfMapped(
+                visibleRolled[0],
+                parent,
+                { children[it] },
+                baseChromeOf
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+
+        assertThat(
+            CloudInteractiveListing.applyCachedChromeRollupIfMapped(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                parent,
+                { listOf(syncedKid) },
+                baseChromeOf
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+
+        // AT-FSC1-2: SyncMapping Soft Ready Both → Mapped without Ensure*.
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(
+                CloudInteractiveListing.CloudPresenceKind.Both,
+                underSyncMap = true
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+        assertThat(
+            CloudInteractiveListing.resolveFolderTreeChrome(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                underSyncMap = false
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Local)
+    }
+
+    @Test
     fun mergeMappedLocalFolderTreeKids_localOnly_cloudOnly_both_ignoresFiles() {
         val bothId = "11111111-2222-3333-4444-555555555555"
         val cloudId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
