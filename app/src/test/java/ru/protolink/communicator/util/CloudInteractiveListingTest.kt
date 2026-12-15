@@ -1079,6 +1079,31 @@ class CloudInteractiveListingTest {
                 underSyncMap = false
             )
         ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Local)
+
+        // FSC1 Soft Ready Soft Only: Soft Ready Soft Only Mapped green before Ensure*.
+        assertThat(CloudInteractiveListing.softReadyMappedRootChrome())
+            .isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+        assertThat(
+            CloudInteractiveListing.shouldPinMyCloudForSoftReadyTreeSeed(
+                resolvedTreeRootId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                myCloudRootId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                mappingCount = 1
+            )
+        ).isTrue()
+        assertThat(
+            CloudInteractiveListing.shouldPinMyCloudForSoftReadyTreeSeed(
+                resolvedTreeRootId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                myCloudRootId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                mappingCount = 1
+            )
+        ).isFalse()
+        assertThat(
+            CloudInteractiveListing.shouldPinMyCloudForSoftReadyTreeSeed(
+                resolvedTreeRootId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                myCloudRootId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                mappingCount = 0
+            )
+        ).isFalse()
     }
 
     @Test

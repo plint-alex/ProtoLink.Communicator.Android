@@ -708,6 +708,27 @@ object CloudInteractiveListing {
     fun softReadyPresenceForMappedRoot(): CloudPresenceKind = CloudPresenceKind.Both
 
     /**
+     * FSC1 Soft Ready Soft Only: chrome for a SyncMapping Soft Ready root before Ensure*.
+     * Both+underMap → Mapped green (AT-FSC1-2).
+     */
+    fun softReadyMappedRootChrome(): FolderTreeChromeKind =
+        resolveFolderTreeChrome(softReadyPresenceForMappedRoot(), underSyncMap = true)
+
+    /**
+     * FSC1 Soft Ready Soft Only: force My Cloud as tree root when resolve picked a nested
+     * mapped leaf (otherwise Soft Ready Soft Only leaves Folders tree empty).
+     */
+    fun shouldPinMyCloudForSoftReadyTreeSeed(
+        resolvedTreeRootId: String?,
+        myCloudRootId: String?,
+        mappingCount: Int
+    ): Boolean {
+        if (mappingCount <= 0) return false
+        if (myCloudRootId.isNullOrBlank() || resolvedTreeRootId.isNullOrBlank()) return false
+        return !resolvedTreeRootId.equals(myCloudRootId, ignoreCase = true)
+    }
+
+    /**
      * ASC1: annotate CloudRoot / unmapped listing rows so SyncMapping roots keep Mapped chrome
      * instead of wiping to Unknown (which Soft Ready then defaulted to mute Cloud).
      */
