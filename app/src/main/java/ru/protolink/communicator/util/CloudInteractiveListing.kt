@@ -669,31 +669,30 @@ object CloudInteractiveListing {
     /** RSC1 note + sibling files content glyph (Material FolderCopy maps to this kind). */
     const val FOLDER_TREE_NOTE_MIXED_GLYPH: String = "📑"
 
-    /** FTC1/RSC1 paint tokens (ARGB packed Int). Cloud uses cool near-white outline token on light tree bg. */
+    /** FTC1/RSC1/CCB1 paint tokens (ARGB packed Int). Cloud = locked blue #1E88E5. */
     const val FOLDER_TREE_STATUS_LOCAL_ARGB: Int = 0xFFF0C000.toInt()
-    const val FOLDER_TREE_STATUS_CLOUD_DARK_ARGB: Int = 0xFFFFFFFF.toInt()
+    /** CCB1 locked Cloud blue (light + dark chrome). */
+    const val FOLDER_TREE_STATUS_CLOUD_ARGB: Int = 0xFF1E88E5.toInt()
+    const val FOLDER_TREE_STATUS_CLOUD_DARK_ARGB: Int = FOLDER_TREE_STATUS_CLOUD_ARGB
     /**
-     * ASC1 light Soft Ready Cloud chip (cool slate). Android Screens paints a white glyph on this
-     * chip so Cloud is PNG-visible and ≠ chevron/Unknown mute gray (#8E8E8E). Prior FAFAFA glyph on
-     * white tree chrome was invisible (gray outline-only residual).
-     * Win Soft keeps solid [FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB] brush unless shared chip lands.
+     * CCB1 ASC1 light Soft Ready Cloud chip fill (blue). White glyph on blue chip for contrast.
      */
-    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB: Int = 0xFF607D8B.toInt()
-    /** ASC1 Cloud chip outline on light tree (cooler than Unknown mute). */
-    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB: Int = 0xFF455A64.toInt()
-    /** Legacy solid Cloud-on-light token (Win Soft / offline equality); Android prefers chip+white. */
-    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB: Int = 0xFF9E9E9E.toInt()
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB: Int = FOLDER_TREE_STATUS_CLOUD_ARGB
+    /** CCB1 Cloud chip outline on light tree (cooler blue family, not slate/gray). */
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB: Int = 0xFF1565C0.toInt()
+    /** Solid Cloud token (Win Soft / offline equality); same CCB1 blue. */
+    const val FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB: Int = FOLDER_TREE_STATUS_CLOUD_ARGB
     const val FOLDER_TREE_STATUS_MAPPED_ARGB: Int = 0xFF43A047.toInt()
     const val FOLDER_TREE_STATUS_MAPPED_NOT_SYNCED_ARGB: Int = 0xFFE53935.toInt()
     const val FOLDER_TREE_STATUS_UNKNOWN_ARGB: Int = 0xFF8E8E8E.toInt()
 
     /**
-     * RSC1: map FPI1 chrome → status ARGB. Dark chrome uses pure white Cloud; light uses
-     * cool near-white/outline token so Cloud stays visible on white tree rows (AT-RSC1-1).
+     * RSC1/CCB1: map FPI1 chrome → status ARGB. Cloud is blue #1E88E5 on light and dark tree.
      * ASC1 Android light Cloud: prefer [FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB] + outline in UI.
      */
     fun folderTreeStatusArgb(chrome: FolderTreeChromeKind, darkChrome: Boolean): Int = when (chrome) {
         FolderTreeChromeKind.Local -> FOLDER_TREE_STATUS_LOCAL_ARGB
+        // CCB1: light/dark aliases both resolve to locked blue; keep chrome branch for Soft Ready call sites.
         FolderTreeChromeKind.Cloud ->
             if (darkChrome) FOLDER_TREE_STATUS_CLOUD_DARK_ARGB
             else FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB

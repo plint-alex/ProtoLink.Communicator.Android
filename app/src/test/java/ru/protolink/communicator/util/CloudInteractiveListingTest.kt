@@ -794,15 +794,21 @@ class CloudInteractiveListingTest {
             CloudInteractiveListing.resolveFolderTreeChrome(cloud.first, cloud.second)
         ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Cloud)
 
-        // ASC1: Cloud light chip tokens distinct from Unknown/chevron mute gray; Win Soft ARGB unchanged.
+        // CCB1: Cloud blue #1E88E5 (chip fill + solid); outline cooler blue; ≠ Unknown mute gray.
         assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB)
             .isNotEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_UNKNOWN_ARGB)
         assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB)
             .isNotEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_UNKNOWN_ARGB)
+        assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_ARGB)
+            .isEqualTo(0xFF1E88E5.toInt())
         assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_ARGB)
-            .isEqualTo(0xFF9E9E9E.toInt())
+            .isEqualTo(0xFF1E88E5.toInt())
+        assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_DARK_ARGB)
+            .isEqualTo(0xFF1E88E5.toInt())
         assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB)
-            .isEqualTo(0xFF607D8B.toInt())
+            .isEqualTo(0xFF1E88E5.toInt())
+        assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB)
+            .isEqualTo(0xFF1565C0.toInt())
         assertThat(CloudInteractiveListing.softReadyPresenceForMappedRoot())
             .isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
     }

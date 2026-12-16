@@ -161,7 +161,8 @@ class CloudFolderTreeTest {
     }
 
     @Test
-    fun projectVisible_unloadedParentStaysExpandable() {
+    fun projectVisible_fnu1_unknownUnloadedIsNotExpandable() {
+        // AT-FNU1-1/5: kids not stamped/loaded → canExpand=false (no lasting optimistic ▸).
         val root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         val child = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
         val map = mapOf(root to listOf(CloudFolderTree.Node(child, "Child")))
@@ -173,7 +174,7 @@ class CloudFolderTreeTest {
             selectedId = null
         )
         assertThat(rows).hasSize(2)
-        assertThat(rows[1].canExpand).isTrue()
+        assertThat(rows[1].canExpand).isFalse()
         assertThat(rows[1].isExpanded).isFalse()
     }
 
@@ -769,6 +770,7 @@ class CloudFolderTreeTest {
             selectedId = null
         )
         assertThat(rows.map { it.id }).containsExactly(atmap, notes).inOrder()
-        assertThat(rows.all { it.canExpand }).isTrue()
+        // FNU1: stacked roots with unknown kids → no lasting optimistic ▸.
+        assertThat(rows.all { !it.canExpand }).isTrue()
     }
 }
