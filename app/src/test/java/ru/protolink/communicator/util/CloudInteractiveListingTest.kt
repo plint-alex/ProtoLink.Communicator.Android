@@ -650,6 +650,39 @@ class CloudInteractiveListingTest {
                 )
             )
         ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+
+        // AT-FTM1-8 / MQI1: Mapped + Unknown kid → Unknown (not green).
+        assertThat(
+            CloudInteractiveListing.rollupFolderTreeChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                listOf(
+                    CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                    CloudInteractiveListing.FolderTreeChromeKind.Unknown
+                )
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Unknown)
+
+        // MQI1: Unknown wins over debt when both present.
+        assertThat(
+            CloudInteractiveListing.rollupFolderTreeChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                listOf(
+                    CloudInteractiveListing.FolderTreeChromeKind.Unknown,
+                    CloudInteractiveListing.FolderTreeChromeKind.Local
+                )
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Unknown)
+
+        // CLOSED SNL1: Mapped + MappedNotSynced kid → MappedNotSynced.
+        assertThat(
+            CloudInteractiveListing.rollupFolderTreeChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                listOf(
+                    CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                    CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced
+                )
+            )
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
     }
 
     @Test

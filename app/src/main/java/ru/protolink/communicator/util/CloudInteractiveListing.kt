@@ -545,7 +545,8 @@ object CloudInteractiveListing {
     }
 
     /**
-     * FSC1: after visible SNL1 rollup, Mapped parents still fold collapsed cache debt.
+     * FSC1 + MQI1: after visible rollup, Mapped parents still fold collapsed cache chrome.
+     * Unknown descendants demote to Unknown (gray); debt demotes to MappedNotSynced.
      * Non-Mapped kinds unchanged.
      */
     fun applyCachedChromeRollupIfMapped(
@@ -555,6 +556,9 @@ object CloudInteractiveListing {
         nodeBaseChrome: (String) -> FolderTreeChromeKind
     ): FolderTreeChromeKind {
         if (visibleRolled != FolderTreeChromeKind.Mapped) return visibleRolled
+        if (hasCachedDescendantUnknownChrome(rowId, childrenOf, nodeBaseChrome)) {
+            return FolderTreeChromeKind.Unknown
+        }
         return if (hasCachedDescendantNotSyncedChrome(rowId, childrenOf, nodeBaseChrome)) {
             FolderTreeChromeKind.MappedNotSynced
         } else {
@@ -563,22 +567,55 @@ object CloudInteractiveListing {
     }
 
     /**
-     * SNL1: Mapped parent with any not-synced child (Local / MappedNotSynced / Cloud)
-     * paints MappedNotSynced. Other parent kinds unchanged (QSL1 Local stays Local).
+     * MQI1: walk cached (possibly collapsed) kids — true when any descendant base chrome is Unknown.
+     */
+    fun hasCachedDescendantUnknownChrome(
+        rootId: String,
+        childrenOf: (String) -> Iterable<String>?,
+        nodeBaseChrome: (String) -> FolderTreeChromeKind,
+        maxNodes: Int = 4096
+    ): Boolean {
+        if (rootId.isBlank() || maxNodes <= 0) return false
+        val stack = ArrayDeque<String>()
+        childrenOf(rootId)?.forEach { kid ->
+            if (kid.isNotBlank()) stack.addLast(kid)
+        }
+        var seen = 0
+        while (stack.isNotEmpty() && seen < maxNodes) {
+            seen++
+            val id = stack.removeLast()
+            if (nodeBaseChrome(id) == FolderTreeChromeKind.Unknown) return true
+            childrenOf(id)?.forEach { kid ->
+                if (kid.isNotBlank()) stack.addLast(kid)
+            }
+        }
+        return false
+    }
+
+    /**
+     * SNL1 + MQI1: Mapped parent with Unknown kids paints Unknown (gray Incomplete);
+     * else any not-synced child (Local / MappedNotSynced / Cloud) paints MappedNotSynced.
+     * Other parent kinds unchanged (QSL1 Local stays Local).
      */
     fun rollupFolderTreeChrome(
         parent: FolderTreeChromeKind,
         children: Iterable<FolderTreeChromeKind>
     ): FolderTreeChromeKind {
         if (parent != FolderTreeChromeKind.Mapped) return parent
+        var hasUnknown = false
+        var hasDebt = false
         for (child in children) {
-            if (child == FolderTreeChromeKind.Local ||
-                child == FolderTreeChromeKind.MappedNotSynced ||
-                child == FolderTreeChromeKind.Cloud
-            ) {
-                return FolderTreeChromeKind.MappedNotSynced
+            when (child) {
+                FolderTreeChromeKind.Unknown -> hasUnknown = true
+                FolderTreeChromeKind.Local,
+                FolderTreeChromeKind.MappedNotSynced,
+                FolderTreeChromeKind.Cloud -> hasDebt = true
+                else -> Unit
             }
+            if (hasUnknown && hasDebt) break
         }
+        if (hasUnknown) return FolderTreeChromeKind.Unknown
+        if (hasDebt) return FolderTreeChromeKind.MappedNotSynced
         return parent
     }
 
