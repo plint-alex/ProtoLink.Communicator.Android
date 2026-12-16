@@ -1384,8 +1384,8 @@ class MainViewModel @Inject constructor(
         return fromMaps
             .filter { !isDeletedRemoteId(it.id) }
             .map { row ->
-                // FTM1: Soft Ready map roots stay Incomplete/Unknown under map (gray) until
-                // Ensure/union stamps Both — not premature Mapped green.
+                // FSC1 Soft Ready Soft Only + FTM1 complete: SyncMapping Soft Ready Soft Only
+                // paints Mapped (Both). Incomplete gray is for under-map Unknown kids only.
                 CloudItem(
                     id = row.id,
                     name = row.name,
@@ -3938,6 +3938,14 @@ class MainViewModel @Inject constructor(
             }
             result.add(CloudFolderTree.Node(row.id, row.name))
         }
+
+        // FTM1 Incomplete→complete: after under-map union for a SyncMapping parent, parent chrome
+        // is Mapped (Both) — Soft Ready Soft Only may have left Unknown gray until this Ensure.
+        if (isFolderSynced(parentId)) {
+            folderTreePresence[parentId] = CloudInteractiveListing.CloudPresenceKind.Both
+            folderTreeUnderMap.add(parentId)
+        }
+
         return result
     }
 
@@ -4026,14 +4034,14 @@ class MainViewModel @Inject constructor(
             val cur = folderTreePresence.entries
                 .firstOrNull { it.key.equals(id, ignoreCase = true) }
                 ?.value
-            // FTM1: Incomplete/Unknown under map stays Unknown (gray) until Ensure/union stamps
-            // real Both — do not invent Mapped green from Soft Ready alone.
-            // ASC1: CloudOnly wipe on a SyncMapping root may upgrade to Both (known cloud fact).
+            // FSC1 Soft Ready Soft Only + FTM1 complete: SyncMapping Soft Ready Soft Only is known
+            // Mapped (Both). Incomplete gray is for under-map Unknown kids (resolveFolderTreeChrome),
+            // not Soft Ready Soft Only roots stuck Unknown forever after Soft Ready seed.
             // Keep LocalOnly (UAM1 bang / MappedNotSynced honesty under map).
-            if (cur == null || cur == CloudInteractiveListing.CloudPresenceKind.Unknown) {
-                return
-            }
-            if (cur == CloudInteractiveListing.CloudPresenceKind.CloudOnly) {
+            if (cur == null ||
+                cur == CloudInteractiveListing.CloudPresenceKind.Unknown ||
+                cur == CloudInteractiveListing.CloudPresenceKind.CloudOnly
+            ) {
                 folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.Both
             }
             return

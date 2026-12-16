@@ -749,25 +749,25 @@ class CloudInteractiveListingTest {
             isMappedRoot = true,
             isLocalBrowse = false
         )
-        // FTM1: Soft Ready SyncMapping stays Incomplete/Unknown (gray), not premature Mapped.
-        assertThat(mapped.first).isEqualTo(CloudInteractiveListing.CloudPresenceKind.Unknown)
+        // FSC1 Soft Ready Soft Only: SyncMapping Soft Ready Soft Only = Mapped (Both).
+        assertThat(mapped.first).isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
         assertThat(mapped.second).isTrue()
         assertThat(
             CloudInteractiveListing.resolveFolderTreeChrome(mapped.first, mapped.second)
-        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Unknown)
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
         assertThat(
             CloudInteractiveListing.folderTreeStatusArgb(
-                CloudInteractiveListing.FolderTreeChromeKind.Unknown,
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
                 darkChrome = false
             )
-        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_UNKNOWN_ARGB)
-        // Complete Both still Mapped green (AT-FTM1-4).
+        ).isEqualTo(CloudInteractiveListing.FOLDER_TREE_STATUS_MAPPED_ARGB)
+        // FTM1: under-map Unknown still Incomplete gray (not premature Mapped).
         assertThat(
             CloudInteractiveListing.resolveFolderTreeChrome(
-                CloudInteractiveListing.CloudPresenceKind.Both,
+                CloudInteractiveListing.CloudPresenceKind.Unknown,
                 underSyncMap = true
             )
-        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
+        ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Unknown)
 
         val local = CloudInteractiveListing.annotateCloudRootListingPresence(
             isMappedRoot = false,
@@ -804,7 +804,7 @@ class CloudInteractiveListingTest {
         assertThat(CloudInteractiveListing.FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB)
             .isEqualTo(0xFF607D8B.toInt())
         assertThat(CloudInteractiveListing.softReadyPresenceForMappedRoot())
-            .isEqualTo(CloudInteractiveListing.CloudPresenceKind.Unknown)
+            .isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
     }
 
     @Test
@@ -1088,9 +1088,9 @@ class CloudInteractiveListingTest {
             )
         ).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Local)
 
-        // FTM1 Soft Ready Soft Only: Incomplete gray before Ensure*; Mapped after Both.
+        // FSC1 Soft Ready Soft Only Mapped + FTM1 under-map Unknown→gray (Incomplete kids).
         assertThat(CloudInteractiveListing.softReadyMappedRootChrome())
-            .isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Unknown)
+            .isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
         assertThat(
             CloudInteractiveListing.resolveFolderTreeChrome(
                 CloudInteractiveListing.CloudPresenceKind.Unknown,
