@@ -1130,6 +1130,11 @@ class CloudInteractiveListingTest {
         assertThat(CloudInteractiveListing.shouldSoftReadyUnionLocalUnderMapKids(0)).isFalse()
         assertThat(CloudInteractiveListing.shouldSoftReadyUnionLocalUnderMapKids(1)).isTrue()
         assertThat(CloudInteractiveListing.shouldSoftReadyUnionLocalUnderMapKids(3)).isTrue()
+        // Soft Only remint2: softReadyPresence Soft Only Mapped stays Both (not Incomplete gray).
+        assertThat(CloudInteractiveListing.softReadyPresenceForMappedRoot())
+            .isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
+        assertThat(CloudInteractiveListing.softReadyMappedRootChrome())
+            .isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Mapped)
     }
 
     @Test

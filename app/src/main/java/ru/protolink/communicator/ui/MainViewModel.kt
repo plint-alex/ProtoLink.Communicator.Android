@@ -3039,14 +3039,17 @@ class MainViewModel @Inject constructor(
     private fun tryPaintFolderTreeAsap() {
         val listed = currentFolderId
         if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) return
-        if (!CloudFolderTree.shouldSeedFolderTreeAsap(_state.value.cloudFolderTree.map { it.id })) {
-            return
-        }
         ensureFolderTreeChromeForSeed()
         var root = folderTreeRootId ?: return
-        // FSC1: nested LastOpen may resolve tree root to a mapped leaf — pin My Cloud Soft Ready.
         val my = cloudRootId
         val maps = mappingStore.load()
+        // Soft Only remint2: Notes-first ASAP must still Soft Ready Soft Only merge SyncMapping
+        // roots (otherwise Folders tree stays empty of Folder · Local/Mapped until Ensure*).
+        if (!CloudFolderTree.shouldSeedFolderTreeAsap(_state.value.cloudFolderTree.map { it.id })) {
+            softReadyMergeMappedRootsIntoExistingTree(root, maps)
+            return
+        }
+        // FSC1: nested LastOpen may resolve tree root to a mapped leaf — pin My Cloud Soft Ready.
         if (my != null &&
             CloudInteractiveListing.shouldPinMyCloudForSoftReadyTreeSeed(root, my, maps.size)
         ) {
@@ -3075,6 +3078,31 @@ class MainViewModel @Inject constructor(
             applyFolderTreeSeedNodes(root, seed)
             softReadyStampMappedRootsUnderMapKids(seed)
         }
+    }
+
+    /**
+     * Soft Only remint2: when Notes-first ASAP already painted, still Soft Ready Soft Only merge
+     * SyncMapping + Local browse so lasting Y+G / Folder · a11y paint before Ensure*.
+     */
+    private fun softReadyMergeMappedRootsIntoExistingTree(
+        root: String,
+        maps: List<ru.protolink.communicator.data.CloudSyncMappingDto>
+    ) {
+        if (maps.isEmpty()) return
+        val forced = softReadyMappedRootCloudItems(root, maps)
+        if (forced.isEmpty()) return
+        stampFolderTreePresenceFromListingItems(forced, root)
+        val seed = mergeUnmappedLocalRootTreeNodes(
+            root,
+            CloudFolderTree.buildFolderNodesFromListingRows(
+                forced
+                    .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                    .map { Triple(it.id, it.name, it.isFolder) }
+            )
+        )
+        if (seed.isEmpty()) return
+        mergeMissingCloudFolderTreeKids(root, seed)
+        softReadyStampMappedRootsUnderMapKids(seed)
     }
 
     /**
@@ -3144,8 +3172,9 @@ class MainViewModel @Inject constructor(
             softReadyStampMappedRootsUnderMapKids(fromItems)
             return
         }
-        // FPI1: QSN1 Notes-first painted → still merge missing cloud kids (no lasting empty cloud).
+        // FPI1 + Soft Only remint2: Notes-first → merge missing cloud kids AND stamp Mapped green.
         mergeMissingCloudFolderTreeKids(root, fromItems)
+        softReadyStampMappedRootsUnderMapKids(fromItems)
     }
 
     /**
@@ -3163,10 +3192,15 @@ class MainViewModel @Inject constructor(
             if (QuickStoreLocalRootIds.isLocalBrowseId(n.id)) return@filter false
             !priorKeys.contains(n.id.lowercase())
         }
-        if (missingCloud.isEmpty()) return
+        // Soft Only remint2: also merge missing Local browse Soft Only roots (QSL1 yellow Soft Only).
+        val missingLocal = incoming.filter { n ->
+            if (n.id.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(n.id)) return@filter false
+            QuickStoreLocalRootIds.isLocalBrowseId(n.id) && !priorKeys.contains(n.id.lowercase())
+        }
+        if (missingCloud.isEmpty() && missingLocal.isEmpty()) return
         val merged = CloudFolderTree.mergeStackedFolderRoots(
             prior,
-            missingCloud,
+            missingLocal + missingCloud,
             root,
             knownCloudRootIds
         )
