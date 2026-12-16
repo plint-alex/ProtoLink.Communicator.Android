@@ -1543,23 +1543,9 @@ fun CloudScreen(
                                             )
                                     }
                                 }
-                                Row(
-                                    Modifier
-                                        .weight(1f)
-                                        .combinedClickable(
-                                            onClick = {
-                                                setNarrowPanel(CloudNarrowShell.afterOpenFolderFromTree())
-                                                vm.openCloudFolderTreeRow(row.id)
-                                            },
-                                            onLongClick = {
-                                                // QDN1: Info always; Rename when writable.
-                                                treeMenuId = row.id
-                                            }
-                                        ),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    // RSC1/ASC1: one leading content icon tinted by FPI1 status (no lasting status marks).
-                                    // ASC1 light Cloud: white glyph on cool-slate chip (≠ chevron mute; FAFAFA-on-white was invisible).
+                                // RSC1/ASC1 + FIC1: composite icon is a sibling hit target (not inside name open).
+                                // Expandable → toggleFolderTreeExpand; leaf → open (Decision FIC1).
+                                run {
                                     val darkChrome = isSystemInDarkTheme()
                                     val chrome = row.folderTreeChrome
                                     val contentIcon = when (row.folderContentKind) {
@@ -1581,45 +1567,94 @@ fun CloudScreen(
                                                 .folderTreeStatusArgb(chrome, darkChrome)
                                         }
                                     )
-                                    if (cloudLightChip) {
-                                        Box(
-                                            Modifier
-                                                .size(16.dp)
-                                                .background(
-                                                    Color(
-                                                        ru.protolink.communicator.util
-                                                            .CloudInteractiveListing
-                                                            .FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB
+                                    val iconAffordance =
+                                        ru.protolink.communicator.util.FolderTreeIconClick
+                                            .showExpandAffordance(
+                                                row.canExpand,
+                                                row.isExpanded,
+                                                row.isLoading
+                                            )
+                                    Box(
+                                        Modifier
+                                            .padding(end = 4.dp)
+                                            .clickable {
+                                                when (
+                                                    ru.protolink.communicator.util.FolderTreeIconClick
+                                                        .resolve(
+                                                            ru.protolink.communicator.util
+                                                                .FolderTreeIconClick.Target.CompositeIcon,
+                                                            iconAffordance
+                                                        )
+                                                ) {
+                                                    ru.protolink.communicator.util.FolderTreeIconClick
+                                                        .Intent.ToggleExpand ->
+                                                        vm.toggleFolderTreeExpand(row.id)
+                                                    ru.protolink.communicator.util.FolderTreeIconClick
+                                                        .Intent.Open -> {
+                                                        setNarrowPanel(
+                                                            CloudNarrowShell.afterOpenFolderFromTree()
+                                                        )
+                                                        vm.openCloudFolderTreeRow(row.id)
+                                                    }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (cloudLightChip) {
+                                            Box(
+                                                Modifier
+                                                    .size(16.dp)
+                                                    .background(
+                                                        Color(
+                                                            ru.protolink.communicator.util
+                                                                .CloudInteractiveListing
+                                                                .FOLDER_TREE_STATUS_CLOUD_LIGHT_FILL_ARGB
+                                                        ),
+                                                        RoundedCornerShape(2.dp)
+                                                    )
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = Color(
+                                                            ru.protolink.communicator.util
+                                                                .CloudInteractiveListing
+                                                                .FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB
+                                                        ),
+                                                        shape = RoundedCornerShape(2.dp)
                                                     ),
-                                                    RoundedCornerShape(2.dp)
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    contentIcon,
+                                                    contentDescription = row.folderTreeIconAutomationName,
+                                                    modifier = Modifier.size(12.dp),
+                                                    tint = statusTint
                                                 )
-                                                .border(
-                                                    width = 1.dp,
-                                                    color = Color(
-                                                        ru.protolink.communicator.util
-                                                            .CloudInteractiveListing
-                                                            .FOLDER_TREE_STATUS_CLOUD_LIGHT_OUTLINE_ARGB
-                                                    ),
-                                                    shape = RoundedCornerShape(2.dp)
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
+                                            }
+                                        } else {
                                             Icon(
                                                 contentIcon,
                                                 contentDescription = row.folderTreeIconAutomationName,
-                                                modifier = Modifier.size(12.dp),
+                                                modifier = Modifier.size(16.dp),
                                                 tint = statusTint
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            contentIcon,
-                                            contentDescription = row.folderTreeIconAutomationName,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = statusTint
-                                        )
                                     }
-                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Row(
+                                    Modifier
+                                        .weight(1f)
+                                        .combinedClickable(
+                                            onClick = {
+                                                setNarrowPanel(CloudNarrowShell.afterOpenFolderFromTree())
+                                                vm.openCloudFolderTreeRow(row.id)
+                                            },
+                                            onLongClick = {
+                                                // QDN1: Info always; Rename when writable.
+                                                treeMenuId = row.id
+                                            }
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
                                         text = row.name,
                                         fontSize = 12.sp,
