@@ -1384,8 +1384,8 @@ class MainViewModel @Inject constructor(
         return fromMaps
             .filter { !isDeletedRemoteId(it.id) }
             .map { row ->
-                // ASC1: Soft Ready map roots carry Both+underMap so tree paints Mapped green
-                // (not mute Cloud after Unknown wipe / Soft Ready soft FAIL residual).
+                // FTM1: Soft Ready map roots stay Incomplete/Unknown under map (gray) until
+                // Ensure/union stamps Both — not premature Mapped green.
                 CloudItem(
                     id = row.id,
                     name = row.name,
@@ -3566,10 +3566,47 @@ class MainViewModel @Inject constructor(
                     if (id.equals(rootId, ignoreCase = true)) continue
                     ensureFolderTreeChildrenLoaded(id)
                 }
+                // FTM1: eager recursive metadata fill (no visual expand) so parents paint ASAP.
+                eagerPrefetchFolderTreeMetadata(rootId)
                 folderTreeRootId = rootId
                 rebuildFolderTreeRows()
             } catch (_: Exception) {
                 // Keep prior tree on transient failure.
+            }
+        }
+    }
+
+    /**
+     * FTM1: BFS Ensure* for lasting sync metadata without expanding visual rows.
+     * Parents rebuild after each load so complete chrome paints ASAP while descendants continue.
+     * Caps work to DEFAULT_MAX_FOLDERS; NFR-SYNC-1 soft-fail leaves Incomplete gray per item.
+     */
+    private suspend fun eagerPrefetchFolderTreeMetadata(treeRoot: String) {
+        if (treeRoot.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(treeRoot)) return
+        val queue = ArrayDeque<String>()
+        queue.add(treeRoot)
+        var visited = 0
+        val maxNodes = CloudFolderTree.DEFAULT_MAX_FOLDERS
+        while (queue.isNotEmpty() && visited < maxNodes) {
+            val id = queue.removeFirst()
+            if (CloudFolderTree.isStartupLoadingPlaceholder(id)) continue
+            if (!folderTreeLoaded.any { it.equals(id, ignoreCase = true) }) {
+                try {
+                    ensureFolderTreeChildrenLoaded(id)
+                } catch (_: Exception) {
+                    continue // soft-fail: leave Incomplete; do not wipe tree
+                }
+                visited++
+                rebuildFolderTreeRows()
+            }
+            val kids = folderTreeChildren.entries
+                .firstOrNull { it.key.equals(id, ignoreCase = true) }
+                ?.value
+                ?: continue
+            for (kid in kids) {
+                if (CloudFolderTree.isStartupLoadingPlaceholder(kid.id)) continue
+                if (folderTreeLoaded.any { it.equals(kid.id, ignoreCase = true) }) continue
+                queue.add(kid.id)
             }
         }
     }
@@ -3988,13 +4025,14 @@ class MainViewModel @Inject constructor(
             val cur = folderTreePresence.entries
                 .firstOrNull { it.key.equals(id, ignoreCase = true) }
                 ?.value
-            // ASC1: Soft Ready / CloudRoot wipe may leave CloudOnly on a SyncMapping root —
-            // upgrade to Both so chrome is Mapped green (not mute Cloud / not stuck CloudOnly).
+            // FTM1: Incomplete/Unknown under map stays Unknown (gray) until Ensure/union stamps
+            // real Both — do not invent Mapped green from Soft Ready alone.
+            // ASC1: CloudOnly wipe on a SyncMapping root may upgrade to Both (known cloud fact).
             // Keep LocalOnly (UAM1 bang / MappedNotSynced honesty under map).
-            if (cur == null ||
-                cur == CloudInteractiveListing.CloudPresenceKind.Unknown ||
-                cur == CloudInteractiveListing.CloudPresenceKind.CloudOnly
-            ) {
+            if (cur == null || cur == CloudInteractiveListing.CloudPresenceKind.Unknown) {
+                return
+            }
+            if (cur == CloudInteractiveListing.CloudPresenceKind.CloudOnly) {
                 folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.Both
             }
             return

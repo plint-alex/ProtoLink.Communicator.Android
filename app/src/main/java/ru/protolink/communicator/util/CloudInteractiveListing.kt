@@ -389,9 +389,10 @@ object CloudInteractiveListing {
     }
 
     /**
-     * FPI1: map CML1 presence + under-SyncMapping into Folders-tree chrome.
+     * FPI1/FTM1: map CML1 presence + under-SyncMapping into Folders-tree chrome.
      * Unmapped LocalOnly → Local; unmapped CloudOnly → Cloud; under map Both → Mapped;
-     * under map LocalOnly/CloudOnly → MappedNotSynced. Under map with Unknown → Mapped.
+     * under map LocalOnly/CloudOnly → MappedNotSynced.
+     * FTM1: under map Unknown → Unknown (gray) — never premature Mapped green.
      * SNL1: under map never returns Local (LocalOnly → MappedNotSynced).
      */
     fun resolveFolderTreeChrome(
@@ -403,7 +404,7 @@ object CloudInteractiveListing {
                 CloudPresenceKind.Both -> FolderTreeChromeKind.Mapped
                 CloudPresenceKind.LocalOnly,
                 CloudPresenceKind.CloudOnly -> FolderTreeChromeKind.MappedNotSynced
-                else -> FolderTreeChromeKind.Mapped
+                CloudPresenceKind.Unknown -> FolderTreeChromeKind.Unknown
             }
         }
         return when (presence) {
@@ -702,14 +703,15 @@ object CloudInteractiveListing {
     }
 
     /**
-     * ASC1: Soft Ready / CloudRoot listing row presence when the id is a SyncMapping root.
-     * Soft Ready must not stay Unknown→CloudOnly gray (AT-ASC1-1…4 Soft Ready soft FAIL residual).
+     * FTM1: Soft Ready SyncMapping root presence before eager Ensure metadata completes.
+     * Incomplete/Unknown stays gray chrome (not premature Mapped green). Ensure/union stamps Both.
+     * Distinct from ASC1 mute CloudOnly wipe — Unknown under map paints gray, not Cloud white.
      */
-    fun softReadyPresenceForMappedRoot(): CloudPresenceKind = CloudPresenceKind.Both
+    fun softReadyPresenceForMappedRoot(): CloudPresenceKind = CloudPresenceKind.Unknown
 
     /**
-     * FSC1 Soft Ready Soft Only: chrome for a SyncMapping Soft Ready root before Ensure*.
-     * Both+underMap → Mapped green (AT-FSC1-2).
+     * FTM1 Soft Ready: SyncMapping Soft Ready root chrome before Ensure = Incomplete gray.
+     * Real Mapped green only after presence is complete (Both) — complements CLOSED FSC1.
      */
     fun softReadyMappedRootChrome(): FolderTreeChromeKind =
         resolveFolderTreeChrome(softReadyPresenceForMappedRoot(), underSyncMap = true)
@@ -738,8 +740,8 @@ object CloudInteractiveListing {
     }
 
     /**
-     * ASC1: annotate CloudRoot / unmapped listing rows so SyncMapping roots keep Mapped chrome
-     * instead of wiping to Unknown (which Soft Ready then defaulted to mute Cloud).
+     * FTM1/ASC1: annotate CloudRoot listing rows. SyncMapping roots stay Incomplete/Unknown
+     * under map (gray) until Ensure* stamps Both — not mute CloudOnly white, not premature Mapped.
      */
     fun annotateCloudRootListingPresence(
         isMappedRoot: Boolean,
