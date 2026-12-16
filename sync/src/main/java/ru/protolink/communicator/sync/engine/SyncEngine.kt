@@ -473,7 +473,8 @@ class SyncEngine(
                 }
 
                 val missing = !fs.exists(mapping.localRootPath, loc.relativePath)
-                // CMS1: Transferring meta before getFile so Soft Ready can list the name.
+                // CMS1 + SMP1 Phase 3: Transferring meta before getFile; missing bytes via
+                // materializeTransferringFiles after all folder meta (Win SeedInventory parity).
                 if (missing) {
                     store.upsert(
                         SyncItemMeta(
@@ -488,9 +489,10 @@ class SyncEngine(
                             syncPhase = CloudItemSyncStatus.PhaseTransferring
                         )
                     )
+                    continue
                 }
 
-                // Bootstrap has no meta baseline — prefer cloud content so devices share one tree.
+                // Existing local: hash-reconcile against cloud (bootstrap baseline).
                 val remoteBytes = downloadFile(loc.entry.id)
                 // CDC1: Delete aborted this id — leave Transferring/Pending; do not paint Failed.
                 if (CloudTransferAbortGate.isAborted(loc.entry.id)) {
@@ -1233,24 +1235,8 @@ class SyncEngine(
                                 )
                             )
                         } else {
-                            // Win DownloadBytesOrNullAsync ?? Empty + WriteAllBytes (incl. empty).
-                            val bytes = downloadFile(c.remote.id)
-                            if (bytes == null) {
-                                SyncRemoteDownload.logFailed(
-                                    "ApplyRemotePhase.Added", c.relativePath, c.remote.id
-                                )
-                                continue
-                            }
-                            fs.writeFile(mapping.localRootPath, c.relativePath, bytes)
-                            if (!fs.exists(mapping.localRootPath, c.relativePath)) {
-                                SyncRemoteDownload.logMaterializeFailed(
-                                    "ApplyRemotePhase.Added",
-                                    c.relativePath,
-                                    c.remote.id,
-                                    "writeFile did not materialize path"
-                                )
-                                continue
-                            }
+                            // CMS1 + SMP1 Phase 3: Transferring meta before getFile; bytes via
+                            // materializeTransferringFiles (Win ApplyRemote Added parity).
                             store.upsert(
                                 SyncItemMeta(
                                     mappingId = mapping.id,
@@ -1258,13 +1244,10 @@ class SyncEngine(
                                     parentRemoteId = c.remote.parentId,
                                     relativePath = c.relativePath,
                                     isFolder = false,
-                                    sizeBytes = bytes.size.toLong(),
-                                    contentHash = if (bytes.isNotEmpty()) {
-                                        ContentHashUtil.sha256Hex(bytes)
-                                    } else {
-                                        ""
-                                    },
-                                    remoteUpdateTime = c.remote.updateTime
+                                    sizeBytes = c.remote.sizeBytes ?: 0L,
+                                    contentHash = "",
+                                    remoteUpdateTime = c.remote.updateTime,
+                                    syncPhase = CloudItemSyncStatus.PhaseTransferring
                                 )
                             )
                         }

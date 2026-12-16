@@ -60,6 +60,7 @@ import ru.protolink.communicator.util.CloudFolderDelete
 import ru.protolink.communicator.util.CloudFolderRename
 import ru.protolink.communicator.util.CloudFolderTree
 import ru.protolink.communicator.util.CloudInteractiveListing
+import ru.protolink.communicator.util.FolderTreeStatusCadence
 import ru.protolink.communicator.util.CloudListingStatus
 import ru.protolink.communicator.util.CloudMainParent
 import ru.protolink.communicator.util.CloudRecentList
@@ -548,6 +549,9 @@ class MainViewModel @Inject constructor(
     private val folderTreeCodes = mutableMapOf<String, String>()
     private var folderTreeRefreshJob: Job? = null
     private var folderTreeExpandJob: Job? = null
+    /** SMP1 Phase 2: serialize stamp+rebuildFolderTreeRows (cadenced status). */
+    private val folderTreeStatusBusy = booleanArrayOf(false)
+    private val folderTreeStatusQueued = booleanArrayOf(false)
     /** BF1-R: Cancel aborts in-flight Delete/Add mutation between progressive steps. */
     private var userMutationJob: Job? = null
     private var folderTreeRootId: String? = null
@@ -3112,33 +3116,64 @@ class MainViewModel @Inject constructor(
      * wipes lasting Mapped green (AT-FSC1-2 Soft Only). Honest debt rollup when Soft Ready
      * cloud kids non-empty (collapsed=expanded AT-FSC1-1/3).
      */
+    /**
+     * FSC1 Soft Ready Soft Only + SMP1 Phase 1: BFS Soft Ready folder/subfolder kids into the
+     * tree cache (no visual expand, no Loaded) so expand honesty + lasting colors settle
+     * without click.
+     */
     private fun softReadyStampMappedRootsUnderMapKids(seed: List<CloudFolderTree.Node>) {
-        var any = false
+        if (seed.isEmpty()) return
+        val queue = ArrayDeque<String>()
+        val enqueued = linkedSetOf<String>()
         for (n in seed) {
             if (n.id.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(n.id)) continue
-            if (!isFolderSynced(n.id)) continue
-            stampFolderTreePresenceForVisibleRow(n.id)
+            val key = n.id.lowercase()
+            if (!enqueued.add(key)) continue
+            queue.add(n.id)
+        }
+
+        var any = false
+        var visited = 0
+        val maxNodes = CloudFolderTree.DEFAULT_MAX_FOLDERS
+        while (queue.isNotEmpty() && visited < maxNodes) {
+            val id = queue.removeFirst()
+            visited++
+            val underMap = folderTreeUnderMap.any { it.equals(id, ignoreCase = true) }
+            if (!isFolderSynced(id) && !underMap) continue
+
+            stampFolderTreePresenceForVisibleRow(id)
             any = true
-            val mirror = resolveTreeFolderMirror(n.id) ?: continue
-            folderTreeMirror[n.id] = mirror
-            val softFolderKids = softReadyCloudItems(n.id)
+            resolveTreeFolderMirror(id)?.let { folderTreeMirror[id] = it }
+
+            val softFolderKids = softReadyCloudItems(id)
                 .filter { it.isFolder && !CloudVirtualNodes.isVirtual(it.id) }
             if (!CloudInteractiveListing.shouldSoftReadyUnionLocalUnderMapKids(softFolderKids.size)) {
                 // Soft Ready Soft Only unknown cloud inventory — keep SyncMapping Mapped green.
+                folderTreeLoaded.removeAll { it.equals(id, ignoreCase = true) }
                 continue
             }
             val softNodes = softFolderKids.map { CloudFolderTree.Node(it.id, it.name) }
             val softLeafNames = softFolderKids.map { it.name }
             val underKids =
-                applyMappedLocalUnionToFolderTreeKids(n.id, softNodes, softLeafNames)
-            if (underKids.isEmpty()) continue
+                applyMappedLocalUnionToFolderTreeKids(id, softNodes, softLeafNames)
+            if (underKids.isEmpty()) {
+                folderTreeLoaded.removeAll { it.equals(id, ignoreCase = true) }
+                continue
+            }
             val prior = folderTreeChildren.entries
-                .firstOrNull { it.key.equals(n.id, ignoreCase = true) }
+                .firstOrNull { it.key.equals(id, ignoreCase = true) }
                 ?.value
-            folderTreeChildren[n.id] =
+            folderTreeChildren[id] =
                 CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(prior, underKids)
             // Soft Ready Soft Only: do not mark Loaded — Ensure* still owns Api kids.
-            folderTreeLoaded.removeAll { it.equals(n.id, ignoreCase = true) }
+            folderTreeLoaded.removeAll { it.equals(id, ignoreCase = true) }
+
+            for (kid in underKids) {
+                if (kid.id.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(kid.id)) continue
+                val key = kid.id.lowercase()
+                if (!enqueued.add(key)) continue
+                queue.add(kid.id)
+            }
         }
         if (any) rebuildFolderTreeRows()
     }
@@ -3627,7 +3662,7 @@ class MainViewModel @Inject constructor(
                     if (id.equals(rootId, ignoreCase = true)) continue
                     ensureFolderTreeChildrenLoaded(id)
                 }
-                // FTM1: eager recursive metadata fill (no visual expand) so parents paint ASAP.
+                // FTM1 + SMP1 Phase 1: eager recursive metadata fill (no visual expand).
                 eagerPrefetchFolderTreeMetadata(rootId)
                 folderTreeRootId = rootId
                 rebuildFolderTreeRows()
@@ -4124,6 +4159,13 @@ class MainViewModel @Inject constructor(
     }
 
     private fun rebuildFolderTreeRows() {
+        // SMP1 Phase 2: next status update starts only after the previous completes.
+        FolderTreeStatusCadence.run(folderTreeStatusBusy, folderTreeStatusQueued) {
+            rebuildFolderTreeRowsCore()
+        }
+    }
+
+    private fun rebuildFolderTreeRowsCore() {
         val treeRoot = folderTreeRootId
         if (treeRoot.isNullOrBlank()) {
             if (_state.value.cloudFolderTree.isNotEmpty()) {
