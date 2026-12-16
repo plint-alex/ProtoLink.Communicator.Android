@@ -715,6 +715,15 @@ object CloudInteractiveListing {
         resolveFolderTreeChrome(softReadyPresenceForMappedRoot(), underSyncMap = true)
 
     /**
+     * FSC1 Soft Ready Soft Only: empty Soft Ready cloud inventory must not invent
+     * LocalOnly-under-map debt (empty ∪ local → all LocalOnly → MappedNotSynced red)
+     * over SyncMapping Mapped green. Non-empty Soft Ready meta may union honestly
+     * (AT-FSC1-2 Soft Only lasting Y+G; debt red only when Soft Ready cloud kids known).
+     */
+    fun shouldSoftReadyUnionLocalUnderMapKids(softReadyCloudFolderKidCount: Int): Boolean =
+        softReadyCloudFolderKidCount > 0
+
+    /**
      * FSC1 Soft Ready Soft Only: force My Cloud as tree root when resolve picked a nested
      * mapped leaf (otherwise Soft Ready Soft Only leaves Folders tree empty).
      */

@@ -3051,9 +3051,11 @@ class MainViewModel @Inject constructor(
     }
 
     /**
-     * FSC1 Soft Ready Soft Only: after Soft Ready seed of SyncMapping roots, union local disk
-     * kids into tree cache (LocalOnly under map) without Ensure* expand so lasting chrome
-     * rollup matches collapsed=expanded (AT-FSC1-1/3).
+     * FSC1 Soft Ready Soft Only: after Soft Ready seed of SyncMapping roots, stamp Mapped green
+     * before Ensure*. Union local disk kids only when Soft Ready meta cloud folders are known —
+     * empty Soft Ready cloud ∪ local invents false LocalOnly debt → MappedNotSynced red and
+     * wipes lasting Mapped green (AT-FSC1-2 Soft Only). Honest debt rollup when Soft Ready
+     * cloud kids non-empty (collapsed=expanded AT-FSC1-1/3).
      */
     private fun softReadyStampMappedRootsUnderMapKids(seed: List<CloudFolderTree.Node>) {
         var any = false
@@ -3061,9 +3063,19 @@ class MainViewModel @Inject constructor(
             if (n.id.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(n.id)) continue
             if (!isFolderSynced(n.id)) continue
             stampFolderTreePresenceForVisibleRow(n.id)
+            any = true
             val mirror = resolveTreeFolderMirror(n.id) ?: continue
             folderTreeMirror[n.id] = mirror
-            val underKids = applyMappedLocalUnionToFolderTreeKids(n.id, emptyList(), emptyList())
+            val softFolderKids = softReadyCloudItems(n.id)
+                .filter { it.isFolder && !CloudVirtualNodes.isVirtual(it.id) }
+            if (!CloudInteractiveListing.shouldSoftReadyUnionLocalUnderMapKids(softFolderKids.size)) {
+                // Soft Ready Soft Only unknown cloud inventory — keep SyncMapping Mapped green.
+                continue
+            }
+            val softNodes = softFolderKids.map { CloudFolderTree.Node(it.id, it.name) }
+            val softLeafNames = softFolderKids.map { it.name }
+            val underKids =
+                applyMappedLocalUnionToFolderTreeKids(n.id, softNodes, softLeafNames)
             if (underKids.isEmpty()) continue
             val prior = folderTreeChildren.entries
                 .firstOrNull { it.key.equals(n.id, ignoreCase = true) }
@@ -3072,7 +3084,6 @@ class MainViewModel @Inject constructor(
                 CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(prior, underKids)
             // Soft Ready Soft Only: do not mark Loaded — Ensure* still owns Api kids.
             folderTreeLoaded.removeAll { it.equals(n.id, ignoreCase = true) }
-            any = true
         }
         if (any) rebuildFolderTreeRows()
     }
@@ -3186,6 +3197,7 @@ class MainViewModel @Inject constructor(
                 if (isLocal) {
                     folderTreeUnderMap.removeAll { it.equals(item.id, ignoreCase = true) }
                 } else if (parentUnderMap ||
+                    item.underSyncMap ||
                     item.isLocalProvisional ||
                     CloudInteractiveListing.isProvisionalLocalId(item.id) ||
                     isFolderSynced(item.id)

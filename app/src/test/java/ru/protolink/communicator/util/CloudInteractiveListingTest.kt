@@ -1104,6 +1104,12 @@ class CloudInteractiveListingTest {
                 mappingCount = 0
             )
         ).isFalse()
+
+        // FSC1 Soft Ready Soft Only: empty Soft Ready cloud must not invent LocalOnly debt
+        // (empty ∪ local → MappedNotSynced) over SyncMapping Mapped green.
+        assertThat(CloudInteractiveListing.shouldSoftReadyUnionLocalUnderMapKids(0)).isFalse()
+        assertThat(CloudInteractiveListing.shouldSoftReadyUnionLocalUnderMapKids(1)).isTrue()
+        assertThat(CloudInteractiveListing.shouldSoftReadyUnionLocalUnderMapKids(3)).isTrue()
     }
 
     @Test
