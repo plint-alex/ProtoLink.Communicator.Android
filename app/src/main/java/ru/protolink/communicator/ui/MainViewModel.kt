@@ -2731,7 +2731,8 @@ class MainViewModel @Inject constructor(
             rebuildFolderTreeRows()
             return
         }
-        if (!row.canExpand && !folderTreeLoaded.any { it.equals(folderId, ignoreCase = true) }) return
+        // FNE1: known leaves (incl. files-only / empty-of-folders) must not expand.
+        if (!row.canExpand) return
 
         folderTreeLoading.add(folderId)
         rebuildFolderTreeRows()

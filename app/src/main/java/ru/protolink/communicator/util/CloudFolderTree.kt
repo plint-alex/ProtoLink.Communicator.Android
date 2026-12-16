@@ -130,8 +130,9 @@ object CloudFolderTree {
     }
 
     /**
-     * Project only expanded paths. Unloaded parents stay expandable (lazy).
-     * Loaded empty parents are leaves.
+     * Project only expanded paths. FNE1: chevron only when folder-kids are known non-empty;
+     * known-empty (dict stamp or loaded) is a leaf; completely unknown unloaded stays optimistic
+     * for lazy Expand.
      */
     fun projectVisible(
         root: Node?,
@@ -147,11 +148,13 @@ object CloudFolderTree {
         fun walk(id: String, name: String, depth: Int) {
             if (depth > maxDepth) return
             val loaded = loadedParentIds.any { it.equals(id, ignoreCase = true) }
-            val kids = childrenByParent.entries
+            val kidsEntry = childrenByParent.entries
                 .firstOrNull { it.key.equals(id, ignoreCase = true) }
-                ?.value
+            val kids = kidsEntry?.value
+            val kidsKnown = kidsEntry != null
             val hasKids = kids != null && kids.isNotEmpty()
-            val canExpand = !loaded || hasKids
+            // FNE1: lasting ▸ only for known ≥1 child folders; optimistic only when kids unknown.
+            val canExpand = if (kidsKnown || loaded) hasKids else true
             val isExpanded = canExpand && expandedIds.any { it.equals(id, ignoreCase = true) }
             val isLoading = loadingIds.any { it.equals(id, ignoreCase = true) }
             val selected = selectedId != null && id.equals(selectedId, ignoreCase = true)

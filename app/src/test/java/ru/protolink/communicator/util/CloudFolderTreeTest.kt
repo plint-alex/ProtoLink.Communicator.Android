@@ -143,6 +143,66 @@ class CloudFolderTreeTest {
     }
 
     @Test
+    fun projectVisible_fne1_knownEmptyUnloadedIsLeaf() {
+        // AT-FNE1-4/5: stamped empty folder-kids → no lasting ▸ before Loaded.
+        val root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val child = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val map = mapOf(
+            root to listOf(CloudFolderTree.Node(child, "Child")),
+            child to emptyList()
+        )
+        val rows = CloudFolderTree.projectVisible(
+            root = CloudFolderTree.Node(root, "Root"),
+            childrenByParent = map,
+            expandedIds = setOf(root),
+            loadedParentIds = setOf(root),
+            selectedId = null
+        )
+        assertThat(rows[1].canExpand).isFalse()
+        assertThat(rows[1].isExpanded).isFalse()
+    }
+
+    @Test
+    fun projectVisible_fne1_filesOnlyFixtureIsLeaf() {
+        // AT-FNE1-2/5: files never enter tree kids → empty dict = leaf.
+        val root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val filesOnly = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val map = mapOf(
+            root to listOf(CloudFolderTree.Node(filesOnly, "Photos")),
+            filesOnly to emptyList()
+        )
+        val rows = CloudFolderTree.projectVisible(
+            root = CloudFolderTree.Node(root, "Root"),
+            childrenByParent = map,
+            expandedIds = setOf(root),
+            loadedParentIds = setOf(root, filesOnly),
+            selectedId = null
+        )
+        assertThat(rows[1].canExpand).isFalse()
+    }
+
+    @Test
+    fun projectVisible_fne1_knownFolderKidsStillExpandable() {
+        // AT-FNE1-3: ≥1 child folder keeps affordance.
+        val root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val parent = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val kid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val map = mapOf(
+            root to listOf(CloudFolderTree.Node(parent, "Parent")),
+            parent to listOf(CloudFolderTree.Node(kid, "Kid"))
+        )
+        val rows = CloudFolderTree.projectVisible(
+            root = CloudFolderTree.Node(root, "Root"),
+            childrenByParent = map,
+            expandedIds = setOf(root),
+            loadedParentIds = setOf(root, parent),
+            selectedId = null
+        )
+        assertThat(rows[1].canExpand).isTrue()
+        assertThat(rows[1].isExpanded).isFalse()
+    }
+
+    @Test
     fun collapseBranch_removesDescendants() {
         val root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         val child = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
