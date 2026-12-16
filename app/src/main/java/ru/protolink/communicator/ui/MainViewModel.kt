@@ -2132,6 +2132,8 @@ class MainViewModel @Inject constructor(
         listingHydrateGeneration.incrementAndGet()
         currentFolderId = folderId
         clearCloudFileOpen()
+        // FVS1: list/open → expand ancestors so Folders tree can select the same folder (AT-FVS1-1/2).
+        expandAncestorsForSelectedReveal(folderId)
         // Win BeginFolderListingLoad: clear hub chrome before await so mapped kids never last hub rows
         // (CLOUD_BROWSE_HUB_CHROME_INSTEAD_OF_MAP_KIDS). Same-folder Refresh keeps current paint.
         if (folderChanged) {
@@ -2828,9 +2830,33 @@ class MainViewModel @Inject constructor(
                 parentFolderId = parentId
             )
         )
+        // FVS1 AT-FVS1-3: file open → tree selects parent; expand ancestors so row is visible.
+        expandAncestorsForSelectedReveal(parentId)
         recordRecentOpen(item.id, item.name, isFolder = false)
         refreshFolderTree()
         loadCloudFilePreview(item.id, item.mimeType, item.name)
+    }
+
+    /**
+     * FVS1: expand breadcrumb + children-map ancestors of [selectedFolderId] so projectVisible
+     * can paint the selected row after rebuild/refresh. Soft: virtual / blank → no-op.
+     */
+    private fun expandAncestorsForSelectedReveal(selectedFolderId: String?) {
+        if (selectedFolderId.isNullOrBlank() || CloudVirtualNodes.isVirtual(selectedFolderId)) return
+        val trail = _state.value.breadcrumb
+            .map { it.first }
+            .filter { it.isNotBlank() && !CloudVirtualNodes.isVirtual(it) }
+        val expand = CloudFolderTree.expandSetForSelectedReveal(
+            breadcrumbTrail = trail,
+            childrenByParent = folderTreeChildren,
+            selectedFolderId = selectedFolderId,
+            treeRootId = folderTreeRootId
+        )
+        var touched = false
+        for (id in expand) {
+            if (folderTreeExpanded.add(id)) touched = true
+        }
+        if (touched) rebuildFolderTreeRows()
     }
 
     private fun setCloudFileOpen(file: CloudOpenFile?) {

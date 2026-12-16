@@ -107,6 +107,79 @@ object CloudFolderTree {
     ): String? = if (isFileOpen) parentFolderId else openEntityId
 
     /**
+     * FVS1: breadcrumb ids that must be expanded so [selectedFolderId] becomes visible under
+     * [projectVisible]. Stops at the selected id (does not expand it). Soft: empty → empty.
+     */
+    fun ancestorIdsToExpandForReveal(
+        breadcrumbTrail: List<String>,
+        selectedFolderId: String?
+    ): List<String> {
+        if (breadcrumbTrail.isEmpty() || selectedFolderId.isNullOrBlank()) return emptyList()
+        val result = ArrayList<String>()
+        for (id in breadcrumbTrail) {
+            if (id.isBlank()) continue
+            if (id.equals(selectedFolderId, ignoreCase = true)) break
+            result.add(id)
+        }
+        return result
+    }
+
+    /**
+     * FVS1: walk the children map upward from [selectedFolderId] to collect parent ids that must
+     * be expanded for projectVisible reveal (stop at root / missing parent).
+     */
+    fun collectAncestorIdsFromChildrenMap(
+        childrenByParent: Map<String, List<Node>>,
+        selectedFolderId: String?,
+        stopAtRootId: String? = null
+    ): List<String> {
+        if (childrenByParent.isEmpty() || selectedFolderId.isNullOrBlank()) return emptyList()
+        val parentOf = LinkedHashMap<String, String>()
+        for ((parent, kids) in childrenByParent) {
+            for (kid in kids) {
+                if (kid.id.isBlank() || kid.id.equals(parent, ignoreCase = true)) continue
+                val key = kid.id.lowercase()
+                if (!parentOf.containsKey(key)) parentOf[key] = parent
+            }
+        }
+        val result = ArrayList<String>()
+        val seen = HashSet<String>()
+        var current: String = selectedFolderId
+        while (true) {
+            val parent = parentOf[current.lowercase()] ?: break
+            if (parent.isBlank() || !seen.add(parent.lowercase())) break
+            result.add(parent)
+            if (!stopAtRootId.isNullOrBlank() && parent.equals(stopAtRootId, ignoreCase = true)) break
+            current = parent
+        }
+        return result
+    }
+
+    /**
+     * FVS1 offline: union breadcrumb + children-map ancestors into an expand set so a nested
+     * selected folder becomes visible (parent expanded + child selected after projectVisible).
+     */
+    fun expandSetForSelectedReveal(
+        breadcrumbTrail: List<String>?,
+        childrenByParent: Map<String, List<Node>>?,
+        selectedFolderId: String?,
+        treeRootId: String? = null
+    ): Set<String> {
+        val set = LinkedHashSet<String>()
+        if (selectedFolderId.isNullOrBlank()) return set
+        if (breadcrumbTrail != null) {
+            set.addAll(ancestorIdsToExpandForReveal(breadcrumbTrail, selectedFolderId))
+        }
+        if (childrenByParent != null) {
+            set.addAll(
+                collectAncestorIdsFromChildrenMap(childrenByParent, selectedFolderId, treeRootId)
+            )
+        }
+        if (!treeRootId.isNullOrBlank()) set.add(treeRootId)
+        return set
+    }
+
+    /**
      * Full DFS flatten (legacy / tests). Prefer [projectVisible] for E9b UI.
      */
     fun flatten(

@@ -66,6 +66,59 @@ class CloudFolderTreeTest {
         assertThat(CloudFolderTree.selectedFolderId(false, file, parent)).isEqualTo(file)
     }
 
+    /** AT-FVS1-6: nested open under collapsed parent → expand ancestors + child selected. */
+    @Test
+    fun expandSetForSelectedReveal_nestedUnderCollapsed_parentExpandedChildSelected() {
+        val root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val parent = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val child = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val map = mapOf(
+            root to listOf(CloudFolderTree.Node(parent, "Parent")),
+            parent to listOf(CloudFolderTree.Node(child, "Child"))
+        )
+        val trail = listOf(root, parent, child)
+        val collapsed = setOf(root)
+        val hidden = CloudFolderTree.projectVisible(
+            root = CloudFolderTree.Node(root, "Root"),
+            childrenByParent = map,
+            expandedIds = collapsed,
+            loadedParentIds = setOf(root, parent),
+            selectedId = child
+        )
+        assertThat(hidden.map { it.id }).doesNotContain(child)
+
+        val expand = CloudFolderTree.expandSetForSelectedReveal(trail, map, child, root)
+        assertThat(expand).contains(root)
+        assertThat(expand).contains(parent)
+        assertThat(expand).doesNotContain(child)
+
+        val rows = CloudFolderTree.projectVisible(
+            root = CloudFolderTree.Node(root, "Root"),
+            childrenByParent = map,
+            expandedIds = expand,
+            loadedParentIds = setOf(root, parent),
+            selectedId = child
+        )
+        assertThat(rows.map { it.id }).contains(child)
+        assertThat(rows.single { it.id == child }.selected).isTrue()
+        assertThat(rows.single { it.id == parent }.isExpanded).isTrue()
+    }
+
+    @Test
+    fun ancestorIdsToExpandForReveal_stopsAtSelected() {
+        val a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val c = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        assertThat(CloudFolderTree.ancestorIdsToExpandForReveal(listOf(a, b, c), c))
+            .containsExactly(a, b)
+            .inOrder()
+        // Selected not on trail → expand full known trail (soft; map walk may refine).
+        assertThat(
+            CloudFolderTree.ancestorIdsToExpandForReveal(listOf(a, b), "dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+        ).containsExactly(a, b).inOrder()
+        assertThat(CloudFolderTree.ancestorIdsToExpandForReveal(listOf(a, b), null)).isEmpty()
+    }
+
     @Test
     fun projectVisible_startsCollapsed_hidesGrandchildren() {
         val root = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
