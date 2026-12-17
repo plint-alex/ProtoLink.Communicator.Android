@@ -968,6 +968,68 @@ class CloudInteractiveListingTest {
     }
 
     @Test
+    fun showSyncAttentionForResolvedChrome_lna1_localNeverBangs() {
+        // Local chrome + any debt/rollup flag ⇒ no bang (AT-UAM1-8).
+        assertThat(
+            CloudInteractiveListing.showSyncAttentionForResolvedChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.Local,
+                attentionAfterRollup = true
+            )
+        ).isFalse()
+        assertThat(
+            CloudInteractiveListing.showSyncAttentionForResolvedChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.Local,
+                attentionAfterRollup = false
+            )
+        ).isFalse()
+
+        // LocalOnly-under-map paints MappedNotSynced — bang still allowed (CLOSED UAM1).
+        assertThat(
+            CloudInteractiveListing.showSyncAttentionForResolvedChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced,
+                attentionAfterRollup = true
+            )
+        ).isTrue()
+        assertThat(
+            CloudInteractiveListing.showSyncAttentionForResolvedChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced,
+                attentionAfterRollup = false
+            )
+        ).isFalse()
+
+        assertThat(
+            CloudInteractiveListing.showSyncAttentionForResolvedChrome(
+                CloudInteractiveListing.FolderTreeChromeKind.Mapped,
+                attentionAfterRollup = true
+            )
+        ).isTrue()
+
+        val localChrome = CloudInteractiveListing.resolveFolderTreeChrome(
+            CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+            underSyncMap = false
+        )
+        assertThat(localChrome).isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.Local)
+        val debtFlag = CloudInteractiveListing.needsSyncAttention(
+            CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+            underSyncMap = true
+        )
+        assertThat(debtFlag).isTrue()
+        assertThat(
+            CloudInteractiveListing.showSyncAttentionForResolvedChrome(localChrome, debtFlag)
+        ).isFalse()
+
+        val underMapChrome = CloudInteractiveListing.resolveFolderTreeChrome(
+            CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+            underSyncMap = true
+        )
+        assertThat(underMapChrome)
+            .isEqualTo(CloudInteractiveListing.FolderTreeChromeKind.MappedNotSynced)
+        assertThat(
+            CloudInteractiveListing.showSyncAttentionForResolvedChrome(underMapChrome, debtFlag)
+        ).isTrue()
+    }
+
+    @Test
     fun hasLocalOnlyFileDebt_uam1_ignoresFoldersAndMatchedFiles() {
         val locals = listOf(
             CloudInteractiveListing.LocalDiskChild("notes", isFolder = true),

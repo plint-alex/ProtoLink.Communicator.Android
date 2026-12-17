@@ -199,9 +199,16 @@ data class CloudItem(
 ) {
     val presenceLabel: String get() = CloudInteractiveListing.presenceLabel(presence)
     val presenceGlyph: String get() = CloudInteractiveListing.presenceGlyph(presence)
-    /** UAM1: LocalOnly under SyncMapping / mapped subtree. */
+    /**
+     * UAM1: LocalOnly under SyncMapping / mapped subtree.
+     * LNA1: resolved Local (yellow) chrome never bangs even if underSyncMap races.
+     */
     val needsSyncAttention: Boolean
-        get() = CloudInteractiveListing.needsSyncAttention(presence, underSyncMap)
+        get() {
+            val debt = CloudInteractiveListing.needsSyncAttention(presence, underSyncMap)
+            val chrome = CloudInteractiveListing.resolveFolderTreeChrome(presence, underSyncMap)
+            return CloudInteractiveListing.showSyncAttentionForResolvedChrome(chrome, debt)
+        }
     val rowStatusToolTip: String
         get() {
             if (needsSyncAttention) {
@@ -4142,10 +4149,10 @@ class MainViewModel @Inject constructor(
             return
         }
 
-        // UAM1: provisional id ⇒ LocalOnly under map always (AT-UAM1-3). Soft Ready/Ensure* may have
-        // left CloudOnly/Both on the same id; MappedNotSynced chrome alone must not skip the bang.
+        // UAM1 AT-UAM1-3 + LNA1: provisional ⇒ LocalOnly presence (Soft Ready Both must not hide
+        // bang when already under a sync map via listing stamp). Do not invent underSyncMap from
+        // provisional id alone — yellow Local chrome is correct when not under a map.
         if (CloudInteractiveListing.isProvisionalLocalId(id)) {
-            folderTreeUnderMap.add(id)
             folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
             return
         }
@@ -4221,9 +4228,10 @@ class MainViewModel @Inject constructor(
                 .firstOrNull { it.key.equals(row.id, ignoreCase = true) }
                 ?.value
                 ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+            // LNA1: provisional / QSL1 local-browse ids are NOT underSyncMap by id alone —
+            // propagateUnderSyncMapByDepth inherits real map ancestry; listing stamp owns under-map kids.
             val underMap = folderTreeUnderMap.any { it.equals(row.id, ignoreCase = true) } ||
-                isFolderSynced(row.id) ||
-                CloudInteractiveListing.isProvisionalLocalId(row.id)
+                isFolderSynced(row.id)
             Triple(row, presence, underMap)
         }
         // SNL1: nested kids under a Mapped/synced ancestor inherit UnderSyncMap (never yellow Local).
@@ -4249,8 +4257,7 @@ class MainViewModel @Inject constructor(
                 ?.value
                 ?: CloudInteractiveListing.CloudPresenceKind.Unknown
             val under = folderTreeUnderMap.any { it.equals(childId, ignoreCase = true) } ||
-                isFolderSynced(childId) ||
-                CloudInteractiveListing.isProvisionalLocalId(childId)
+                isFolderSynced(childId)
             CloudInteractiveListing.resolveFolderTreeChrome(presence, under)
         }
         // FSC1: collapsed not-synced kids are absent from visible DFS — still roll Mapped→red.
@@ -4277,9 +4284,9 @@ class MainViewModel @Inject constructor(
                             .firstOrNull { it.key.equals(childId, ignoreCase = true) }
                             ?.value
                             ?: CloudInteractiveListing.CloudPresenceKind.Unknown
+                        // LNA1: provisional id alone ≠ underSyncMap for needsSyncAttention.
                         val under = folderTreeUnderMap.any { it.equals(childId, ignoreCase = true) } ||
-                            isFolderSynced(childId) ||
-                            CloudInteractiveListing.isProvisionalLocalId(childId)
+                            isFolderSynced(childId)
                         CloudInteractiveListing.needsSyncAttention(presence, under) ||
                             debtIds.contains(childId.lowercase())
                     }
@@ -4291,6 +4298,7 @@ class MainViewModel @Inject constructor(
                 cloudFolderTree = stamped.mapIndexed { i, triple ->
                     val row = triple.first
                     val resolved = baseChrome[i]
+                    val painted = rolled[i]
                     CloudFolderTreeRow(
                         id = row.id,
                         name = row.name,
@@ -4301,9 +4309,13 @@ class MainViewModel @Inject constructor(
                         isLoading = row.isLoading,
                         presence = triple.second,
                         underSyncMap = underPropagated[i],
-                        chromeRollup = if (rolled[i] != resolved) rolled[i] else null,
+                        chromeRollup = if (painted != resolved) painted else null,
                         folderContentKind = resolveFolderTreeContentKind(row.id),
-                        showSyncAttention = attention[i]
+                        // LNA1: Local chrome ⇒ never bang (gate after debt/rollup).
+                        showSyncAttention = CloudInteractiveListing.showSyncAttentionForResolvedChrome(
+                            painted,
+                            attention[i]
+                        )
                     )
                 }
             )

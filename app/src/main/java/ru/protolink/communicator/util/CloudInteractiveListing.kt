@@ -422,6 +422,16 @@ object CloudInteractiveListing {
     fun needsSyncAttention(presence: CloudPresenceKind, underSyncMap: Boolean): Boolean =
         underSyncMap && presence == CloudPresenceKind.LocalOnly
 
+    /**
+     * LNA1 / AT-UAM1-8: resolved Local (yellow) chrome must never show UAM1 bang — even when
+     * debtIds / rollup / provisional races would otherwise set attention. Bang remains only for
+     * LocalOnly-under-map (MappedNotSynced debt) per CLOSED UAM1.
+     */
+    fun showSyncAttentionForResolvedChrome(
+        chrome: FolderTreeChromeKind,
+        attentionAfterRollup: Boolean
+    ): Boolean = attentionAfterRollup && chrome != FolderTreeChromeKind.Local
+
     /** UAM1 trailing attention glyph (tree + contents). */
     const val SYNC_ATTENTION_GLYPH: String = "!"
 
