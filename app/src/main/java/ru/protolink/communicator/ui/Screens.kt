@@ -131,7 +131,9 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material3.AlertDialog
 import ru.protolink.communicator.ui.share.ShareSheetScreen
 import ru.protolink.communicator.util.AuthShellGate
+import ru.protolink.communicator.util.CloudLookFilter
 import ru.protolink.communicator.util.CloudNarrowShell
+import ru.protolink.communicator.util.FolderLookMode
 import ru.protolink.communicator.util.MessengerContactsChrome
 import ru.protolink.communicator.util.MessengerNarrowShell
 import ru.protolink.communicator.util.MapLocalFolderStrings
@@ -1485,13 +1487,53 @@ fun CloudScreen(
         // list strip. Fix = header heightIn cap + Messenger Box(weight)→LazyColumn(fillMaxSize)
         // (no nested LazyColumn weight). Tree keeps verticalScroll Column (already PASS).
         @Composable
+        fun FolderLookTabs() {
+            // LCO2: compact Local · Cloud · Combined (a11y Local/Cloud/Combined look).
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    FolderLookMode.Local to "Local look",
+                    FolderLookMode.Cloud to "Cloud look",
+                    FolderLookMode.Combined to "Combined look"
+                ).forEach { (mode, a11y) ->
+                    val selected = state.folderLookMode == mode
+                    TextButton(
+                        onClick = { vm.setFolderLookMode(mode) },
+                        modifier = Modifier.semantics { contentDescription = a11y },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = when (mode) {
+                                FolderLookMode.Local -> "Local"
+                                FolderLookMode.Cloud -> "Cloud"
+                                FolderLookMode.Combined -> "Combined"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) igAccent else Color(0xFF8E8E8E)
+                        )
+                    }
+                }
+            }
+        }
+        @Composable
         fun CloudFolderTreePane(paneModifier: Modifier) {
-            // CFL1: no “Folders”/«Папки» heading — tree rows only.
+            // CFL1: no “Folders”/«Папки» heading — tree rows only; LCO2 look tabs above.
             Column(
                 paneModifier
                     .background(igSurface)
-                    .verticalScroll(rememberScrollState())
             ) {
+                FolderLookTabs()
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                ) {
                     state.cloudFolderTree.forEach { row ->
                         // Expand + open are sibling click targets (not nested) so name taps
                         // reliably open the folder (AT-CE3) and chevron still toggles (AT-CE9…11).
@@ -1712,6 +1754,7 @@ fun CloudScreen(
                             }
                         }
                     }
+                }
             }
         }
         @Composable
@@ -1760,9 +1803,14 @@ fun CloudScreen(
         }
         @Composable
         fun CloudContentsPane(paneModifier: Modifier) {
+            // LCO2: project full CML1 union through active look (tree rebuild shares the same mode).
+            val lookItems = CloudLookFilter.projectItems(
+                state.cloudItems,
+                state.folderLookMode
+            ) { it.presence }
             // Messenger pattern: weight Box owns viewport; LazyColumn fillMaxSize (no nested weight).
             Box(paneModifier) {
-                if (state.cloudItems.isEmpty() && openFile == null) {
+                if (lookItems.isEmpty() && openFile == null) {
                     Column(Modifier.fillMaxSize()) {
                         CloudContentsNameHeader()
                         Box(
@@ -1850,7 +1898,7 @@ fun CloudScreen(
                         stickyHeader(key = "cloud-name-header") {
                             CloudContentsNameHeader()
                         }
-                        items(state.cloudItems, key = { it.id }) { item ->
+                        items(lookItems, key = { it.id }) { item ->
                             val mapped = mappedIds.contains(item.id)
                             val showMenu = itemMenuId == item.id && !item.isVirtualEntry
                             val canLeaveRow =

@@ -1,0 +1,122 @@
+package ru.protolink.communicator.util
+
+import com.google.common.truth.Truth.assertThat
+import org.junit.Test
+
+/** LCO2 offline presence projection (ports CLOSED LCO1 LookFilter semantics onto CML1). */
+class CloudLookFilterTest {
+    @Test
+    fun local_look_hides_CloudOnly_keeps_LocalOnly_and_Both() {
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                FolderLookMode.Local
+            )
+        ).isTrue()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.Both,
+                FolderLookMode.Local
+            )
+        ).isTrue()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                FolderLookMode.Local
+            )
+        ).isFalse()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.Unknown,
+                FolderLookMode.Local
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun cloud_look_hides_LocalOnly_and_Unknown_keeps_CloudOnly_and_Both() {
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                FolderLookMode.Cloud
+            )
+        ).isTrue()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.Both,
+                FolderLookMode.Cloud
+            )
+        ).isTrue()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                FolderLookMode.Cloud
+            )
+        ).isFalse()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.Unknown,
+                FolderLookMode.Cloud
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun combined_look_shows_union_including_Unknown() {
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                FolderLookMode.Combined
+            )
+        ).isTrue()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                FolderLookMode.Combined
+            )
+        ).isTrue()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.Both,
+                FolderLookMode.Combined
+            )
+        ).isTrue()
+        assertThat(
+            CloudLookFilter.isVisible(
+                CloudInteractiveListing.CloudPresenceKind.Unknown,
+                FolderLookMode.Combined
+            )
+        ).isTrue()
+    }
+
+    @Test
+    fun projectItems_filters_by_active_look() {
+        data class Row(val name: String, val presence: CloudInteractiveListing.CloudPresenceKind)
+        val items = listOf(
+            Row("local-only.bin", CloudInteractiveListing.CloudPresenceKind.LocalOnly),
+            Row("cloud-only.md", CloudInteractiveListing.CloudPresenceKind.CloudOnly),
+            Row("both.txt", CloudInteractiveListing.CloudPresenceKind.Both),
+            Row("pending", CloudInteractiveListing.CloudPresenceKind.Unknown)
+        )
+
+        val local = CloudLookFilter.projectItems(items, FolderLookMode.Local) { it.presence }
+        assertThat(local).hasSize(2)
+        assertThat(local.map { it.name }).doesNotContain("cloud-only.md")
+        assertThat(local.map { it.name }).doesNotContain("pending")
+
+        val cloud = CloudLookFilter.projectItems(items, FolderLookMode.Cloud) { it.presence }
+        assertThat(cloud).hasSize(2)
+        assertThat(cloud.map { it.name }).doesNotContain("local-only.bin")
+        assertThat(cloud.map { it.name }).doesNotContain("pending")
+
+        val combined = CloudLookFilter.projectItems(items, FolderLookMode.Combined) { it.presence }
+        assertThat(combined).hasSize(4)
+    }
+
+    @Test
+    fun cold_start_default_is_Combined() {
+        assertThat(FolderLookMode.Combined).isNotEqualTo(FolderLookMode.Local)
+        assertThat(FolderLookMode.entries.first { it == FolderLookMode.Combined })
+            .isEqualTo(FolderLookMode.Combined)
+    }
+}

@@ -60,6 +60,8 @@ import ru.protolink.communicator.util.CloudFolderDelete
 import ru.protolink.communicator.util.CloudFolderRename
 import ru.protolink.communicator.util.CloudFolderTree
 import ru.protolink.communicator.util.CloudInteractiveListing
+import ru.protolink.communicator.util.CloudLookFilter
+import ru.protolink.communicator.util.FolderLookMode
 import ru.protolink.communicator.util.FolderTreeStatusCadence
 import ru.protolink.communicator.util.CloudListingStatus
 import ru.protolink.communicator.util.CloudMainParent
@@ -463,6 +465,8 @@ data class UiState(
     val notesSiblingFiles: List<NotesSiblingFiles.SiblingFile> = emptyList(),
     /** QS1 / AT-QS1-4: Notes pane vs contents list for the open Quick store folder. */
     val quickStoreNotesMode: QuickStoreNotesPaneMode = QuickStoreNotesPaneMode.HideNotes,
+    /** LCO2: Folders look Local · Cloud · Combined (cold start = Combined). */
+    val folderLookMode: FolderLookMode = FolderLookMode.Combined,
     /**
      * QS1: SAF tree URI used by the embedded Notes pane (mapping localPath).
      * Save/siblings prefer this over NotesRootSettings when set.
@@ -1879,6 +1883,15 @@ class MainViewModel @Inject constructor(
         return items
     }
 
+    /**
+     * LCO2: switch Folders look; reprojects tree from cached presence (contents filter in UI).
+     */
+    fun setFolderLookMode(mode: FolderLookMode) {
+        if (_state.value.folderLookMode == mode) return
+        _state.update { it.copy(folderLookMode = mode) }
+        rebuildFolderTreeRows()
+    }
+
     private fun applyCloudListingItems(items: List<CloudItem>, statusAfterLoad: String?) {
         _state.update { cur ->
             val proposed = CloudListingStatus.afterReload(statusAfterLoad)
@@ -1889,6 +1902,7 @@ class MainViewModel @Inject constructor(
                 // Live 1.0.99: do not clobber Syncing… with Cloud loaded (three-way Sync idle-ish).
                 syncing = cur.syncing
             ) ?: cur.status
+            // Keep full CML1 union in state; Compose contents pane projects by folderLookMode.
             cur.copy(cloudItems = items, status = status)
         }
         // CTS1/CTV1: Soft Ready / Ready listing → seed Folders tree while empty/Loading-only.
@@ -4123,6 +4137,29 @@ class MainViewModel @Inject constructor(
         return folderTreeUnderMap.any { it.equals(parentId, ignoreCase = true) }
     }
 
+    /**
+     * LCO2: presence-filter folder-tree kids before DFS projection (Combined = identity).
+     * Startup placeholders always kept so ▸ loading chrome stays honest.
+     */
+    private fun projectFolderTreeChildrenForLook(): Map<String, List<CloudFolderTree.Node>> {
+        val mode = _state.value.folderLookMode
+        if (mode == FolderLookMode.Combined) return folderTreeChildren
+        val projected = linkedMapOf<String, List<CloudFolderTree.Node>>()
+        for ((parent, kids) in folderTreeChildren) {
+            projected[parent] = kids.filter { kid ->
+                CloudFolderTree.isStartupLoadingPlaceholder(kid.id) ||
+                    CloudLookFilter.isVisible(
+                        folderTreePresence.entries
+                            .firstOrNull { it.key.equals(kid.id, ignoreCase = true) }
+                            ?.value
+                            ?: CloudInteractiveListing.CloudPresenceKind.Unknown,
+                        mode
+                    )
+            }
+        }
+        return projected
+    }
+
     /** FPI1: ensure visible stacked roots have Local / Cloud / Mapped chrome before paint. */
     private fun stampFolderTreePresenceForVisibleRow(id: String) {
         if (id.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(id)) return
@@ -4202,11 +4239,13 @@ class MainViewModel @Inject constructor(
             knownCloudRootIds = knownCloudRootIds,
             treeRootName = rootName
         )
+        // LCO2: filter kids by presence before DFS so tree + contents share the same look.
+        val childrenForLook = projectFolderTreeChildrenForLook()
         val visible = if (omitWrapper) {
             // E9g: My Cloud children as sequential depth-0 stacked trees (no wrapper row).
             CloudFolderTree.projectVisibleStackedChildren(
                 browseParentId = treeRoot,
-                childrenByParent = folderTreeChildren,
+                childrenByParent = childrenForLook,
                 expandedIds = folderTreeExpanded,
                 loadedParentIds = folderTreeLoaded,
                 selectedId = selected,
@@ -4215,7 +4254,7 @@ class MainViewModel @Inject constructor(
         } else {
             CloudFolderTree.projectVisible(
                 root = CloudFolderTree.Node(treeRoot, rootName ?: "Cloud"),
-                childrenByParent = folderTreeChildren,
+                childrenByParent = childrenForLook,
                 expandedIds = folderTreeExpanded,
                 loadedParentIds = folderTreeLoaded,
                 selectedId = selected,
