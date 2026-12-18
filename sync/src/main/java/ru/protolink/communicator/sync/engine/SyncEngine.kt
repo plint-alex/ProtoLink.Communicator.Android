@@ -1057,6 +1057,10 @@ class SyncEngine(
             val removedPath = PathUtil.normalize(rm.meta.relativePath)
             // CMS1: Transferring/Pending meta without local bytes must not DeleteEntity.
             if (CloudItemSyncStatus.isAwaitingLocalBytes(rm.meta.syncPhase)) continue
+            if (remoteInMapping.any { it.entry.id == rm.meta.remoteId }) {
+                rematerializeMappedLocal(mapping, rm.meta, dirty)
+                continue
+            }
             // SAF peculiarity: ApplyRemote may have just materialized this path while File
             // snapshot still lags — do not DeleteEntity the same-pass download (Win CreateDirectory
             // is immediately visible so this guard is a no-op there).
@@ -1113,6 +1117,34 @@ class SyncEngine(
         val allIds = store.getAllRemoteIds()
         val cross = allRemote
         val changes = remoteClassifier.classify(meta, cross, allIds, dirty)
+        val confirmIds = linkedSetOf<String>()
+        for (c in changes) {
+            when (c) {
+                is RemoteChange.Removed -> if (c.meta.mappingId == mapping.id) confirmIds.add(c.meta.remoteId)
+                is RemoteChange.Added -> if (MappedHideLocalTombstones.isTombstoned(mapping.id, c.relativePath)) {
+                    confirmIds.add(c.remote.id)
+                }
+                else -> {}
+            }
+        }
+        for (row in meta) {
+            val listed = cross.any { it.mappingId == mapping.id && it.entry.id == row.remoteId }
+            if (listed && !fs.exists(mapping.localRootPath, row.relativePath)) {
+                confirmIds.add(row.remoteId)
+            }
+        }
+        val stillVisible = try {
+            SyncMappedVisibleConfirm.loadVisibleIds(remote, confirmIds)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            SyncRemoteDownload.logMaterializeFailed(
+                "ApplyRemotePhase.VisibleConfirm",
+                mapping.localRootPath,
+                mapping.cloudFolderId,
+                e.message ?: e.javaClass.simpleName
+            )
+            confirmIds
+        }
 
         var applied = 0
         for (c in changes) {
@@ -1166,7 +1198,9 @@ class SyncEngine(
                 is RemoteChange.Added -> {
                     val located = cross.find { it.entry.id == c.remote.id } ?: continue
                     if (located.mappingId != mapping.id) continue
-                    if (MappedHideLocalTombstones.isTombstoned(mapping.id, c.relativePath)) continue
+                    if (MappedHideLocalTombstones.isTombstoned(mapping.id, c.relativePath) &&
+                        c.remote.id !in stillVisible
+                    ) continue
                     try {
                         if (c.remote.isFolder) {
                             fs.createDirectory(mapping.localRootPath, c.relativePath)
@@ -1227,6 +1261,10 @@ class SyncEngine(
                 is RemoteChange.Removed -> {
                     if (c.meta.mappingId != mapping.id) continue
                     if (cross.any { it.entry.id == c.meta.remoteId }) continue
+                    if (c.meta.remoteId in stillVisible) {
+                        rematerializeMappedLocal(mapping, c.meta, dirty)
+                        continue
+                    }
                     // MSC3 wipe protect: empty/stub inventory must not delete local Agents.
                     if (AgentsRoleQueuePaths.isUnderAgentsTree(c.meta.relativePath) ||
                         AgentsRoleQueuePaths.isForcePruneProtected(c.meta.relativePath, null)
@@ -1284,7 +1322,59 @@ class SyncEngine(
                 }
             }
         }
+        rematerializeWalkListedMissingLocals(mapping, cross, stillVisible, dirty)
         return applied
+    }
+
+    private suspend fun rematerializeWalkListedMissingLocals(
+        mapping: SyncMapping,
+        cross: List<RemoteChangeClassifier.RemoteLocated>,
+        stillVisible: Set<String>,
+        dirty: MutableSet<String>
+    ) {
+        for (row in store.getAll(mapping.id)) {
+            val listed = cross.any { it.mappingId == mapping.id && it.entry.id == row.remoteId } ||
+                row.remoteId in stillVisible
+            if (!listed) continue
+            rematerializeMappedLocal(mapping, row, dirty)
+        }
+    }
+
+    private suspend fun rematerializeMappedLocal(
+        mapping: SyncMapping,
+        meta: SyncItemMeta,
+        dirty: MutableSet<String>
+    ) {
+        try {
+            if (meta.isFolder) {
+                if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
+                    fs.createDirectory(mapping.localRootPath, meta.relativePath)
+                }
+            } else if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
+                val bytes = downloadFile(meta.remoteId)
+                if (bytes == null) {
+                    store.upsert(meta.copy(syncPhase = CloudItemSyncStatus.PhaseTransferring, contentHash = ""))
+                } else {
+                    fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
+                    store.upsert(
+                        meta.copy(
+                            sizeBytes = bytes.size.toLong(),
+                            contentHash = ContentHashUtil.sha256Hex(bytes),
+                            syncPhase = CloudItemSyncStatus.PhaseSynced
+                        )
+                    )
+                }
+            }
+            dirty.add(PathUtil.normalize(meta.relativePath))
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            SyncRemoteDownload.logMaterializeFailed(
+                "ApplyRemotePhase.Rematerialize",
+                meta.relativePath,
+                meta.remoteId,
+                e.message ?: e.javaClass.simpleName
+            )
+        }
     }
 
     /**
@@ -1341,7 +1431,14 @@ class SyncEngine(
     ) {
         val path = PathUtil.normalize(located.relativePath)
         if (metaByRemoteId.containsKey(located.entry.id)) return
-        if (MappedHideLocalTombstones.isTombstoned(mapping.id, path)) return
+        if (MappedHideLocalTombstones.isTombstoned(mapping.id, path)) {
+            val visible = try {
+                SyncMappedVisibleConfirm.loadVisibleIds(remote, listOf(located.entry.id))
+            } catch (_: Exception) {
+                emptySet()
+            }
+            if (located.entry.id !in visible) return
+        }
         try {
             val upserted = if (located.entry.isFolder) {
                 fs.createDirectory(mapping.localRootPath, path)
@@ -1437,8 +1534,14 @@ class SyncEngine(
         }
         var useMetaNames = false
         if (warm) {
-            val allKnown = children.isEmpty() || children.all { metaByRemoteId.containsKey(it.id) }
-            if (allKnown) {
+            val listedIds = children.map { it.id }.toSet()
+            val metaChildOmitted = metaByRemoteId.values.any { row ->
+                row.parentRemoteId == folderId && row.remoteId !in listedIds
+            }
+            val allKnown = children.isNotEmpty() && children.all { metaByRemoteId.containsKey(it.id) }
+            // Empty listing is trusted only when meta has no kids under this folder.
+            // Omitted known kids (hide / listing miss) need IncludeValues before prune.
+            if (!metaChildOmitted && (children.isEmpty() || allKnown)) {
                 useMetaNames = true
             } else {
                 children = throttle.withPermit {

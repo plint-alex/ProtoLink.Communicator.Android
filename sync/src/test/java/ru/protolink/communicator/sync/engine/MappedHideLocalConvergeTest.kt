@@ -150,6 +150,86 @@ class MappedHideLocalConvergeTest {
         ).isTrue()
     }
 
+    @Test
+    fun reconcile_emptyRootListing_doesNotPruneCloudVisibleSiblings() = runTest {
+        val store = InMemoryMetadataStore()
+        val fs = InMemoryFileSystem()
+        val inner = InMemoryRemoteCloud()
+        seedMappedHideFixture(store, fs, inner, writeHiddenLocal = true)
+        val remote = object : RemoteCloud by inner {
+            override suspend fun listChildrenPaged(parentId: String, includeValues: Boolean) =
+                if (parentId == "cloud-root") emptyList()
+                else inner.listChildrenPaged(parentId, includeValues)
+        }
+
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+
+        assertThat(fs.exists(root, "at_fic1_leaf_files_only_test")).isTrue()
+        assertThat(fs.exists(root, "keep.txt")).isTrue()
+        assertThat(store.getAll("m1").any { it.remoteId == "parent-folder" && it.isFolder }).isTrue()
+        assertThat(fs.exists(root, "at_fic1_leaf_files_only_test/readme_test.txt")).isTrue()
+    }
+
+    @Test
+    fun reconcile_missingLocalCloudVisibleFolder_rematerializesWithoutForce() = runTest {
+        val store = InMemoryMetadataStore()
+        val fs = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        seedMappedHideFixture(store, fs, remote, writeHiddenLocal = false)
+        fs.delete(root, "at_fic1_leaf_files_only_test", true)
+        fs.delete(root, "keep.txt", false)
+        var deletes = 0
+        val wrapped = object : RemoteCloud by remote {
+            override suspend fun delete(entityId: String) {
+                deletes++
+                remote.delete(entityId)
+            }
+        }
+
+        SyncEngine(store, fs, wrapped).reconcileAll(listOf(mapping))
+
+        assertThat(fs.exists(root, "at_fic1_leaf_files_only_test")).isTrue()
+        assertThat(fs.exists(root, "keep.txt")).isTrue()
+        assertThat(deletes).isEqualTo(0)
+    }
+
+    @Test
+    fun reconcile_bindsMatchingLocalFilesThenPrunesAfterHide() = runTest {
+        val store = InMemoryMetadataStore()
+        val fs = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFolder("nest", "cloud-root", "at-mhc-hide-test")
+        remote.seedFile("prune-file", "nest", "mhc_prune_test.txt", "prune".toByteArray())
+        remote.seedFile("keep-file", "cloud-root", "keep.txt", "keep".toByteArray())
+        fs.createDirectory(root, "at-mhc-hide-test")
+        fs.writeFile(root, "at-mhc-hide-test/mhc_prune_test.txt", "prune".toByteArray())
+        fs.writeFile(root, "keep.txt", "keep".toByteArray())
+        store.upsert(SyncItemMeta("m1", "nest", "cloud-root", "at-mhc-hide-test", true, 0))
+        store.upsert(
+            SyncItemMeta(
+                mappingId = "m1",
+                remoteId = "keep-file",
+                parentRemoteId = "cloud-root",
+                relativePath = "keep.txt",
+                isFolder = false,
+                sizeBytes = 4,
+                contentHash = ContentHashUtil.sha256Hex("keep".toByteArray())
+            )
+        )
+
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+        assertThat(store.getAll("m1").any { it.remoteId == "prune-file" }).isTrue()
+
+        remote.delete("prune-file")
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+
+        assertThat(fs.exists(root, "at-mhc-hide-test/mhc_prune_test.txt")).isFalse()
+        assertThat(store.getAll("m1").none { it.remoteId == "prune-file" }).isTrue()
+        assertThat(fs.exists(root, "keep.txt")).isTrue()
+        assertThat(fs.exists(root, "at-mhc-hide-test")).isTrue()
+    }
+
     private fun seedMappedHideFixture(
         store: InMemoryMetadataStore,
         fs: InMemoryFileSystem,
