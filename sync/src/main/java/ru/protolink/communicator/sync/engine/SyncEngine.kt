@@ -739,7 +739,7 @@ class SyncEngine(
                         fs.readFile(mapping.localRootPath, a.entry.relativePath)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if (SyncMissingLocalPath.isMissing(e)) {
+                        if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                             SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
                             continue
                         }
@@ -755,7 +755,7 @@ class SyncEngine(
                                 fs.writeFile(mapping.localRootPath, a.entry.relativePath, cloud)
                             } catch (e: Exception) {
                                 if (e is CancellationException) throw e
-                                if (SyncMissingLocalPath.isMissing(e)) {
+                                if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                                     SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
                                     continue
                                 }
@@ -834,7 +834,7 @@ class SyncEngine(
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if (SyncMissingLocalPath.isMissing(e)) {
+                        if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                             SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
                             continue
                         }
@@ -953,7 +953,7 @@ class SyncEngine(
                         fs.readFile(mapping.localRootPath, a.entry.relativePath)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if (SyncMissingLocalPath.isMissing(e)) {
+                        if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                             SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
                             continue
                         }
@@ -992,7 +992,7 @@ class SyncEngine(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (SyncMissingLocalPath.isMissing(e)) {
+                if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                     SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
                     continue
                 }
@@ -1027,7 +1027,7 @@ class SyncEngine(
                     applied++
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    if (SyncMissingLocalPath.isMissing(e)) {
+                    if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                         SyncMissingLocalPath.log("ApplyLocalPhase.Updated", updatedPath, updatedPath, e)
                     } else {
                         throw e
@@ -2300,7 +2300,7 @@ class SyncEngine(
                 applied++
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (SyncMissingLocalPath.isMissing(e)) {
+                if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                     SyncMissingLocalPath.log("ApplyLocalPhase.Added", p.relativePath, p.relativePath, e)
                     continue
                 }
@@ -2514,7 +2514,7 @@ class SyncEngine(
                     fs.readFile(mapping.localRootPath, path)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    if (SyncMissingLocalPath.isMissing(e)) {
+                    if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                         SyncMissingLocalPath.log("ForcePush", path, path, e)
                         continue
                     }
@@ -2562,7 +2562,7 @@ class SyncEngine(
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    if (SyncMissingLocalPath.isMissing(e)) {
+                    if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
                         SyncMissingLocalPath.log("ForcePush", path, path, e)
                         continue
                     }

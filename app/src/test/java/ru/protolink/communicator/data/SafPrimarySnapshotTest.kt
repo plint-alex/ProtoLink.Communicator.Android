@@ -108,6 +108,23 @@ class SafPrimarySnapshotTest {
         assertThat(snap.any { !it.isFolder && it.relativePath == "notes/keep.txt" }).isTrue()
         assertThat(snap.any { it.relativePath.contains("P0-churn-task", ignoreCase = true) }).isTrue()
         assertThat(snap.any { it.relativePath.contains("Agents", ignoreCase = true) }).isTrue()
+        assertThat(snap.any { !it.isFolder && it.relativePath.endsWith("p0-churn-task/index.html") }).isTrue()
+    }
+
+    @Test
+    fun snapshot_includesFixtureFilesBesideFolders() {
+        // MSC3 installed FAIL: Cloud nest had Agents folders and zero files.
+        val root = tmp.newFolder("msc3-files-root")
+        val nest = java.io.File(root, "at-msc3-agents-test").also { it.mkdirs() }
+        java.io.File(nest, "agents/inbox/todo/p0-msc3-ask-test").mkdirs()
+        java.io.File(nest, "agents/inbox/todo/p0-msc3-ask-test/index.html").writeText("ask")
+        java.io.File(nest, "agents/docs").mkdirs()
+        java.io.File(nest, "agents/docs/msc3-docs-test.txt").writeText("docs")
+        java.io.File(nest, "sibling-keep-msc3-test.txt").writeText("sib")
+        val snap = SafPrimarySnapshot.snapshot(root, computeContentHashes = false)
+        assertThat(snap.any { !it.isFolder && it.relativePath.endsWith("index.html") }).isTrue()
+        assertThat(snap.any { !it.isFolder && it.relativePath.endsWith("msc3-docs-test.txt") }).isTrue()
+        assertThat(snap.any { !it.isFolder && it.relativePath.endsWith("sibling-keep-msc3-test.txt") }).isTrue()
     }
 
     @Test

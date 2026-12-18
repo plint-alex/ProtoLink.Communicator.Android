@@ -54,6 +54,20 @@ class SafPrimaryPathTest {
     }
 
     @Test
+    fun listChildNames_includesFilesBesideFolders() {
+        // MSC3: folder-only File.list must not hide sibling files (Os.listdir / Files.list union).
+        val root = tmp.newFolder("msc3-list-root")
+        java.io.File(root, "agents").mkdirs()
+        java.io.File(root, "sibling-keep-msc3-test.txt").writeText("keep")
+        java.io.File(java.io.File(root, "agents"), "index.html").writeText("page")
+        val names = SafPrimaryPath.listChildNames(root).map { it.lowercase() }
+        assertThat(names).contains("agents")
+        assertThat(names).contains("sibling-keep-msc3-test.txt")
+        assertThat(SafPrimaryPath.listChildNames(java.io.File(root, "agents")).map { it.lowercase() })
+            .contains("index.html")
+    }
+
+    @Test
     fun flushListing_nonPrimary_isNoOp() {
         val tree = Uri.parse("content://com.android.externalstorage.documents/tree/ABCD-EFGH%3ANotes")
         SafPrimaryPath.flushListing(RuntimeEnvironment.getApplication(), tree)

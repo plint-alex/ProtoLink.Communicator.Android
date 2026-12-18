@@ -81,30 +81,25 @@ object SafPrimaryPath {
     }
 
     /**
-     * Child names under a primary directory. Uses [File.list] first; on scoped-storage null,
-     * [Files.list] then reflective `android.system.Os.listdir` so adb mkdir fixtures still
-     * enter the SAF File merge (Win File.Exists discovery parity).
+     * Child names under a primary directory. Union [File.list], [Files.list], and
+     * reflective `android.system.Os.listdir`. Returning [File.list] alone hid MSC3
+     * fixture files when scoped storage listed folders only (Cloud stayed folders-only).
      */
     fun listChildNames(dir: File): List<String> {
-        dir.list()?.let { return it.toList() }
-        val nio = runCatching {
+        val names = linkedSetOf<String>()
+        dir.list()?.let { names.addAll(it) }
+        runCatching {
             Files.list(dir.toPath()).use { stream ->
                 stream.map { it.fileName.toString() }.collect(Collectors.toList())
             }
-        }.getOrElse { e ->
-            Log.d(TAG, "Files.list miss ${dir.absolutePath}: ${e.message}")
-            null
-        }
-        if (nio != null) return nio
-        return runCatching {
+        }.onSuccess { names.addAll(it) }
+        runCatching {
             val os = Class.forName("android.system.Os")
             val method = os.getMethod("listdir", String::class.java)
             @Suppress("UNCHECKED_CAST")
             (method.invoke(null, dir.absolutePath) as? Array<String>)?.toList().orEmpty()
-        }.getOrElse { e ->
-            Log.d(TAG, "Os.listdir miss ${dir.absolutePath}: ${e.message}")
-            emptyList()
-        }
+        }.onSuccess { names.addAll(it) }
+        return names.toList()
     }
 
     /**

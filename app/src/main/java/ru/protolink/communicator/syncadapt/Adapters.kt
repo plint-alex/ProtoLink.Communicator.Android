@@ -655,7 +655,9 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         val n = relativePath.replace('\\', '/').trim('/')
         // Win File.ReadAllBytes: primary File first. SAF listChildren×parent per Force file
         // re-starved upload after size-only snap (1.0.105 FORCE_UPLOAD_STUCK_NO_PROGRESS).
-        SafPrimaryPath.tryResolveExisting(tree, n)?.takeIf { !it.isDirectory }?.let { file ->
+        // Do not require File.exists(): scoped storage can hide adb MSC3 files that
+        // Os.listdir already named. Read first, then SAF (Win ReadAllBytes parity).
+        SafPrimaryPath.tryResolve(tree, n)?.takeIf { !it.isDirectory }?.let { file ->
             runCatching { return file.readBytes() }
         }
         val parent = PathUtil.parentOf(n)
