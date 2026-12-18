@@ -217,7 +217,7 @@ class SyncEngine(
                 skipSizeUpdates = true,
                 remoteForMapping
             )
-            store.setLastSyncUtc(mapping.id, Instant.now())
+            stampLastSyncIfSettled(mapping)
         }
         return Result(localCount, remoteCount)
     }
@@ -251,7 +251,7 @@ class SyncEngine(
                 skipSizeUpdates = false,
                 remoteInMapping = emptyList()
             )
-            store.setLastSyncUtc(mapping.id, Instant.now())
+            stampLastSyncIfSettled(mapping)
         }
         return applied
     }
@@ -636,9 +636,11 @@ class SyncEngine(
     ): SyncFolderCompleteSettle.PassResult {
         // Win ApplyLocal: reconcile → size/structure only; push → hash for same-size Updated.
         // MSC3: snapshot every mapped path (Agents queues + docs included).
+        // Size/structure snapshot. Full Sync Compare owns content hashes.
+        // Same-size local edits classify on the next ordinary Sync hash compare.
         val snap = fs.snapshot(
             mapping.localRootPath,
-            computeContentHashes = !skipSizeUpdates
+            computeContentHashes = false
         )
         val meta = store.getAll(mapping.id)
         val changes = localClassifier.classify(snap, meta)
@@ -2594,7 +2596,7 @@ class SyncEngine(
         // Win ForcePushMappingCoreAsync does not throw when the tree is folders-only — it just
         // finishes. Android-only "0 files" abort hid Sync delete residuals behind Force chrome
         // (tester 1.0.111: "Force upload processed 0 files (folders only or empty tree).").
-        store.setLastSyncUtc(mapping.id, Instant.now())
+        stampLastSyncIfSettled(mapping)
         return files
     }
 
@@ -3208,5 +3210,18 @@ class SyncEngine(
             if (AgentsRoleQueuePaths.isForcePruneProtected(path, localPaths)) continue
             store.delete(mapping.id, path)
         }
+    }
+
+    /**
+     * MSC3: LastSync means mapped local paths are in meta. Incomplete settle must not
+     * stamp while fixture/roles files stay unset.
+     */
+    private fun stampLastSyncIfSettled(mapping: SyncMapping) {
+        val snap = fs.snapshot(mapping.localRootPath, computeContentHashes = false)
+        val unset = SyncFolderCompleteSettle.countUnsetLocalPaths(
+            snap.map { it.relativePath },
+            store.getAll(mapping.id).map { it.relativePath }
+        )
+        if (unset == 0) store.setLastSyncUtc(mapping.id, Instant.now())
     }
 }

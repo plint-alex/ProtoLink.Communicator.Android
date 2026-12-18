@@ -47,14 +47,14 @@ object SafPrimarySnapshot {
         }
 
         fun addFile(childRel: String, child: File) {
+            val len = child.length()
             if (computeContentHashes) {
                 val hash = ContentHashUtil.trySha256Hex { child.readBytes() }
-                if (hash == null) return
-                val len = child.length()
-                files.add(FsEntry(childRel, false, len, hash))
+                // Hash/read can fail when File API is blind; still list the file so
+                // ApplyLocal can SAF-read and upload (MSC3 folders-only residual).
+                files.add(FsEntry(childRel, false, len, hash ?: ""))
                 rollSizeIntoAncestors(childRel, len)
             } else {
-                val len = child.length()
                 files.add(FsEntry(childRel, false, len, ""))
                 rollSizeIntoAncestors(childRel, len)
             }
@@ -72,7 +72,7 @@ object SafPrimarySnapshot {
                 val child = File(dir, rawName)
                 val childRel = if (rel.isEmpty()) nameKey else "$rel/$nameKey"
                 if (skipRelativePath?.invoke(childRel) == true) continue
-                when (SafPrimaryPath.classifyPrimaryChild(child)) {
+                when (SafPrimaryPath.classifyListedPrimaryChild(child)) {
                     SafPrimaryPath.PrimaryChildKind.Directory -> {
                         rememberFolder(childRel)
                         walk(child, childRel)

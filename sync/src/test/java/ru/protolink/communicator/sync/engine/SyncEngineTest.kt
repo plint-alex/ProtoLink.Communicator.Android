@@ -2988,8 +2988,7 @@ class SyncEngineTest {
      * Populated local tree + sparse non-empty remote: children survive full Sync and upload
      * (Win AddEntity/AddFile parity — ADR sync-simple-win-reference). Former
      * reconcile_prunesCloudAbsentLocalWhenRemoteNonEmpty asserted Android-only delete-ghost.
-     * Tip 1.0.115: Agents mailbox queues use AutoPush exclude on Sync ApplyLocal — local
-     * Agents survives but is not uploaded (sticky Syncing / Agents churn class).
+     * MSC3: mapped Agents paths upload with the rest of the local-only tree.
      */
     @Test
     fun reconcile_sparseRemote_uploadsLocalOnlyChildren() = runTest {
@@ -3009,7 +3008,7 @@ class SyncEngineTest {
         assertThat(fs.exists(root, "Agents/inbox/todo/note.txt")).isTrue()
         assertThat(remote.childrenOf("cloud-root").any { it.name.equals("tor browser", true) }).isTrue()
         assertThat(remote.childrenOf("cloud-root").any { it.name.equals("confluence", true) }).isTrue()
-        assertThat(remote.childrenOf("cloud-root").none { it.name.equals("Agents", true) }).isTrue()
+        assertThat(remote.childrenOf("cloud-root").any { it.name.equals("Agents", true) }).isTrue()
     }
 
     /** Empty remote still allows local-only upload (first map / push path). */

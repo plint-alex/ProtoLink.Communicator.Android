@@ -120,5 +120,8 @@ class SafPrimarySnapshotTest {
         assertThat(ghost.exists()).isFalse()
         assertThat(SafPrimaryPath.classifyPrimaryChild(ghost))
             .isEqualTo(SafPrimaryPath.PrimaryChildKind.Omit)
+        // Os.listdir already named the child: scoped-storage File API miss is still a File.
+        assertThat(SafPrimaryPath.classifyListedPrimaryChild(ghost))
+            .isEqualTo(SafPrimaryPath.PrimaryChildKind.File)
     }
 }

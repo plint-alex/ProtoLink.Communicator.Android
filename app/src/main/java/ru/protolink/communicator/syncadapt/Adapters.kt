@@ -434,7 +434,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             val childRel = if (rel.isEmpty()) nameKey else "$rel/$nameKey"
             if (skipRelativePath?.invoke(childRel) == true) continue
             // Win GetDirectories/GetFiles — no ghost folder stubs (blocks LocalChange.Removed).
-            when (SafPrimaryPath.classifyPrimaryChild(f)) {
+            when (SafPrimaryPath.classifyListedPrimaryChild(f)) {
                 SafPrimaryPath.PrimaryChildKind.Directory -> {
                     folderSizes.putIfAbsent(childRel, 0L)
                     mergePrimaryFileChildren(
@@ -444,16 +444,17 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                 }
                 SafPrimaryPath.PrimaryChildKind.File -> {
                     if (computeContentHashes) {
-                        val bytes = runCatching { f.readBytes() }.getOrNull() ?: continue
+                        val bytes = runCatching { f.readBytes() }.getOrNull()
+                        val len = bytes?.size?.toLong() ?: f.length()
                         files.add(
                             FsEntry(
                                 childRel,
                                 false,
-                                bytes.size.toLong(),
-                                ContentHashUtil.sha256Hex(bytes)
+                                len,
+                                bytes?.let { ContentHashUtil.sha256Hex(it) } ?: ""
                             )
                         )
-                        rollSize(childRel, bytes.size.toLong())
+                        rollSize(childRel, len)
                     } else {
                         val len = f.length()
                         files.add(FsEntry(childRel, false, len, ""))
@@ -501,7 +502,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                 if (key in seen) continue
                 seen.add(key)
                 val f = File(dir, rawName)
-                val kind = SafPrimaryPath.classifyPrimaryChild(f)
+                val kind = SafPrimaryPath.classifyListedPrimaryChild(f)
                 if (kind == SafPrimaryPath.PrimaryChildKind.Omit) continue
                 val childRel = if (parentNorm.isEmpty()) rawName else "$parentNorm/$rawName"
                 fromFile.add(
@@ -654,8 +655,8 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         val n = relativePath.replace('\\', '/').trim('/')
         // Win File.ReadAllBytes: primary File first. SAF listChildren×parent per Force file
         // re-starved upload after size-only snap (1.0.105 FORCE_UPLOAD_STUCK_NO_PROGRESS).
-        SafPrimaryPath.tryResolveExisting(tree, n)?.takeIf { it.isFile }?.let {
-            return it.readBytes()
+        SafPrimaryPath.tryResolveExisting(tree, n)?.takeIf { !it.isDirectory }?.let { file ->
+            runCatching { return file.readBytes() }
         }
         val parent = PathUtil.parentOf(n)
         val name = PathUtil.nameOf(n)

@@ -70,6 +70,17 @@ object SafPrimaryPath {
     }
 
     /**
+     * Same decision as [classifyPrimaryChild], but [Os.listdir] already named this child.
+     * Scoped-storage [File.isFile]/[File.exists] can be false for real files the SAF UI
+     * still lists (adb MSC3 fixtures). Treat that listed name as File — never a folder stub.
+     */
+    fun classifyListedPrimaryChild(child: File): PrimaryChildKind {
+        val kind = classifyPrimaryChild(child)
+        if (kind != PrimaryChildKind.Omit) return kind
+        return PrimaryChildKind.File
+    }
+
+    /**
      * Child names under a primary directory. Uses [File.list] first; on scoped-storage null,
      * [Files.list] then reflective `android.system.Os.listdir` so adb mkdir fixtures still
      * enter the SAF File merge (Win File.Exists discovery parity).
