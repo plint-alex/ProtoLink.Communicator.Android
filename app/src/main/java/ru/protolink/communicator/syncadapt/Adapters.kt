@@ -326,7 +326,26 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         // starved Syncing/Force before first Api after 1.0.105 (COLUMN_SIZE alone insufficient).
         val primaryRoot = SafPrimaryPath.tryResolveExisting(tree, "")
         if (primaryRoot != null && (primaryRoot.isDirectory || SafPrimaryPath.listChildNames(primaryRoot).isNotEmpty())) {
-            return SafPrimarySnapshot.snapshot(primaryRoot, computeContentHashes, skipRelativePath)
+            // File/Os walk can hide adb MSC3 files under scoped storage. Union SAF children
+            // (tree grant) so ApplyLocal sees fixture files, not folders-only.
+            return SafPrimarySnapshot.snapshot(
+                primaryRoot,
+                computeContentHashes,
+                skipRelativePath
+            ) { dir ->
+                val rel = dir.relativeTo(primaryRoot).invariantSeparatorsPath
+                    .takeIf { it != "." }
+                    .orEmpty()
+                SafPrimaryPath.flushListing(
+                    context, tree, rel, waitMs = SafPrimaryPath.FLUSH_WAIT_NESTED_MS
+                )
+                val parentId = if (rel.isEmpty()) {
+                    SafTreeLister.treeDocumentId(tree)
+                } else {
+                    NotesTreeBuilder.folderDocumentId(tree, rel)
+                }
+                SafTreeLister.listChildren(context, tree, parentId).map { it.name }
+            }
         }
         // Non-primary / opaque SAF trees: DocumentsContract single-pass + File merge fallback.
         val folderSizes = linkedMapOf<String, Long>()
@@ -653,10 +672,17 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
     override fun readFile(rootPath: String, relativePath: String): ByteArray {
         val tree = treeUri(rootPath)
         val n = relativePath.replace('\\', '/').trim('/')
-        // Win File.ReadAllBytes: primary File first. SAF listChildren×parent per Force file
-        // re-starved upload after size-only snap (1.0.105 FORCE_UPLOAD_STUCK_NO_PROGRESS).
-        // Do not require File.exists(): scoped storage can hide adb MSC3 files that
-        // Os.listdir already named. Read first, then SAF (Win ReadAllBytes parity).
+        // SAF tree grant first: scoped storage can hide adb MSC3 files from File.readBytes
+        // even after Os.listdir / SAF list named them. Guess the document id from the
+        // mapped relative path (listing lag). Then File, then parent listChildren.
+        if (n.isNotEmpty()) {
+            val guess = SafTreeLister.documentUri(
+                tree, NotesTreeBuilder.folderDocumentId(tree, n)
+            )
+            runCatching {
+                context.contentResolver.openInputStream(guess)?.use { return it.readBytes() }
+            }
+        }
         SafPrimaryPath.tryResolve(tree, n)?.takeIf { !it.isDirectory }?.let { file ->
             runCatching { return file.readBytes() }
         }

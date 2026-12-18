@@ -6510,8 +6510,10 @@ class MainViewModel @Inject constructor(
                     )
                 }
                 SyncFlight.runDeferringToForce {
-                    SyncEngine(metadataStore, localFs, remoteCloud)
-                        .reconcileAll(engineMappings)
+                    val engine = SyncEngine(metadataStore, localFs, remoteCloud)
+                    // MSC3: leftover fixture/Agents files upload before Walk holds the lane.
+                    runCatching { engine.pushLocalChanges(engineMappings) }
+                    engine.reconcileAll(engineMappings)
                 }
             }
             if (result == null) {

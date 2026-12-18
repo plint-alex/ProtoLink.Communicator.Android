@@ -112,6 +112,24 @@ class SafPrimarySnapshotTest {
     }
 
     @Test
+    fun snapshot_unionsExtraChildNames_whenFileWalkMissesFiles() {
+        // MSC3 installed FAIL: scoped-storage File/Os listed folders only; SAF grant still
+        // names fixture files. extraChildNames is the DocumentsContract union.
+        val root = tmp.newFolder("msc3-saf-union-root")
+        val docs = java.io.File(root, "agents/docs").also { it.mkdirs() }
+        java.io.File(docs, "msc3-docs-test.txt").writeText("docs")
+        val snap = SafPrimarySnapshot.snapshot(
+            root,
+            computeContentHashes = false,
+            extraChildNames = { dir ->
+                if (dir.canonicalFile == docs.canonicalFile) listOf("msc3-docs-test.txt")
+                else emptyList()
+            }
+        )
+        assertThat(snap.any { !it.isFolder && it.relativePath.endsWith("msc3-docs-test.txt") }).isTrue()
+    }
+
+    @Test
     fun snapshot_includesFixtureFilesBesideFolders() {
         // MSC3 installed FAIL: Cloud nest had Agents folders and zero files.
         val root = tmp.newFolder("msc3-files-root")

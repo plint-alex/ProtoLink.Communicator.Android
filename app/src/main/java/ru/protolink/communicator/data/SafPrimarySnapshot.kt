@@ -27,7 +27,8 @@ object SafPrimarySnapshot {
     fun snapshot(
         root: File,
         computeContentHashes: Boolean,
-        skipRelativePath: ((String) -> Boolean)? = null
+        skipRelativePath: ((String) -> Boolean)? = null,
+        extraChildNames: ((File) -> List<String>)? = null
     ): List<FsEntry> {
         if (!root.isDirectory && !root.exists()) return emptyList()
         val folderSizes = linkedMapOf<String, Long>()
@@ -65,7 +66,10 @@ object SafPrimarySnapshot {
                 if (skipRelativePath?.invoke(rel) == true) return
                 rememberFolder(rel)
             }
-            val names = SafPrimaryPath.listChildNames(dir)
+            val names = linkedSetOf<String>().apply {
+                addAll(SafPrimaryPath.listChildNames(dir))
+                extraChildNames?.invoke(dir)?.let { addAll(it) }
+            }
             for (rawName in names) {
                 if (rawName == "." || rawName == "..") continue
                 val nameKey = rawName.lowercase()
