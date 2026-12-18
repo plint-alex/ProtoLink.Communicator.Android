@@ -59,6 +59,7 @@ import ru.protolink.communicator.util.CloudFileTypeCue
 import ru.protolink.communicator.util.CloudFolderDelete
 import ru.protolink.communicator.util.CloudFolderRename
 import ru.protolink.communicator.util.CloudFolderTree
+import ru.protolink.communicator.util.CombinedFolderDedupe
 import ru.protolink.communicator.util.CloudInteractiveListing
 import ru.protolink.communicator.util.CloudLookFilter
 import ru.protolink.communicator.util.FolderLookMode
@@ -1462,6 +1463,7 @@ class MainViewModel @Inject constructor(
         val unioned = applyMappedLocalUnion(folderId, apiOrSoft).toMutableList()
         // QSN1 / QSL1: re-inject unmapped Notes roots (Api hydrate would otherwise drop them).
         appendUnmappedLocalRootItems(folderId, unioned)
+        coalesceCombinedListingRows(folderId, unioned)
         return unioned
     }
 
@@ -1721,10 +1723,13 @@ class MainViewModel @Inject constructor(
                         )
                     )
                 )
-                _state.update { it.copy(cloudItems = merged) }
-                applyHydratedNamesToFolderTree(merged)
-                persistCloudListingDiskAsap(folderId, merged)
-                Log.i("ProtoLinkCloud", "listing hydrate id=$folderId count=${merged.size}")
+                val painted = merged.toMutableList()
+                appendUnmappedLocalRootItems(folderId, painted)
+                coalesceCombinedListingRows(folderId, painted)
+                _state.update { it.copy(cloudItems = painted) }
+                applyHydratedNamesToFolderTree(painted)
+                persistCloudListingDiskAsap(folderId, painted)
+                Log.i("ProtoLinkCloud", "listing hydrate id=$folderId count=${painted.size}")
             }.onFailure { e ->
                 Log.w("ProtoLinkCloud", "values hydrate soft-fail id=$folderId: ${e.message}")
             }
@@ -1762,6 +1767,7 @@ class MainViewModel @Inject constructor(
             ).toMutableList()
             // QSN1: Notes roots on disk Soft Ready paint before GetEntities.
             appendUnmappedLocalRootItems(folderId, painted)
+            coalesceCombinedListingRows(folderId, painted)
             _state.update { it.copy(cloudItems = painted) }
             Log.i(
                 "ProtoLinkCloud",
@@ -1774,6 +1780,7 @@ class MainViewModel @Inject constructor(
         val soft = softReadyCloudItems(folderId).toMutableList()
         // QSN1: Notes roots on Soft Ready paint before GetEntities / status.
         appendUnmappedLocalRootItems(folderId, soft)
+        coalesceCombinedListingRows(folderId, soft)
         if (PreferOnlineUiCache.shouldClearChromeForLoad(soft.isNotEmpty())) {
             _state.update { it.copy(cloudItems = emptyList()) }
         } else {
@@ -1880,7 +1887,10 @@ class MainViewModel @Inject constructor(
         }.onFailure { e ->
             Log.w("ProtoLinkCloud", "values hydrate soft-fail id=$folderId: ${e.message}")
         }
-        return items
+        val painted = items.toMutableList()
+        appendUnmappedLocalRootItems(folderId, painted)
+        coalesceCombinedListingRows(folderId, painted)
+        return painted
     }
 
     /**
@@ -3184,8 +3194,10 @@ class MainViewModel @Inject constructor(
             val prior = folderTreeChildren.entries
                 .firstOrNull { it.key.equals(id, ignoreCase = true) }
                 ?.value
-            folderTreeChildren[id] =
+            folderTreeChildren[id] = coalesceCombinedFolderTreeKids(
+                id,
                 CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(prior, underKids)
+            )
             // Soft Ready Soft Only: do not mark Loaded — Ensure* still owns Api kids.
             folderTreeLoaded.removeAll { it.equals(id, ignoreCase = true) }
 
@@ -3254,11 +3266,14 @@ class MainViewModel @Inject constructor(
             QuickStoreLocalRootIds.isLocalBrowseId(n.id) && !priorKeys.contains(n.id.lowercase())
         }
         if (missingCloud.isEmpty() && missingLocal.isEmpty()) return
-        val merged = CloudFolderTree.mergeStackedFolderRoots(
-            prior,
-            missingLocal + missingCloud,
+        val merged = coalesceCombinedFolderTreeKids(
             root,
-            knownCloudRootIds
+            CloudFolderTree.mergeStackedFolderRoots(
+                prior,
+                missingLocal + missingCloud,
+                root,
+                knownCloudRootIds
+            )
         )
         for (n in merged) {
             folderTreeNames[n.id] = n.name
@@ -3367,7 +3382,10 @@ class MainViewModel @Inject constructor(
             folderTreeNames[n.id] = n.name
             folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
         }
-        val merged = byId.values.sortedBy { it.name.lowercase() }
+        val merged = coalesceCombinedFolderTreeKids(
+            parentId,
+            byId.values.sortedBy { it.name.lowercase() }
+        )
         folderTreeChildren.keys
             .filter { it.equals(parentId, ignoreCase = true) }
             .toList()
@@ -3565,11 +3583,14 @@ class MainViewModel @Inject constructor(
         ) {
             priorKids = priorKids.filter { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
         }
-        val folderKids = CloudFolderTree.mergeStackedFolderRoots(
-            fromItems,
-            priorKids,
+        val folderKids = coalesceCombinedFolderTreeKids(
             root,
-            knownCloudRootIds
+            CloudFolderTree.mergeStackedFolderRoots(
+                fromItems,
+                priorKids,
+                root,
+                knownCloudRootIds
+            )
         )
         if (folderKids.isEmpty()) return
         if (folderTreeLoaded.any { it.equals(root, ignoreCase = true) } &&
@@ -3775,7 +3796,7 @@ class MainViewModel @Inject constructor(
                     (folderTreeFolderCount + hubKids.size)
                         .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
             }
-            folderTreeChildren[parentId] = keptHub
+            folderTreeChildren[parentId] = coalesceCombinedFolderTreeKids(parentId, keptHub)
             folderTreeLoaded.add(parentId)
             return
         }
@@ -3892,6 +3913,7 @@ class MainViewModel @Inject constructor(
         // Runs even when cloud kids were soft-truncated at DEFAULT_MAX_FOLDERS.
         val beforeMergeCount = kept.size
         kept = applyMappedLocalUnionToFolderTreeKids(parentId, kept, cloudLeafNames)
+        kept = coalesceCombinedFolderTreeKids(parentId, kept)
         val addedLocalOnly = (kept.size - beforeMergeCount).coerceAtLeast(0)
         if (addedLocalOnly > 0) {
             folderTreeFolderCount =
@@ -10008,13 +10030,95 @@ class MainViewModel @Inject constructor(
                     .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
                     ?.value
             )
-        if (!omitWrapper) return folderKids
+        if (!omitWrapper) return coalesceCombinedFolderTreeKids(parentId, folderKids)
         val localRows = buildConfiguredLocalRootItems(folderKids.map { it.id })
-        if (localRows.isEmpty()) return folderKids
-        return CloudFolderTree.mergeAdditionalFolderRoots(
-            folderKids,
-            localRows.map { it.id to it.name }
+        val merged = if (localRows.isEmpty()) {
+            folderKids
+        } else {
+            CloudFolderTree.mergeAdditionalFolderRoots(
+                folderKids,
+                localRows.map { it.id to it.name }
+            )
+        }
+        return coalesceCombinedFolderTreeKids(parentId, merged)
+    }
+
+    /** FTD2: QSL1 Notes root whose SyncMapping CloudFolderId is already in the sibling set. */
+    private fun shouldDropMappedLocalBrowseId(id: String, presentIds: Set<String>): Boolean {
+        if (!QuickStoreLocalRootIds.isLocalRootId(id)) return false
+        val uri = tryFindLocalOnlyRootUriById(id) ?: return false
+        return notesRootAlreadyRepresentedByMapping(uri, presentIds, mappingStore.load())
+    }
+
+    private fun tryFindLocalOnlyRootUriById(id: String): String? {
+        localOnlyBrowseById.entries
+            .firstOrNull { it.key.equals(id, ignoreCase = true) }
+            ?.value
+            ?.treeUri
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        val settings = _state.value.settings
+        for (uri in QuickStoreLocalRootIds.configuredRoots(NotesRootSettings.resolveRoots(settings))) {
+            if (QuickStoreLocalRootIds.rootId(uri).equals(id, ignoreCase = true)) return uri
+        }
+        return null
+    }
+
+    private fun coalesceCombinedFolderTreeKids(
+        parentId: String,
+        kids: List<CloudFolderTree.Node>
+    ): List<CloudFolderTree.Node> {
+        if (kids.isEmpty()) return kids
+        val present = kids.mapTo(HashSet()) { it.id.lowercase() }
+        val hub = isMyCloudHubForQsn1(parentId)
+        val coalesced = CombinedFolderDedupe.coalesceCombinedFolderKids(
+            kids,
+            shouldDropMappedLocalBrowse = if (hub) {
+                { id -> shouldDropMappedLocalBrowseId(id, present) }
+            } else {
+                null
+            },
+            coalesceLocalTwinSameLeaf = !hub
         )
+        if (hub) {
+            for (n in coalesced) {
+                if (!isFolderSynced(n.id)) continue
+                folderTreePresence[n.id] = CloudInteractiveListing.CloudPresenceKind.Both
+                folderTreeUnderMap.add(n.id)
+            }
+        }
+        return coalesced
+    }
+
+    private fun coalesceCombinedListingRows(folderId: String, fresh: MutableList<CloudItem>) {
+        if (fresh.isEmpty()) return
+        val hub = isMyCloudHubForQsn1(folderId)
+        val present = fresh.mapTo(HashSet()) { it.id.lowercase() }
+        val coalesced = CombinedFolderDedupe.coalesceCombinedSiblings(
+            fresh,
+            idOf = { it.id },
+            nameOf = { it.name },
+            isFolderOf = { it.isFolder },
+            shouldDropMappedLocalBrowse = if (hub) {
+                { id -> shouldDropMappedLocalBrowseId(id, present) }
+            } else {
+                null
+            },
+            coalesceLocalTwinSameLeaf = !hub
+        )
+        if (coalesced.size != fresh.size) {
+            fresh.clear()
+            fresh.addAll(coalesced)
+        }
+        if (!hub) return
+        for (i in fresh.indices) {
+            val item = fresh[i]
+            if (!item.isFolder || !isFolderSynced(item.id)) continue
+            fresh[i] = item.copy(
+                presence = CloudInteractiveListing.CloudPresenceKind.Both,
+                underSyncMap = true
+            )
+        }
     }
 
     /**
