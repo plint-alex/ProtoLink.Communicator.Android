@@ -742,22 +742,22 @@ class SyncEngineTest {
             .isEqualTo(existingFolder)
     }
 
-    /** Force upload must not walk/upload Agents tree (Sync Walk stop; 1.0.122 FORCE sticky). */
+    /** MSC3: Force Upload covers mapped Agents paths (wipe protect is prune-only). */
     @Test
-    fun forcePush_skipsAgentsTree_uploadsMapRootOnly() = runTest {
+    fun forcePush_uploadsAgentsTree_andMapRoot() = runTest {
         val (store, fs, remote) = harness()
         fs.writeFile(root, "plant-test.txt", "ok".toByteArray())
         fs.createDirectory(root, "Agents")
         fs.writeFile(root, "Agents/roles/todo/x.txt", "churn".toByteArray())
         val count = SyncEngine(store, fs, remote).forcePushMapping(mapping)
-        assertThat(count).isEqualTo(1)
+        assertThat(count).isAtLeast(2)
         assertThat(remote.childrenOf("cloud-root").any {
             it.name.equals("plant-test.txt", ignoreCase = true)
         }).isTrue()
-        assertThat(remote.childrenOf("cloud-root").none {
+        assertThat(remote.childrenOf("cloud-root").any {
             it.isFolder && it.name.equals("Agents", ignoreCase = true)
         }).isTrue()
-        assertThat(store.getAll("m1").none {
+        assertThat(store.getAll("m1").any {
             AgentsRoleQueuePaths.isUnderAgentsTree(it.relativePath)
         }).isTrue()
     }
@@ -880,32 +880,37 @@ class SyncEngineTest {
     }
 
     @Test
-    fun shouldSkipLocalPush_matchesAgentsQueues_notDocs() {
-        // Win SyncAutopushAgentsChurnTests — AutoPush exclude class (1.0.118).
+    fun shouldSkipLocalPush_isFalse_forMappedAgentsPaths() {
+        // MSC3: upload skip is off; prune-protect stays True.
         assertThat(
             AgentsRoleQueuePaths.shouldSkipLocalPush(
                 "Protolink.ru/Agents/roles/frontend-developer/todo/P0-x/index.html"
             )
-        ).isTrue()
-        assertThat(AgentsRoleQueuePaths.shouldSkipLocalPush("Protolink.ru/Agents")).isTrue()
+        ).isFalse()
+        assertThat(AgentsRoleQueuePaths.shouldSkipLocalPush("Protolink.ru/Agents")).isFalse()
         assertThat(
             AgentsRoleQueuePaths.shouldSkipLocalPush(
                 "Protolink.ru/Agents/inbox/todo/ask/index.html"
             )
-        ).isTrue()
+        ).isFalse()
         assertThat(AgentsRoleQueuePaths.shouldSkipLocalPush("notes/keep.txt")).isFalse()
         assertThat(
             AgentsRoleQueuePaths.shouldSkipLocalPush("Protolink.ru/Agents/docs/ops/index.html")
         ).isFalse()
+        assertThat(
+            AgentsRoleQueuePaths.isForcePruneProtected(
+                "Protolink.ru/Agents/roles/frontend-developer/todo/P0-x/index.html",
+                null
+            )
+        ).isTrue()
     }
 
     @Test
-    fun pushLocal_agentsQueueChurn_doesNotUpload_andStampsLastSync() = runTest {
-        // Win SyncAutopushAgentsChurnTests.PushLocal_AgentsQueueChurn_DoesNotUpload_AndStampsLastSync
+    fun pushLocal_agentsQueueChurn_uploads_andStampsLastSync() = runTest {
+        // MSC3: AutoPush uploads mapped Agents queue paths and still stamps LastSync.
         val (store, fs, remote) = harness()
         fs.createDirectory(root, "notes")
         fs.writeFile(root, "notes/keep.txt", "stable-keep".toByteArray())
-        // Agents at map root (same skip class as Protolink.ru/Agents/…).
         val agentsTask = "Agents/roles/frontend-developer/todo/P0-churn-task/index.html"
         fs.createDirectory(root, PathUtil.parentOf(agentsTask))
         fs.writeFile(root, agentsTask, "agents-v1".toByteArray())
@@ -932,17 +937,18 @@ class SyncEngineTest {
             )
         )
 
-        repeat(3) { i ->
-            fs.writeFile(root, agentsTask, "agents-v${i + 2}".toByteArray())
-            val applied = SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
-            assertThat(applied).isEqualTo(0)
-            assertThat(
-                remote.childrenOf("cloud-root").none {
-                    it.name.contains("P0-churn-task", ignoreCase = true) ||
-                        it.name.equals("Agents", ignoreCase = true)
-                }
-            ).isTrue()
-        }
+        fs.writeFile(root, agentsTask, "agents-v2".toByteArray())
+        val applied = SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
+        assertThat(applied).isGreaterThan(0)
+        assertThat(
+            remote.childrenOf("cloud-root").any {
+                it.name.equals("Agents", ignoreCase = true)
+            }
+        ).isTrue()
+        assertThat(store.getAll("m1").map { PathUtil.normalize(it.relativePath) })
+            .contains(PathUtil.normalize(agentsTask))
+        fs.writeFile(root, agentsTask, "agents-v3".toByteArray())
+        SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
         assertThat(store.getLastSyncUtc("m1")).isNotNull()
     }
 
@@ -998,8 +1004,7 @@ class SyncEngineTest {
 
     @Test
     fun reconcile_agentsQueueChurn_stillDownloadsApiOnly_andDeletesLocalRemoved() = runTest {
-        // Tip 1.0.115+: sticky Syncing after 1.0.114 — Agents exclude on Sync
-        // Walk/ApplyRemote/ApplyLocal so Api-only download + local-delete converge.
+        // MSC3: ordinary Sync lists/uploads Agents; Api-only download + local-delete still converge.
         val (store, fs, remote) = harness()
         val keepBytes = "stable-keep".toByteArray()
         val dlBytes = "api-only-download".toByteArray()
@@ -1019,7 +1024,7 @@ class SyncEngineTest {
             "agents-cloud-v1".toByteArray()
         )
         fs.writeFile(root, "keep.txt", keepBytes)
-        // Local Agents present (must not be wiped when Walk skips Agents BFS).
+        // Local Agents present (wipe protect: empty/stub inventory must not delete).
         val agentsLocal = "Agents/roles/frontend-developer/todo/P0-churn-shell/index.html"
         fs.createDirectory(root, PathUtil.parentOf(agentsLocal))
         fs.writeFile(root, agentsLocal, "agents-local".toByteArray())
@@ -1079,8 +1084,7 @@ class SyncEngineTest {
 
     @Test
     fun reconcile_warmAgentsDocsMeta_doesNotFalseRemove_stillDownloadsAndDeletes() = runTest {
-        // Tip 1.0.116 live shape (1.0.115 FAIL): Walk stops at Agents; warm meta under
-        // Agents/docs/** is NOT queue-protected — must not SAF-delete before Api-only Added.
+        // MSC3: ordinary Walk lists Agents/docs; wipe protect must not SAF-delete warm docs.
         val (store, fs, remote) = harness()
         val keepBytes = "stable-keep".toByteArray()
         val dlBytes = "api-only-download-116".toByteArray()
@@ -1089,7 +1093,7 @@ class SyncEngineTest {
         remote.seedFile("dl-f", "cloud-root", "at-sync-threeway-download-test", dlBytes)
         remote.seedFolder("del-f", "cloud-root", "at-sync-threeway-delete-test")
         remote.seedFolder("agents-root", "cloud-root", "Agents")
-        // Cloud also has docs (Walk will not descend; meta is warm from prior full walk).
+        // Cloud also has docs; ordinary Walk now descends (MSC3).
         remote.seedFolder("agents-docs", "agents-root", "docs")
         remote.seedFolder("agents-ops", "agents-docs", "ops")
         remote.seedFile("agents-ops-idx", "agents-ops", "index.html", docsBytes)

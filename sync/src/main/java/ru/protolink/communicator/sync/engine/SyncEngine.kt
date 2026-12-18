@@ -208,16 +208,14 @@ class SyncEngine(
             // CMS1 + MSR1: Transferring / sticky Failed meta still need getFile (Win Materialize parity).
             materializeTransferringFiles(mapping)
             val remoteForMapping = enrichedRemote.filter { it.mappingId == mapping.id }
-            // Sync Walk stops at Agents folder — ApplyLocal must skip the whole Agents tree
-            // (not only queues) or Agents/docs looks local-Added and re-uploads forever
-            // (companion to ApplyRemote isUnderAgentsTree Removed protect; 1.0.115 FAIL).
+            // MSC3: ordinary Sync uploads every mapped path including Agents queues + docs.
+            // Wipe protect stays on ApplyRemote.Removed (isUnderAgentsTree / isForcePruneProtected).
             // SFC1: bounded multi-pass settle-to-Both (missing-parent / listing-fail unlock).
             localCount += applyLocalUntilSettled(
                 mapping,
                 dirty,
                 skipSizeUpdates = true,
-                remoteForMapping,
-                excludeEntireAgentsTree = true
+                remoteForMapping
             )
             store.setLastSyncUtc(mapping.id, Instant.now())
         }
@@ -245,15 +243,13 @@ class SyncEngine(
         for (mapping in ready) {
             coroutineContext.ensureActive()
             val dirty = mutableSetOf<String>()
-            // Win PushLocalChanges: excludeAgentsQueues so Autopush settles under mapped
-            // MyNotesFolder while AgentTeam rewrites task HTML (1.0.118 churn class).
+            // MSC3: AutoPush uploads every mapped path including Agents queue churn.
             // SFC1: bounded multi-pass so nested Adds settle without Force.
             applied += applyLocalUntilSettled(
                 mapping,
                 dirty,
                 skipSizeUpdates = false,
-                remoteInMapping = emptyList(),
-                excludeAgentsQueues = true
+                remoteInMapping = emptyList()
             )
             store.setLastSyncUtc(mapping.id, Instant.now())
         }
@@ -290,8 +286,6 @@ class SyncEngine(
             coroutineContext.ensureActive()
             if (meta.isFolder) continue
             val path = PathUtil.normalize(meta.relativePath)
-            // Sync Walk stops at Agents — skip getFile for any Agents path (queues + docs).
-            if (AgentsRoleQueuePaths.isUnderAgentsTree(path)) continue
             val located = remoteById[meta.remoteId] ?: continue
             if (located.mappingId != mapping.id) continue
             if (PathUtil.normalize(located.relativePath) != path) continue
@@ -617,9 +611,7 @@ class SyncEngine(
         mapping: SyncMapping,
         dirty: MutableSet<String>,
         skipSizeUpdates: Boolean,
-        remoteInMapping: List<RemoteChangeClassifier.RemoteLocated> = emptyList(),
-        excludeAgentsQueues: Boolean = false,
-        excludeEntireAgentsTree: Boolean = false
+        remoteInMapping: List<RemoteChangeClassifier.RemoteLocated> = emptyList()
     ): Int {
         var totalApplied = 0
         for (pass in 0 until SyncFolderCompleteSettle.MaxLocalSettlePasses) {
@@ -628,9 +620,7 @@ class SyncEngine(
                 mapping,
                 dirty,
                 skipSizeUpdates,
-                remoteInMapping,
-                excludeAgentsQueues,
-                excludeEntireAgentsTree
+                remoteInMapping
             )
             totalApplied += last.applied
             if (!SyncFolderCompleteSettle.shouldRunAnotherPass(pass + 1, last)) break
@@ -642,32 +632,15 @@ class SyncEngine(
         mapping: SyncMapping,
         dirty: MutableSet<String>,
         skipSizeUpdates: Boolean,
-        remoteInMapping: List<RemoteChangeClassifier.RemoteLocated> = emptyList(),
-        excludeAgentsQueues: Boolean = false,
-        excludeEntireAgentsTree: Boolean = false
+        remoteInMapping: List<RemoteChangeClassifier.RemoteLocated> = emptyList()
     ): SyncFolderCompleteSettle.PassResult {
         // Win ApplyLocal: reconcile → size/structure only; push → hash for same-size Updated.
-        // AutoPush: queue-only skip (Win 1.0.118). Sync+Walk Agents stop: whole Agents tree.
-        val skipPath: ((String) -> Boolean)? = when {
-            excludeEntireAgentsTree -> AgentsRoleQueuePaths::isUnderAgentsTree
-            excludeAgentsQueues -> AgentsRoleQueuePaths::shouldSkipLocalPush
-            else -> null
-        }
+        // MSC3: snapshot every mapped path (Agents queues + docs included).
         val snap = fs.snapshot(
             mapping.localRootPath,
-            computeContentHashes = !skipSizeUpdates,
-            skipRelativePath = skipPath
+            computeContentHashes = !skipSizeUpdates
         )
-        // Pair snap+meta filters so skipped Agents paths do not classify as Removed.
-        val meta = store.getAll(mapping.id).let { all ->
-            when {
-                excludeEntireAgentsTree ->
-                    all.filter { !AgentsRoleQueuePaths.isUnderAgentsTree(it.relativePath) }
-                excludeAgentsQueues ->
-                    all.filter { !AgentsRoleQueuePaths.shouldSkipLocalPush(it.relativePath) }
-                else -> all
-            }
-        }
+        val meta = store.getAll(mapping.id)
         val changes = localClassifier.classify(snap, meta)
         var applied = 0
         var retriableSkips = 0
@@ -1117,15 +1090,7 @@ class SyncEngine(
         }
 
         // SFC1: unset local paths after this pass (LocalOnly candidates for UAM1 honesty).
-        val metaAfter = store.getAll(mapping.id).let { all ->
-            when {
-                excludeEntireAgentsTree ->
-                    all.filter { !AgentsRoleQueuePaths.isUnderAgentsTree(it.relativePath) }
-                excludeAgentsQueues ->
-                    all.filter { !AgentsRoleQueuePaths.shouldSkipLocalPush(it.relativePath) }
-                else -> all
-            }
-        }
+        val metaAfter = store.getAll(mapping.id)
         val remainingUnset = SyncFolderCompleteSettle.countUnsetLocalPaths(
             snap.map { it.relativePath },
             metaAfter.map { it.relativePath }
@@ -1197,17 +1162,6 @@ class SyncEngine(
                 is RemoteChange.Added -> {
                     val located = cross.find { it.entry.id == c.remote.id } ?: continue
                     if (located.mappingId != mapping.id) continue
-                    // Walk stops at Agents — skip materialize under whole Agents tree so
-                    // Api-only fixtures at map root reach LastSync (1.0.115 DOWNLOAD residual).
-                    if (AgentsRoleQueuePaths.isUnderAgentsTree(c.relativePath)) {
-                        SyncRemoteDownload.logMaterializeFailed(
-                            "ApplyRemotePhase.AgentsTreeSkip",
-                            c.relativePath,
-                            c.remote.id,
-                            "skip Sync materialize under Agents tree"
-                        )
-                        continue
-                    }
                     try {
                         if (c.remote.isFolder) {
                             fs.createDirectory(mapping.localRootPath, c.relativePath)
@@ -1268,8 +1222,7 @@ class SyncEngine(
                 is RemoteChange.Removed -> {
                     if (c.meta.mappingId != mapping.id) continue
                     if (cross.any { it.entry.id == c.meta.remoteId }) continue
-                    // Walk stops BFS at Agents folder — queue protect alone left Agents/docs/**
-                    // warm meta as false Removed → SAF delete storm before Added (1.0.115 FAIL).
+                    // MSC3 wipe protect: empty/stub inventory must not delete local Agents.
                     if (AgentsRoleQueuePaths.isUnderAgentsTree(c.meta.relativePath) ||
                         AgentsRoleQueuePaths.isForcePruneProtected(c.meta.relativePath, null)
                     ) {
@@ -1371,7 +1324,6 @@ class SyncEngine(
         progressiveDirty: MutableSet<String>?
     ) {
         val path = PathUtil.normalize(located.relativePath)
-        if (AgentsRoleQueuePaths.isUnderAgentsTree(path)) return
         if (metaByRemoteId.containsKey(located.entry.id)) return
         try {
             val upserted = if (located.entry.isFolder) {
@@ -1463,21 +1415,14 @@ class SyncEngine(
         // Warm reconcile: structure-only first; if every child is already in meta, reuse
         // RelativePath names. Any unknown child → one IncludeValues re-list for that folder.
         val warm = metaByRemoteId.isNotEmpty()
-        // Agents queue parents: never IncludeValues re-list (AgentTeam churn → unknown kids
-        // forever). Same exclude class as AutoPush/Force; live 1.0.114 sticky Syncing.
-        val agentsParent = relativeParent.isNotEmpty() &&
-            AgentsRoleQueuePaths.matchesOpenQueueOrAgentsRolesAncestor(relativeParent)
         var children = throttle.withPermit {
             remote.listChildrenPaged(folderId, includeValues = !warm)
         }
         var useMetaNames = false
         if (warm) {
             val allKnown = children.isEmpty() || children.all { metaByRemoteId.containsKey(it.id) }
-            if (allKnown || agentsParent) {
+            if (allKnown) {
                 useMetaNames = true
-                if (agentsParent && !allKnown) {
-                    children = children.filter { metaByRemoteId.containsKey(it.id) }
-                }
             } else {
                 children = throttle.withPermit {
                     remote.listChildrenPaged(folderId, includeValues = true)
@@ -1619,16 +1564,11 @@ class SyncEngine(
                     relativePath = rel
                 )
                 out.add(located)
-                if (progressiveMaterialize &&
-                    !metaByRemoteId.containsKey(child.id) &&
-                    !AgentsRoleQueuePaths.isUnderAgentsTree(rel)
-                ) {
+                if (progressiveMaterialize && !metaByRemoteId.containsKey(child.id)) {
                     progressive.add(located)
                 }
-                if (child.isFolder &&
-                    !AgentsRoleQueuePaths.matchesOpenQueueOrAgentsRolesAncestor(rel)
-                ) {
-                    // Do not BFS under Agents role/mailbox queues (Force open-queue stop class).
+                if (child.isFolder) {
+                    // MSC3: ordinary Sync Walk lists Agents children so leftover can reach Both.
                     subfolders.add(child.id to rel)
                 }
             }
@@ -2460,11 +2400,8 @@ class SyncEngine(
         // Size/structure first; hash each file at upload (readFile). Win SnapshotFs hashes via
         // fast File IO — SAF openInputStream×whole MyNotesFolder before first Api was the
         // FORCE_UPLOAD_STUCK_NO_PROGRESS residual (same decision table, SAF cost model only).
-        // Skip whole Agents tree (Sync Walk stop / AutoPush churn class) so Force upload
-        // cannot sticky-walk Agents on SAF while delete-plant fixture sits at map root
-        // (1.0.122 FORCE_UPLOAD_STUCK on c01a45a2).
+        // MSC3: Force Upload covers every mapped path including Agents.
         val snap = fs.snapshot(mapping.localRootPath, computeContentHashes = false)
-            .filter { !AgentsRoleQueuePaths.isUnderAgentsTree(PathUtil.normalize(it.relativePath)) }
             .sortedWith(compareBy({ it.relativePath.count { c -> c == '/' } }, { if (it.isFolder) 0 else 1 }))
         if (snap.isEmpty()) {
             throw SyncException(

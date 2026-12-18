@@ -1,15 +1,10 @@
 package ru.protolink.communicator.sync.engine
 
 /**
- * Force/Sync must not thrash AgentTeam role queues or mailbox queues when MyNotesFolder maps over
- * `Protolink.ru/Agents` (ops/agents-queue-cloud-map · NFR-SYNC-1 · ADR inbox-outbox-todo-done-only).
- *
- * Live 1.0.77 FORCE_MID_INVENTORY: open-queue shell skip cleared wave16 stall, but Force still
- * BFS-listed every `done/<taskShell>` (+ evidence trees) → waves 17–70 / frontier hundreds past
- * 15m. Force also skips `done` task shells (same shape); local done content stays prune-protected.
- *
- * Incident 2026-11-21: role-only exclude left `Agents/inbox` wipeable — mailbox queues are the
- * same Force class as role queues.
+ * MSC3 (2026-12-18): mapped Sync / AutoPush / Force Upload upload every local path
+ * including Agents roles descendants and inbox/outbox. Upload skip is not a lasting rule.
+ * Force-prune wipe protect stays: empty/stub inventory must not delete local Agents.
+ * Force Download may still skip mkdir of task/ask shells (throughput).
  *
  * Incident 2026-12-04: Soft Ready / empty stub inventory wiped AgentsRoot — Force prune protects
  * the entire Agents tree (isUnderAgentsTree), and the whole roles tree matches Win.
@@ -66,12 +61,11 @@ object AgentsRoleQueuePaths {
     }
 
     /**
-     * AutoPush must not upload AgentTeam queue churn under a mapped MyNotesFolder
-     * (Win 1.0.118: continuous Uploading… + LastSync missing while roles/inbox rewrite).
-     * Same path class as Force prune protection.
+     * MSC3: ordinary Sync / AutoPush / Force Upload do not skip mapped paths.
+     * Matcher kept so tests and leftover callers can assert upload-skip is off.
      */
-    fun shouldSkipLocalPush(relativePath: String): Boolean =
-        matchesOpenQueueOrAgentsRolesAncestor(relativePath)
+    @Suppress("UNUSED_PARAMETER")
+    fun shouldSkipLocalPush(relativePath: String): Boolean = false
 
     /**
      * Skip mkdir-only Force materialize for task/ask shells under role or mailbox queues

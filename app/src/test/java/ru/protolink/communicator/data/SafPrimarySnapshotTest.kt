@@ -90,8 +90,8 @@ class SafPrimarySnapshotTest {
     }
 
     @Test
-    fun snapshot_skipRelativePath_omitsAgentsQueues_keepsSibling() {
-        // Win SnapshotFs(skipRelativePath: ShouldSkipLocalPush) — AutoPush hash budget.
+    fun snapshot_includesAgentsQueues_andSibling() {
+        // MSC3: mapped snapshot lists Agents queue paths (upload skip is off).
         val root = tmp.newFolder("skip-root")
         java.io.File(root, "notes").also { it.mkdirs() }
         java.io.File(root, "notes/keep.txt").writeText("stable-keep")
@@ -103,12 +103,11 @@ class SafPrimarySnapshotTest {
 
         val snap = SafPrimarySnapshot.snapshot(
             root,
-            computeContentHashes = true,
-            skipRelativePath = ru.protolink.communicator.sync.engine.AgentsRoleQueuePaths::shouldSkipLocalPush
+            computeContentHashes = true
         )
         assertThat(snap.any { !it.isFolder && it.relativePath == "notes/keep.txt" }).isTrue()
-        assertThat(snap.any { it.relativePath.contains("P0-churn-task") }).isFalse()
-        assertThat(snap.any { it.relativePath.contains("Agents", ignoreCase = true) }).isFalse()
+        assertThat(snap.any { it.relativePath.contains("P0-churn-task", ignoreCase = true) }).isTrue()
+        assertThat(snap.any { it.relativePath.contains("Agents", ignoreCase = true) }).isTrue()
     }
 
     @Test
