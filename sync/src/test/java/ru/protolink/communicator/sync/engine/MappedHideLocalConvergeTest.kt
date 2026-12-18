@@ -194,6 +194,46 @@ class MappedHideLocalConvergeTest {
     }
 
     @Test
+    fun reconcile_hidePrune_doesNotWaitForSiblingMappingWalk() = runTest {
+        val store = InMemoryMetadataStore()
+        val fs = InMemoryFileSystem()
+        val inner = InMemoryRemoteCloud()
+        seedMappedHideFixture(store, fs, inner, writeHiddenLocal = true)
+        inner.delete("hidden-file")
+        inner.seedFolder("plru-root", "user", "Protolink.ru")
+        inner.seedFile("sib-file", "plru-root", "keep-sib.txt", "sib".toByteArray())
+        val siblingRoot = "/local/plru"
+        fs.writeFile(siblingRoot, "keep-sib.txt", "sib".toByteArray())
+        store.upsert(
+            SyncItemMeta(
+                mappingId = "m2",
+                remoteId = "sib-file",
+                parentRemoteId = "plru-root",
+                relativePath = "keep-sib.txt",
+                isFolder = false,
+                sizeBytes = 3,
+                contentHash = ContentHashUtil.sha256Hex("sib".toByteArray())
+            )
+        )
+        val sibling = SyncMapping("m2", "plru-root", siblingRoot, "Protolink.ru")
+        val remote = object : RemoteCloud by inner {
+            override suspend fun listChildrenPaged(parentId: String, includeValues: Boolean) =
+                if (parentId == "plru-root") {
+                    assertThat(fs.exists(root, "at_fic1_leaf_files_only_test/readme_test.txt")).isFalse()
+                    assertThat(store.getAll("m1").none { it.remoteId == "hidden-file" }).isTrue()
+                    inner.listChildrenPaged(parentId, includeValues)
+                } else {
+                    inner.listChildrenPaged(parentId, includeValues)
+                }
+        }
+
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping, sibling))
+
+        assertThat(fs.exists(root, "keep.txt")).isTrue()
+        assertThat(fs.exists(root, "at_fic1_leaf_files_only_test")).isTrue()
+    }
+
+    @Test
     fun reconcile_bindsMatchingLocalFilesThenPrunesAfterHide() = runTest {
         val store = InMemoryMetadataStore()
         val fs = InMemoryFileSystem()

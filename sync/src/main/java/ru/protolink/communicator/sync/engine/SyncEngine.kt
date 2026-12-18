@@ -177,6 +177,9 @@ class SyncEngine(
         for (mapping in mappings) {
             coroutineContext.ensureActive()
             walkRemote(mapping, "", remoteLocated, progressiveDirty = progressiveDirty)
+            // AT-MHC: prune hidden omitted CloudFiles after this mapping walk so a sibling
+            // map walk cannot delay leftover local files.
+            SyncMappedHidePrune.pruneOmittedHiddenAfterWalk(store, fs, remote, mapping, remoteLocated)
         }
 
         val byId = mappings.associateBy { it.id }
@@ -1265,38 +1268,8 @@ class SyncEngine(
                         rematerializeMappedLocal(mapping, c.meta, dirty)
                         continue
                     }
-                    // MSC3 wipe protect: empty/stub inventory must not delete local Agents.
-                    if (AgentsRoleQueuePaths.isUnderAgentsTree(c.meta.relativePath) ||
-                        AgentsRoleQueuePaths.isForcePruneProtected(c.meta.relativePath, null)
-                    ) {
-                        continue
-                    }
-                    try {
-                        if (fs.exists(mapping.localRootPath, c.meta.relativePath)) {
-                            fs.delete(mapping.localRootPath, c.meta.relativePath, c.meta.isFolder)
-                        }
-                        if (fs.exists(mapping.localRootPath, c.meta.relativePath)) {
-                            // Keep meta so AutoPush cannot treat leftover disk as Local Added.
-                            SyncRemoteDownload.logMaterializeFailed(
-                                "ApplyRemotePhase.Removed",
-                                c.meta.relativePath,
-                                c.meta.remoteId,
-                                "local path still present after prune"
-                            )
-                            continue
-                        }
-                        MappedHideLocalTombstones.remember(mapping.id, c.meta.relativePath)
-                        store.delete(mapping.id, c.meta.relativePath)
+                    if (SyncMappedHidePrune.tryDeleteLocalAndDropMeta(store, fs, mapping, c.meta)) {
                         applied++
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        // NFR-SYNC-1: one gone/locked path must not abort cloud-delete converge.
-                        SyncRemoteDownload.logMaterializeFailed(
-                            "ApplyRemotePhase.Removed",
-                            c.meta.relativePath,
-                            c.meta.remoteId,
-                            e.message ?: e.javaClass.simpleName
-                        )
                     }
                 }
                 is RemoteChange.Updated -> {
