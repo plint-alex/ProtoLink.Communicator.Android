@@ -698,6 +698,8 @@ class SyncEngine(
         for (a in adds) {
             coroutineContext.ensureActive()
             val path = PathUtil.normalize(a.entry.relativePath)
+            // AT-MHC-2: leftover disk after mapped CloudFile hide must not AddEntity.
+            if (MappedHideLocalTombstones.isTombstoned(mapping.id, path)) continue
             val existingRemote = remoteByPath[path]
             // PreferExisting/path matched a sibling, but meta already maps that RemoteId
             // elsewhere — refuse create (null-and-fallthrough minted same-name siblings).
@@ -1162,6 +1164,7 @@ class SyncEngine(
                 is RemoteChange.Added -> {
                     val located = cross.find { it.entry.id == c.remote.id } ?: continue
                     if (located.mappingId != mapping.id) continue
+                    if (MappedHideLocalTombstones.isTombstoned(mapping.id, c.relativePath)) continue
                     try {
                         if (c.remote.isFolder) {
                             fs.createDirectory(mapping.localRootPath, c.relativePath)
@@ -1232,6 +1235,17 @@ class SyncEngine(
                         if (fs.exists(mapping.localRootPath, c.meta.relativePath)) {
                             fs.delete(mapping.localRootPath, c.meta.relativePath, c.meta.isFolder)
                         }
+                        if (fs.exists(mapping.localRootPath, c.meta.relativePath)) {
+                            // Keep meta so AutoPush cannot treat leftover disk as Local Added.
+                            SyncRemoteDownload.logMaterializeFailed(
+                                "ApplyRemotePhase.Removed",
+                                c.meta.relativePath,
+                                c.meta.remoteId,
+                                "local path still present after prune"
+                            )
+                            continue
+                        }
+                        MappedHideLocalTombstones.remember(mapping.id, c.meta.relativePath)
                         store.delete(mapping.id, c.meta.relativePath)
                         applied++
                     } catch (e: Exception) {
@@ -1325,6 +1339,7 @@ class SyncEngine(
     ) {
         val path = PathUtil.normalize(located.relativePath)
         if (metaByRemoteId.containsKey(located.entry.id)) return
+        if (MappedHideLocalTombstones.isTombstoned(mapping.id, path)) return
         try {
             val upserted = if (located.entry.isFolder) {
                 fs.createDirectory(mapping.localRootPath, path)
