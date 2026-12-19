@@ -141,6 +141,50 @@ class CloudLookFilterTest {
     }
 
     @Test
+    fun cloudLook_cloudGuidLocalOnlyStamp_keepsMappedKids() {
+        assertThat(
+            CloudLookFilter.resolveMappedLookPresence(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                cloudInventoryId = true
+            )
+        ).isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
+        assertThat(
+            CloudLookFilter.resolveMappedLookPresence(
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                cloudInventoryId = false
+            )
+        ).isEqualTo(CloudInteractiveListing.CloudPresenceKind.LocalOnly)
+        data class LookRow(
+            val name: String,
+            val presence: CloudInteractiveListing.CloudPresenceKind,
+            val cloudId: Boolean
+        )
+        val items = listOf(
+            LookRow("at_fic1_leaf", CloudInteractiveListing.CloudPresenceKind.LocalOnly, true),
+            LookRow("at_ftd2_localonly", CloudInteractiveListing.CloudPresenceKind.LocalOnly, false)
+        )
+        val cloud = CloudLookFilter.projectItems(items, FolderLookMode.Cloud) {
+            CloudLookFilter.resolveMappedLookPresence(
+                it.presence,
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                it.cloudId
+            )
+        }
+        assertThat(cloud).hasSize(1)
+        assertThat(cloud[0].name).isEqualTo("at_fic1_leaf")
+        val local = CloudLookFilter.projectItems(items, FolderLookMode.Local) {
+            CloudLookFilter.resolveMappedLookPresence(
+                it.presence,
+                CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                it.cloudId
+            )
+        }
+        assertThat(local).hasSize(2)
+    }
+
+    @Test
     fun cold_start_default_is_Combined() {
         assertThat(FolderLookMode.Combined).isNotEqualTo(FolderLookMode.Local)
         assertThat(FolderLookMode.entries.first { it == FolderLookMode.Combined })

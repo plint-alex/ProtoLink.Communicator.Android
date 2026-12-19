@@ -1909,7 +1909,10 @@ class MainViewModel @Inject constructor(
         val tree = folderTreePresence.entries
             .firstOrNull { it.key.equals(item.id, ignoreCase = true) }
             ?.value
-        return CloudLookFilter.resolveLookPresence(item.presence, tree)
+        val cloudInventoryId = item.id.isNotBlank() &&
+            !CloudInteractiveListing.isProvisionalLocalId(item.id) &&
+            !QuickStoreLocalRootIds.isLocalBrowseId(item.id)
+        return CloudLookFilter.resolveMappedLookPresence(item.presence, tree, cloudInventoryId)
     }
 
     private fun applyCloudListingItems(items: List<CloudItem>, statusAfterLoad: String?) {
@@ -2294,7 +2297,7 @@ class MainViewModel @Inject constructor(
                         "ProtoLinkCloud",
                         "listing Soft Ready after fail id=$folderId count=${soft.size}: ${e.message}"
                     )
-                    applyCloudListingItems(soft, statusAfterLoad)
+                    applyCloudListingItems(applyMappedLocalUnion(folderId, soft), statusAfterLoad)
                     refreshFolderTree()
                     hydrateCloudListingAsync(folderId, loadGen, lightItems = soft)
                     return@launch
@@ -2318,7 +2321,7 @@ class MainViewModel @Inject constructor(
                         "ProtoLinkCloud",
                         "listing disk paint after fail id=$folderId count=${painted.size}: ${e.message}"
                     )
-                    applyCloudListingItems(painted, null)
+                    applyCloudListingItems(applyMappedLocalUnion(folderId, painted), null)
                     _state.update { cur ->
                         val proposed = ShareSheetStrings.offlineBanner(uiLang())
                         val status = ForceStatusGuard.statusOrNull(
@@ -4201,10 +4204,18 @@ class MainViewModel @Inject constructor(
             projected[parent] = kids.filter { kid ->
                 CloudFolderTree.isStartupLoadingPlaceholder(kid.id) ||
                     CloudLookFilter.isVisible(
-                        folderTreePresence.entries
-                            .firstOrNull { it.key.equals(kid.id, ignoreCase = true) }
-                            ?.value
-                            ?: CloudInteractiveListing.CloudPresenceKind.Unknown,
+                        CloudLookFilter.resolveMappedLookPresence(
+                            folderTreePresence.entries
+                                .firstOrNull { it.key.equals(kid.id, ignoreCase = true) }
+                                ?.value
+                                ?: CloudInteractiveListing.CloudPresenceKind.Unknown,
+                            folderTreePresence.entries
+                                .firstOrNull { it.key.equals(kid.id, ignoreCase = true) }
+                                ?.value,
+                            kid.id.isNotBlank() &&
+                                !CloudInteractiveListing.isProvisionalLocalId(kid.id) &&
+                                !QuickStoreLocalRootIds.isLocalBrowseId(kid.id)
+                        ),
                         mode
                     )
             }

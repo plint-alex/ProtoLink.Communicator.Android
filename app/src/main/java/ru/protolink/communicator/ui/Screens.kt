@@ -131,8 +131,10 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material3.AlertDialog
 import ru.protolink.communicator.ui.share.ShareSheetScreen
 import ru.protolink.communicator.util.AuthShellGate
+import ru.protolink.communicator.util.CloudInteractiveListing
 import ru.protolink.communicator.util.CloudLookFilter
 import ru.protolink.communicator.util.CloudNarrowShell
+import ru.protolink.communicator.util.QuickStoreLocalRootIds
 import ru.protolink.communicator.util.FolderLookMode
 import ru.protolink.communicator.util.MessengerContactsChrome
 import ru.protolink.communicator.util.MessengerNarrowShell
@@ -1813,9 +1815,12 @@ fun CloudScreen(
                 val rowPresence = treeRowsForLook
                     .firstOrNull { it.id.equals(item.id, ignoreCase = true) }
                     ?.presence
-                CloudLookFilter.resolveLookPresence(
+                CloudLookFilter.resolveMappedLookPresence(
                     item.presence,
-                    rowPresence ?: vm.lookPresenceForItem(item).takeIf { it != item.presence }
+                    rowPresence ?: vm.lookPresenceForItem(item).takeIf { it != item.presence },
+                    item.id.isNotBlank() &&
+                        !CloudInteractiveListing.isProvisionalLocalId(item.id) &&
+                        !QuickStoreLocalRootIds.isLocalBrowseId(item.id)
                 )
             }
             // Messenger pattern: weight Box owns viewport; LazyColumn fillMaxSize (no nested weight).

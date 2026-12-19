@@ -42,6 +42,32 @@ object CloudLookFilter {
         return listingPresence
     }
 
+    /**
+     * FTD2: a Cloud inventory id is cloud-present. Listing/tree LocalOnly or
+     * Unknown on that id is a disk-first stamp, not a true local-only twin
+     * (those use CML1 provisional / QSL1 ids). Upgrade so Cloud look keeps mapped kids.
+     */
+    fun resolveMappedLookPresence(
+        listingPresence: CloudInteractiveListing.CloudPresenceKind,
+        treePresence: CloudInteractiveListing.CloudPresenceKind?,
+        cloudInventoryId: Boolean
+    ): CloudInteractiveListing.CloudPresenceKind {
+        val resolved = resolveLookPresence(listingPresence, treePresence)
+        if (!cloudInventoryId) return resolved
+        if (resolved == CloudInteractiveListing.CloudPresenceKind.LocalOnly ||
+            resolved == CloudInteractiveListing.CloudPresenceKind.Unknown
+        ) {
+            if (treePresence == CloudInteractiveListing.CloudPresenceKind.Both ||
+                treePresence == CloudInteractiveListing.CloudPresenceKind.LocalOnly ||
+                listingPresence == CloudInteractiveListing.CloudPresenceKind.Both
+            ) {
+                return CloudInteractiveListing.CloudPresenceKind.Both
+            }
+            return CloudInteractiveListing.CloudPresenceKind.CloudOnly
+        }
+        return resolved
+    }
+
     fun <T> projectItems(
         items: List<T>,
         mode: FolderLookMode,
