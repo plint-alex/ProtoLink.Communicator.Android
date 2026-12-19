@@ -986,7 +986,13 @@ fun CloudScreen(
         onNotesWebViewChanged(web)
     }
     var wizardLocalUri by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.authenticated, state.mappings.size, state.myCloudRootId) {
+    LaunchedEffect(
+        state.authenticated,
+        state.mappings.size,
+        state.myCloudRootId,
+        state.cloudItems.size,
+        state.cloudFolderTree.size
+    ) {
         vm.ensureQuickStoreFolderTree()
     }
     val pickTreeForAddLocalOnly = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->

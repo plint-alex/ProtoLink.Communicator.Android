@@ -1982,11 +1982,14 @@ class MainViewModel @Inject constructor(
             if (cloudRootId.isNullOrBlank()) {
                 runCatching { ensureCloudRoot() }
             }
-            val listed = currentFolderId
+            var listed = currentFolderId
             if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) {
+                // FTD2: openMyCloud sets currentFolderId then loads async — do not return
+                // before seeding, or cold QS hub stays chips-only until open+Back.
                 openMyCloud()
-                return@launch
+                listed = currentFolderId
             }
+            if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) return@launch
             tryPaintFolderTreeAsap()
             if (_state.value.cloudFolderTree.isNotEmpty()) return@launch
             val root = folderTreeRootId ?: cloudRootId ?: return@launch
@@ -2030,6 +2033,9 @@ class MainViewModel @Inject constructor(
             seedFolderTreeFromSoftReadyItems(listed, items)
             if (_state.value.cloudFolderTree.isEmpty()) {
                 tryPaintFolderTreeAsap()
+            }
+            if (_state.value.cloudFolderTree.isEmpty()) {
+                ensureQuickStoreFolderTree()
             }
         }
         refreshQuickStoreNotesPane()
@@ -10267,7 +10273,18 @@ class MainViewModel @Inject constructor(
      */
     fun openLocalOnlyRoot(treeUriStr: String) {
         val norm = NotesRootSettings.tryNormalize(treeUriStr) ?: return
-        val treeUri = runCatching { Uri.parse(norm) }.getOrNull() ?: return
+        // FTD2: mapped Notes path lists as the SyncMapping Cloud folder (union + look kids).
+        mappingStore.load().firstOrNull { m ->
+            m.localPath.isNotBlank() &&
+                LocalUriCoverage.isCoveredByAnyMappingRoot(norm, listOf(m.localPath))
+        }?.let { mapped ->
+            openMappedFolder(
+                mapped.cloudFolderId,
+                mapped.cloudFolderName.ifBlank { mapped.cloudFolderId.take(8) }
+            )
+            return
+        }
+        if (runCatching { Uri.parse(norm) }.getOrNull() == null) return
         val name = MapLocalFolderStrings.suggestedFolderNameFromUri(norm)
         val rootId = QuickStoreLocalRootIds.rootId(norm)
         localOnlyBrowseById[rootId] = LocalOnlyBrowseRef(norm, null)
