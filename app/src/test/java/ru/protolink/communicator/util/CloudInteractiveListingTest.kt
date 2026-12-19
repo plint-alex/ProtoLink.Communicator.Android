@@ -1374,6 +1374,42 @@ class CloudInteractiveListingTest {
         assertThat(CloudInteractiveListing.isProvisionalLocalId(merged[0].id)).isTrue()
     }
 
+    @Test
+    fun fillMissingCloudInventoryRows_ftd2_emptyLiveListingKeepsCacheCloudIds() {
+        data class Row(val id: String, val name: String, val isFolder: Boolean)
+        val cache = listOf(
+            Row("ba38ca2c-47e4-477a-9b94-21a6edf5e768", "at_fic1_leaf_files_only_test", true),
+            Row("f2ec9b84-a044-4e31-86e8-f0d7141ba9cd", "child_user_test_1", true)
+        )
+        val filled = CloudInteractiveListing.fillMissingCloudInventoryRows(
+            emptyList<Row>(),
+            cache,
+            nameOf = { it.name },
+            isFolderOf = { it.isFolder }
+        )
+        assertThat(filled).hasSize(2)
+        assertThat(filled.map { it.name }).contains("at_fic1_leaf_files_only_test")
+        assertThat(filled.none { CloudInteractiveListing.isProvisionalLocalId(it.id) }).isTrue()
+    }
+
+    @Test
+    fun fillMissingCloudInventoryRows_ftd2_doesNotDuplicateLiveLeaf() {
+        data class Row(val id: String, val name: String, val isFolder: Boolean)
+        val liveId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val filled = CloudInteractiveListing.fillMissingCloudInventoryRows(
+            listOf(Row(liveId, "roles", true)),
+            listOf(
+                Row("bbbbbbbb-cccc-dddd-eeee-ffffffffffff", "roles", true),
+                Row("cccccccc-dddd-eeee-ffff-000000000000", "docs", true)
+            ),
+            nameOf = { it.name },
+            isFolderOf = { it.isFolder }
+        )
+        assertThat(filled).hasSize(2)
+        assertThat(filled.single { it.name == "roles" }.id).isEqualTo(liveId)
+        assertThat(filled.map { it.name }).contains("docs")
+    }
+
     private fun parseUpdateMillis(update: String?): Long {
         if (update.isNullOrBlank()) return 0L
         return runCatching { Instant.parse(update).toEpochMilli() }.getOrDefault(0L)

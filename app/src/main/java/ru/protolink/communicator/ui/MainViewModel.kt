@@ -1468,6 +1468,42 @@ class MainViewModel @Inject constructor(
     }
 
     /**
+     * FTD2: recover Cloud ids from listing-cache + Soft Ready when the live listing is
+     * empty or disk-only so Cloud look contents agree with the Folders tree.
+     */
+    private fun fillMappedCloudInventoryRows(folderId: String, cloudRows: List<CloudItem>): List<CloudItem> {
+        val cached = cloudListingDiskCache.tryLoad(folderId).map {
+            CloudItem(
+                id = it.id,
+                name = if (it.isFolder) {
+                    CloudInteractiveListing.sanitizeFolderUiName(it.id, it.name)
+                } else {
+                    it.name
+                },
+                isFolder = it.isFolder,
+                mimeType = it.mimeType,
+                updateTimeMillis = it.updateTimeUtcMillis
+            )
+        }
+        var merged = CloudInteractiveListing.fillMissingCloudInventoryRows(
+            cloudRows,
+            cached,
+            nameOf = { it.name },
+            isFolderOf = { it.isFolder }
+        )
+        val soft = softReadyCloudItems(folderId)
+        if (soft.isNotEmpty()) {
+            merged = CloudInteractiveListing.fillMissingCloudInventoryRows(
+                merged,
+                soft,
+                nameOf = { it.name },
+                isFolderOf = { it.isFolder }
+            )
+        }
+        return merged
+    }
+
+    /**
      * CML1: when listed folder is under a mapping, union Api/Soft Ready kids with local
      * SAF/File children (match by leaf name). Unmapped → unchanged (E8).
      */
@@ -1516,13 +1552,14 @@ class MainViewModel @Inject constructor(
                 .filter { it.leafName.isNotBlank() }
         }.getOrDefault(emptyList())
 
-        if (localKids.isEmpty() && cloudRows.isEmpty()) return cloudRows
+        val inventoryRows = fillMappedCloudInventoryRows(folderId, cloudRows)
+        if (localKids.isEmpty() && inventoryRows.isEmpty()) return inventoryRows
 
         val mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
         // FTD1: pass id so Soft Ready/hydrate provisional+Api same-leaf twins collapse
         // before contents union (tree already dedupes via mergeMappedLocalFolderTreeKids).
         val matches = CloudInteractiveListing.mergeMappedLocalUnion(
-            cloudRows = cloudRows,
+            cloudRows = inventoryRows,
             nameOf = { it.name },
             isFolderOf = { it.isFolder },
             localChildren = localKids,
@@ -1906,13 +1943,72 @@ class MainViewModel @Inject constructor(
 
     /** LCO2/FTD2: contents look Presence agrees with Folders-tree cache when listing is Unknown. */
     fun lookPresenceForItem(item: CloudItem): CloudInteractiveListing.CloudPresenceKind {
-        val tree = folderTreePresence.entries
+        var tree = folderTreePresence.entries
             .firstOrNull { it.key.equals(item.id, ignoreCase = true) }
             ?.value
-        val cloudInventoryId = item.id.isNotBlank() &&
+        var cloudInventoryId = item.id.isNotBlank() &&
             !CloudInteractiveListing.isProvisionalLocalId(item.id) &&
             !QuickStoreLocalRootIds.isLocalBrowseId(item.id)
+        val listed = currentFolderId
+        if ((!cloudInventoryId || tree == null) && !listed.isNullOrBlank()) {
+            val match = folderTreeChildren.entries
+                .firstOrNull { it.key.equals(listed, ignoreCase = true) }
+                ?.value
+                ?.firstOrNull { it.name.equals(item.name, ignoreCase = true) }
+            if (match != null) {
+                if (tree == null) {
+                    tree = folderTreePresence.entries
+                        .firstOrNull { it.key.equals(match.id, ignoreCase = true) }
+                        ?.value
+                }
+                if (!cloudInventoryId &&
+                    match.id.isNotBlank() &&
+                    !CloudInteractiveListing.isProvisionalLocalId(match.id) &&
+                    !QuickStoreLocalRootIds.isLocalBrowseId(match.id)
+                ) {
+                    cloudInventoryId = true
+                }
+            }
+        }
         return CloudLookFilter.resolveMappedLookPresence(item.presence, tree, cloudInventoryId)
+    }
+
+    /**
+     * FTD2: cold Quick store must paint Folders tree + Local/Cloud/Combined looks without
+     * requiring open+Back. Seed mapped roots when chrome is still empty.
+     */
+    fun ensureQuickStoreFolderTree() {
+        viewModelScope.launch {
+            if (cloudRootId.isNullOrBlank()) {
+                runCatching { ensureCloudRoot() }
+            }
+            val listed = currentFolderId
+            if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) {
+                openMyCloud()
+                return@launch
+            }
+            tryPaintFolderTreeAsap()
+            if (_state.value.cloudFolderTree.isNotEmpty()) return@launch
+            val root = folderTreeRootId ?: cloudRootId ?: return@launch
+            val maps = mappingStore.load()
+            if (maps.isEmpty()) return@launch
+            val forced = softReadyMappedRootCloudItems(root, maps)
+            if (forced.isEmpty()) return@launch
+            seedFolderTreeFromSoftReadyItems(listed, forced)
+            if (_state.value.cloudFolderTree.isEmpty()) {
+                applyFolderTreeSeedNodes(
+                    root,
+                    mergeUnmappedLocalRootTreeNodes(
+                        root,
+                        CloudFolderTree.buildFolderNodesFromListingRows(
+                            forced
+                                .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                                .map { Triple(it.id, it.name, it.isFolder) }
+                        )
+                    )
+                )
+            }
+        }
     }
 
     private fun applyCloudListingItems(items: List<CloudItem>, statusAfterLoad: String?) {

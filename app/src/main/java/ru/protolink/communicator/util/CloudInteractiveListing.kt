@@ -1166,4 +1166,33 @@ object CloudInteractiveListing {
         if (folderId.isBlank()) return false
         return listedFolderId != null && listedFolderId.equals(folderId, ignoreCase = true)
     }
+
+    /**
+     * FTD2: mapped listing must keep Cloud inventory ids when Api/Soft Ready is empty
+     * or disk-first. Append inventory rows whose leaf is missing so CML1 union stamps Both
+     * and Cloud look does not hide LocalOnly provisional twins.
+     */
+    fun <T> fillMissingCloudInventoryRows(
+        current: List<T>?,
+        inventory: Iterable<T>?,
+        nameOf: (T) -> String,
+        isFolderOf: (T) -> Boolean
+    ): List<T> {
+        val merged = current?.toMutableList() ?: mutableListOf()
+        if (inventory == null) return merged
+        val seen = HashSet<String>()
+        for (row in merged) {
+            val leaf = nameOf(row).trim()
+            if (leaf.isEmpty()) continue
+            seen.add((if (isFolderOf(row)) "d:" else "f:") + leaf.lowercase())
+        }
+        for (row in inventory) {
+            val leaf = nameOf(row).trim()
+            if (leaf.isEmpty()) continue
+            val key = (if (isFolderOf(row)) "d:" else "f:") + leaf.lowercase()
+            if (!seen.add(key)) continue
+            merged.add(row)
+        }
+        return merged
+    }
 }

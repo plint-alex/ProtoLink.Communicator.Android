@@ -986,6 +986,9 @@ fun CloudScreen(
         onNotesWebViewChanged(web)
     }
     var wizardLocalUri by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.authenticated, state.mappings.size, state.myCloudRootId) {
+        vm.ensureQuickStoreFolderTree()
+    }
     val pickTreeForAddLocalOnly = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             context.contentResolver.takePersistableUriPermission(
@@ -1815,12 +1818,23 @@ fun CloudScreen(
                 val rowPresence = treeRowsForLook
                     .firstOrNull { it.id.equals(item.id, ignoreCase = true) }
                     ?.presence
-                CloudLookFilter.resolveMappedLookPresence(
-                    item.presence,
-                    rowPresence ?: vm.lookPresenceForItem(item).takeIf { it != item.presence },
+                    ?: treeRowsForLook
+                        .firstOrNull { it.name.equals(item.name, ignoreCase = true) }
+                        ?.presence
+                val cloudInventoryId = (
                     item.id.isNotBlank() &&
                         !CloudInteractiveListing.isProvisionalLocalId(item.id) &&
                         !QuickStoreLocalRootIds.isLocalBrowseId(item.id)
+                    ) || treeRowsForLook.any {
+                    it.name.equals(item.name, ignoreCase = true) &&
+                        it.id.isNotBlank() &&
+                        !CloudInteractiveListing.isProvisionalLocalId(it.id) &&
+                        !QuickStoreLocalRootIds.isLocalBrowseId(it.id)
+                }
+                CloudLookFilter.resolveMappedLookPresence(
+                    item.presence,
+                    rowPresence ?: vm.lookPresenceForItem(item).takeIf { it != item.presence },
+                    cloudInventoryId
                 )
             }
             // Messenger pattern: weight Box owns viewport; LazyColumn fillMaxSize (no nested weight).

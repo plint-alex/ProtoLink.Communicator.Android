@@ -185,6 +185,25 @@ class CloudLookFilterTest {
     }
 
     @Test
+    fun cloudLook_filledCacheCloudId_keepsMappedKidsAfterLocalOnlyStamp() {
+        data class Row(val id: String, val name: String, val isFolder: Boolean)
+        val filled = CloudInteractiveListing.fillMissingCloudInventoryRows(
+            emptyList<Row>(),
+            listOf(Row("ba38ca2c-47e4-477a-9b94-21a6edf5e768", "at_fic1_leaf_files_only_test", true)),
+            nameOf = { it.name },
+            isFolderOf = { it.isFolder }
+        )
+        assertThat(filled).hasSize(1)
+        val presence = CloudLookFilter.resolveMappedLookPresence(
+            CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+            CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+            cloudInventoryId = !CloudInteractiveListing.isProvisionalLocalId(filled[0].id)
+        )
+        assertThat(CloudLookFilter.isVisible(presence, FolderLookMode.Cloud)).isTrue()
+        assertThat(CloudInteractiveListing.isProvisionalLocalId(filled[0].id)).isFalse()
+    }
+
+    @Test
     fun cold_start_default_is_Combined() {
         assertThat(FolderLookMode.Combined).isNotEqualTo(FolderLookMode.Local)
         assertThat(FolderLookMode.entries.first { it == FolderLookMode.Combined })
