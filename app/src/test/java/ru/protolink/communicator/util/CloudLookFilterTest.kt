@@ -114,6 +114,33 @@ class CloudLookFilterTest {
     }
 
     @Test
+    fun resolveLookPresence_unknownListing_fallsBackToTreePresence() {
+        assertThat(
+            CloudLookFilter.resolveLookPresence(
+                CloudInteractiveListing.CloudPresenceKind.Unknown,
+                CloudInteractiveListing.CloudPresenceKind.Both
+            )
+        ).isEqualTo(CloudInteractiveListing.CloudPresenceKind.Both)
+        assertThat(
+            CloudLookFilter.resolveLookPresence(
+                CloudInteractiveListing.CloudPresenceKind.CloudOnly,
+                CloudInteractiveListing.CloudPresenceKind.Both
+            )
+        ).isEqualTo(CloudInteractiveListing.CloudPresenceKind.CloudOnly)
+        data class LookRow(val name: String, val presence: CloudInteractiveListing.CloudPresenceKind)
+        val local = CloudLookFilter.projectItems(
+            listOf(LookRow("child", CloudInteractiveListing.CloudPresenceKind.Unknown)),
+            FolderLookMode.Local
+        ) {
+            CloudLookFilter.resolveLookPresence(
+                it.presence,
+                CloudInteractiveListing.CloudPresenceKind.Both
+            )
+        }
+        assertThat(local).hasSize(1)
+    }
+
+    @Test
     fun cold_start_default_is_Combined() {
         assertThat(FolderLookMode.Combined).isNotEqualTo(FolderLookMode.Local)
         assertThat(FolderLookMode.entries.first { it == FolderLookMode.Combined })

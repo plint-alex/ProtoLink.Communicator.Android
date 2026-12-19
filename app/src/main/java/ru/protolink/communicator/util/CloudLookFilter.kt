@@ -23,6 +23,25 @@ object CloudLookFilter {
         presence == CloudInteractiveListing.CloudPresenceKind.CloudOnly ||
             presence == CloudInteractiveListing.CloudPresenceKind.Both
 
+    /**
+     * LCO2/FTD2: contents look must agree with the Folders tree. Listing Unknown
+     * falls back to tree presence so Local/Cloud looks do not empty mapped kids.
+     */
+    fun resolveLookPresence(
+        listingPresence: CloudInteractiveListing.CloudPresenceKind,
+        treePresence: CloudInteractiveListing.CloudPresenceKind?
+    ): CloudInteractiveListing.CloudPresenceKind {
+        if (listingPresence != CloudInteractiveListing.CloudPresenceKind.Unknown) {
+            return listingPresence
+        }
+        if (treePresence != null &&
+            treePresence != CloudInteractiveListing.CloudPresenceKind.Unknown
+        ) {
+            return treePresence
+        }
+        return listingPresence
+    }
+
     fun <T> projectItems(
         items: List<T>,
         mode: FolderLookMode,

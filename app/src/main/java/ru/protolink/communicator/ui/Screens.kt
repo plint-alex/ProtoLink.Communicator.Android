@@ -1804,10 +1804,20 @@ fun CloudScreen(
         @Composable
         fun CloudContentsPane(paneModifier: Modifier) {
             // LCO2: project full CML1 union through active look (tree rebuild shares the same mode).
+            // Read cloudFolderTree so presence stamps recompose contents Local/Cloud looks.
+            val treeRowsForLook = state.cloudFolderTree
             val lookItems = CloudLookFilter.projectItems(
                 state.cloudItems,
                 state.folderLookMode
-            ) { it.presence }
+            ) { item ->
+                val rowPresence = treeRowsForLook
+                    .firstOrNull { it.id.equals(item.id, ignoreCase = true) }
+                    ?.presence
+                CloudLookFilter.resolveLookPresence(
+                    item.presence,
+                    rowPresence ?: vm.lookPresenceForItem(item).takeIf { it != item.presence }
+                )
+            }
             // Messenger pattern: weight Box owns viewport; LazyColumn fillMaxSize (no nested weight).
             Box(paneModifier) {
                 if (lookItems.isEmpty() && openFile == null) {

@@ -1748,7 +1748,7 @@ class MainViewModel @Inject constructor(
         }
         val fromDisk = cloudListingDiskCache.tryLoad(folderId)
         if (PreferOnlineUiCache.shouldPaintCacheBeforeOnline(fromDisk.isNotEmpty())) {
-            val painted = sortCloudListing(
+            val cachedItems = sortCloudListing(
                 fromDisk.map {
                     // CSF1: old disk cache may still hold folder-{guid}; never lasting-paint it.
                     val name = if (it.isFolder) {
@@ -1764,7 +1764,9 @@ class MainViewModel @Inject constructor(
                         updateTimeMillis = it.updateTimeUtcMillis
                     )
                 }
-            ).toMutableList()
+            )
+            // CML1: disk cache rows default Unknown — union so Local/Cloud looks keep mapped kids.
+            val painted = applyMappedLocalUnion(folderId, cachedItems).toMutableList()
             // QSN1: Notes roots on disk Soft Ready paint before GetEntities.
             appendUnmappedLocalRootItems(folderId, painted)
             coalesceCombinedListingRows(folderId, painted)
@@ -1902,6 +1904,14 @@ class MainViewModel @Inject constructor(
         rebuildFolderTreeRows()
     }
 
+    /** LCO2/FTD2: contents look Presence agrees with Folders-tree cache when listing is Unknown. */
+    fun lookPresenceForItem(item: CloudItem): CloudInteractiveListing.CloudPresenceKind {
+        val tree = folderTreePresence.entries
+            .firstOrNull { it.key.equals(item.id, ignoreCase = true) }
+            ?.value
+        return CloudLookFilter.resolveLookPresence(item.presence, tree)
+    }
+
     private fun applyCloudListingItems(items: List<CloudItem>, statusAfterLoad: String?) {
         _state.update { cur ->
             val proposed = CloudListingStatus.afterReload(statusAfterLoad)
@@ -1919,6 +1929,9 @@ class MainViewModel @Inject constructor(
         val listed = currentFolderId
         if (!listed.isNullOrBlank() && !CloudVirtualNodes.isVirtual(listed)) {
             seedFolderTreeFromSoftReadyItems(listed, items)
+            if (_state.value.cloudFolderTree.isEmpty()) {
+                tryPaintFolderTreeAsap()
+            }
         }
         refreshQuickStoreNotesPane()
     }
@@ -3220,7 +3233,7 @@ class MainViewModel @Inject constructor(
     private fun seedFolderTreeFromSoftReadyItems(listedFolderId: String, items: List<CloudItem>) {
         ensureFolderTreeChromeForSeed()
         val root = folderTreeRootId ?: return
-        val fromItems = if (listedFolderId.equals(root, ignoreCase = true)) {
+        var fromItems = if (listedFolderId.equals(root, ignoreCase = true)) {
             // SNL1: pass listing parent so map kids get underSyncMap before Ensure* union.
             stampFolderTreePresenceFromListingItems(items, listedFolderId)
             val built = CloudFolderTree.buildFolderNodesFromListingRows(
@@ -3232,6 +3245,23 @@ class MainViewModel @Inject constructor(
             mergeUnmappedLocalRootTreeNodes(root, built)
         } else {
             collectLocalFolderTreeSeedItems(root, listedFolderId)
+        }
+        if (fromItems.isEmpty()) {
+            val maps = mappingStore.load()
+            if (maps.isNotEmpty()) {
+                val forced = softReadyMappedRootCloudItems(root, maps)
+                if (forced.isNotEmpty()) {
+                    stampFolderTreePresenceFromListingItems(forced, root)
+                    fromItems = mergeUnmappedLocalRootTreeNodes(
+                        root,
+                        CloudFolderTree.buildFolderNodesFromListingRows(
+                            forced
+                                .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                                .map { Triple(it.id, it.name, it.isFolder) }
+                        )
+                    )
+                }
+            }
         }
         if (fromItems.isEmpty()) return
         val visibleIds = _state.value.cloudFolderTree.map { it.id }
