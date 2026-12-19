@@ -6563,6 +6563,8 @@ class MainViewModel @Inject constructor(
                 }
                 SyncFlight.runDeferringToForce {
                     val engine = SyncEngine(metadataStore, localFs, remoteCloud)
+                    // AT-MHC: hide prune must not wait for leftover sibling Push.
+                    engine.pruneHiddenMappedCloudFiles(engineMappings)
                     // MSC3: leftover fixture/Agents files upload before Walk holds the lane.
                     runCatching { engine.pushLocalChanges(engineMappings) }
                     engine.reconcileAll(engineMappings)

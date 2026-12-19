@@ -176,9 +176,9 @@ class SyncEngine(
         val progressiveDirty = mutableSetOf<String>()
         for (mapping in mappings) {
             coroutineContext.ensureActive()
+            // AT-MHC: by-id hide prune first, then listing-omit prune after this mapping walk.
+            SyncMappedHidePrune.pruneHiddenMappedById(store, fs, remote, mapping)
             walkRemote(mapping, "", remoteLocated, progressiveDirty = progressiveDirty)
-            // AT-MHC: prune hidden omitted CloudFiles after this mapping walk so a sibling
-            // map walk cannot delay leftover local files.
             SyncMappedHidePrune.pruneOmittedHiddenAfterWalk(store, fs, remote, mapping, remoteLocated)
         }
 
@@ -223,6 +223,17 @@ class SyncEngine(
             stampLastSyncIfSettled(mapping)
         }
         return Result(localCount, remoteCount)
+    }
+
+    /**
+     * AT-MHC: prune hidden mapped CloudFiles by GetEntities-by-id before leftover sibling Push.
+     * AutoPush LastSync is not hide-prune proof; this pass does not stamp LastSync.
+     */
+    suspend fun pruneHiddenMappedCloudFiles(mappings: List<SyncMapping>) {
+        for (mapping in mappings) {
+            coroutineContext.ensureActive()
+            SyncMappedHidePrune.pruneHiddenMappedById(store, fs, remote, mapping)
+        }
     }
 
     /**

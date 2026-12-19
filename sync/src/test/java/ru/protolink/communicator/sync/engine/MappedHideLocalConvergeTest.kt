@@ -234,6 +234,22 @@ class MappedHideLocalConvergeTest {
     }
 
     @Test
+    fun pruneHiddenById_doesNotWaitForWalkOrSiblingPush() = runTest {
+        val store = InMemoryMetadataStore()
+        val fs = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        seedMappedHideFixture(store, fs, remote, writeHiddenLocal = true)
+
+        remote.delete("hidden-file")
+        SyncEngine(store, fs, remote).pruneHiddenMappedCloudFiles(listOf(mapping))
+
+        assertThat(fs.exists(root, "at_fic1_leaf_files_only_test/readme_test.txt")).isFalse()
+        assertThat(store.getAll("m1").none { it.remoteId == "hidden-file" }).isTrue()
+        assertThat(fs.exists(root, "keep.txt")).isTrue()
+        assertThat(fs.exists(root, "at_fic1_leaf_files_only_test")).isTrue()
+    }
+
+    @Test
     fun reconcile_bindsMatchingLocalFilesThenPrunesAfterHide() = runTest {
         val store = InMemoryMetadataStore()
         val fs = InMemoryFileSystem()

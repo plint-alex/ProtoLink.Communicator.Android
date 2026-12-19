@@ -25,14 +25,39 @@ internal object SyncMappedHidePrune {
             .map { it.entry.id }
             .toHashSet()
         val omitted = store.getAll(mapping.id).filter { it.remoteId.isNotBlank() && it.remoteId !in listed }
-        if (omitted.isEmpty()) return
+        pruneUnconfirmed(store, fs, remote, mapping, omitted, "PruneHiddenAfterWalk.VisibleConfirm")
+    }
+
+    /**
+     * AT-MHC: GetEntities-by-id omit is hide proof. Run before leftover sibling Push so
+     * mapped leftovers do not wait for a sibling upload/walk.
+     */
+    suspend fun pruneHiddenMappedById(
+        store: MetadataStore,
+        fs: LocalFileSystem,
+        remote: RemoteCloud,
+        mapping: SyncMapping
+    ) {
+        val bound = store.getAll(mapping.id).filter { it.remoteId.isNotBlank() }
+        pruneUnconfirmed(store, fs, remote, mapping, bound, "PruneHiddenById.VisibleConfirm")
+    }
+
+    private suspend fun pruneUnconfirmed(
+        store: MetadataStore,
+        fs: LocalFileSystem,
+        remote: RemoteCloud,
+        mapping: SyncMapping,
+        candidates: List<SyncItemMeta>,
+        confirmPhase: String
+    ) {
+        if (candidates.isEmpty()) return
 
         val stillVisible = try {
-            SyncMappedVisibleConfirm.loadVisibleIds(remote, omitted.map { it.remoteId })
+            SyncMappedVisibleConfirm.loadVisibleIds(remote, candidates.map { it.remoteId })
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             SyncRemoteDownload.logMaterializeFailed(
-                "PruneHiddenAfterWalk.VisibleConfirm",
+                confirmPhase,
                 mapping.localRootPath,
                 mapping.cloudFolderId,
                 e.message ?: e.javaClass.simpleName
@@ -40,7 +65,7 @@ internal object SyncMappedHidePrune {
             return
         }
 
-        for (meta in omitted) {
+        for (meta in candidates) {
             if (meta.remoteId in stillVisible) continue
             if (isLocalDirty(fs, mapping, meta)) continue
             tryDeleteLocalAndDropMeta(store, fs, mapping, meta)
