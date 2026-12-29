@@ -1990,12 +1990,39 @@ class MainViewModel @Inject constructor(
                 listed = currentFolderId
             }
             if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) return@launch
+            val my = cloudRootId
+            if (!my.isNullOrBlank()) {
+                folderTreeCodes[my.lowercase()] = CloudCodes.CLOUD_ROOT
+                folderTreeRootId = my
+                folderTreeExpanded.add(my)
+            }
             tryPaintFolderTreeAsap()
-            if (_state.value.cloudFolderTree.isNotEmpty()) return@launch
-            val root = folderTreeRootId ?: cloudRootId ?: return@launch
             val maps = mappingStore.load()
+            val visibleIds = _state.value.cloudFolderTree.map { it.id }
+            if (!CloudFolderTree.shouldSeedFolderTreeAsap(visibleIds)) {
+                val paintedRoot = cloudRootId ?: folderTreeRootId
+                if (!paintedRoot.isNullOrBlank() && maps.isNotEmpty()) {
+                    softReadyMergeMappedRootsIntoExistingTree(paintedRoot, maps)
+                }
+                return@launch
+            }
+            val root = cloudRootId ?: folderTreeRootId ?: return@launch
             if (maps.isEmpty()) return@launch
-            val forced = softReadyMappedRootCloudItems(root, maps)
+            folderTreeCodes[root.lowercase()] = CloudCodes.CLOUD_ROOT
+            var forced = softReadyMappedRootCloudItems(root, maps)
+            if (forced.isEmpty()) {
+                forced = maps
+                    .filter { it.cloudFolderId.isNotBlank() && !it.cloudFolderId.equals(root, ignoreCase = true) }
+                    .map { m ->
+                        CloudItem(
+                            id = m.cloudFolderId,
+                            name = m.cloudFolderName.ifBlank { m.cloudFolderId.take(8) },
+                            isFolder = true,
+                            presence = CloudInteractiveListing.softReadyPresenceForMappedRoot(),
+                            underSyncMap = true
+                        )
+                    }
+            }
             if (forced.isEmpty()) return@launch
             seedFolderTreeFromSoftReadyItems(listed, forced)
             if (_state.value.cloudFolderTree.isEmpty()) {
@@ -3776,52 +3803,56 @@ class MainViewModel @Inject constructor(
             }
             // E9g: pin Folders root to canonical My Cloud while it remains on the crumb trail
             // so open-child / Up cannot flip omitBrowseParentWrapper via a drifted pick.
-            val rootId = CloudFolderTree.resolveFoldersTreeRootId(
+            var rootId = CloudFolderTree.resolveFoldersTreeRootId(
                 crumbMeta,
                 photosLibraryId,
                 cloudRootId,
                 CloudVirtualNodes::isVirtual
             )
+            if (rootId.isNullOrBlank() && !cloudRootId.isNullOrBlank()) {
+                rootId = cloudRootId
+            }
             if (rootId.isNullOrBlank()) {
                 clearFolderTree()
                 return@launch
             }
+            val treeRoot = rootId
             try {
                 // CTF1: same-root navigate must not wipe Folders chrome (MyNotesFolder flash).
                 val priorRootId = folderTreeRootId
-                val sameRoot = CloudFolderTree.keepChildrenAcrossRefresh(priorRootId, rootId)
+                val sameRoot = CloudFolderTree.keepChildrenAcrossRefresh(priorRootId, treeRoot)
                 val baselineExpanded = CloudFolderTree.expandSetForRefresh(
                     priorRootId,
-                    rootId,
+                    treeRoot,
                     folderTreeExpanded.toList()
                 )
                 if (sameRoot) {
                     folderTreeLoaded.clear()
                     folderTreeLoading.clear()
-                    folderTreeExpanded.add(rootId)
+                    folderTreeExpanded.add(treeRoot)
                 } else {
                     resetFolderTreeCache()
                     folderTreeExpanded.addAll(baselineExpanded)
                 }
                 val crumbName = _state.value.breadcrumb.firstOrNull { pair ->
-                    pair.first.equals(rootId, ignoreCase = true)
+                    pair.first.equals(treeRoot, ignoreCase = true)
                 }?.second
-                folderTreeNames[rootId] = crumbName
+                folderTreeNames[treeRoot] = crumbName
                     ?: if (
                         photosLibraryId != null &&
-                        rootId.equals(photosLibraryId, ignoreCase = true)
+                        treeRoot.equals(photosLibraryId, ignoreCase = true)
                     ) {
                         ShareSheetCloudStrings.photos(uiLang())
                     } else {
                         "Cloud"
                     }
                 // Keep CloudRoot stamp across resetFolderTreeCache so E9g omit stays durable.
-                if (rootId.equals(cloudRootId, ignoreCase = true)
-                    || knownCloudRootIds.any { it.equals(rootId, ignoreCase = true) }
+                if (treeRoot.equals(cloudRootId, ignoreCase = true)
+                    || knownCloudRootIds.any { it.equals(treeRoot, ignoreCase = true) }
                 ) {
-                    folderTreeCodes[rootId.lowercase()] = CloudCodes.CLOUD_ROOT
+                    folderTreeCodes[treeRoot.lowercase()] = CloudCodes.CLOUD_ROOT
                 }
-                ensureFolderTreeChildrenLoaded(rootId)
+                ensureFolderTreeChildrenLoaded(treeRoot)
                 val still = currentFolderId
                 if (still == null || CloudVirtualNodes.isVirtual(still)) {
                     clearFolderTree()
@@ -3831,17 +3862,17 @@ class MainViewModel @Inject constructor(
                 for (id in CloudFolderTree.unionExpandSets(
                     baselineExpanded,
                     folderTreeExpanded.toList(),
-                    rootId
+                    treeRoot
                 )) {
                     folderTreeExpanded.add(id)
                 }
                 for (id in folderTreeExpanded.toList()) {
-                    if (id.equals(rootId, ignoreCase = true)) continue
+                    if (id.equals(treeRoot, ignoreCase = true)) continue
                     ensureFolderTreeChildrenLoaded(id)
                 }
                 // FTM1 + SMP1 Phase 1: eager recursive metadata fill (no visual expand).
-                eagerPrefetchFolderTreeMetadata(rootId)
-                folderTreeRootId = rootId
+                eagerPrefetchFolderTreeMetadata(treeRoot)
+                folderTreeRootId = treeRoot
                 rebuildFolderTreeRows()
             } catch (_: Exception) {
                 // Keep prior tree on transient failure.

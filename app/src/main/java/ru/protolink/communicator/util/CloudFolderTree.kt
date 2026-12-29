@@ -77,8 +77,8 @@ object CloudFolderTree {
     }
 
     /**
-     * E9g durable Folders root: while the breadcrumb still contains canonical My Cloud and the
-     * trail is not Photos chrome, keep the tree rooted at My Cloud so open-child / Up cannot
+     * E9g durable Folders root: when canonical My Cloud is known and the trail is not Photos
+     * chrome, keep the tree rooted at My Cloud so open-child / Up / nested LastOpen cannot
      * flip [omitBrowseParentWrapper] false via a drifted [pickTreeRootId] result.
      */
     fun resolveFoldersTreeRootId(
@@ -90,10 +90,9 @@ object CloudFolderTree {
         val my = myCloudRootId?.takeIf { it.isNotBlank() }
         val lib = photosLibraryId?.takeIf { it.isNotBlank() }
         val onPhotos = lib != null && crumbs.any { it.first.equals(lib, ignoreCase = true) }
-        if (my != null
-            && !onPhotos
-            && crumbs.any { it.first.equals(my, ignoreCase = true) }
-        ) {
+        // FTD2: nested/provisional LastOpen or crumbs that omitted My Cloud must still pin
+        // the hub so omit-wrapper + zero kids cannot hide Folders tree / look tabs.
+        if (my != null && !onPhotos) {
             return my
         }
         return pickTreeRootId(crumbs, photosLibraryId, isVirtual)

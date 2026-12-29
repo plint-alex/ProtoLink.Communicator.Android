@@ -408,6 +408,16 @@ class CloudFolderTreeTest {
         assertThat(rootAfterUp).isEqualTo(myCloud)
         assertThat(CloudFolderTree.omitBrowseParentWrapper(rootAfterChild, myCloud)).isTrue()
         assertThat(CloudFolderTree.omitBrowseParentWrapper(rootAfterUp, myCloud)).isTrue()
+
+        val nestedOnly = listOf(child to CloudCodes.CLOUD_FOLDER)
+        assertThat(
+            CloudFolderTree.resolveFoldersTreeRootId(
+                nestedOnly,
+                photosLibraryId = null,
+                myCloudRootId = myCloud,
+                isVirtual = CloudVirtualNodes::isVirtual
+            )
+        ).isEqualTo(myCloud)
     }
 
     @Test
