@@ -123,6 +123,9 @@ class SyncEngine(
         /** Force inventory GetEntities attempts (transient HTTP 5xx). */
         const val FORCE_INVENTORY_MAX_ATTEMPTS = SyncInventoryFetch.MAX_ATTEMPTS
 
+        /** Win SyncMappedHidePrune.AutoPushMaxBoundItems: UT1-sized maps walk on AutoPush. */
+        const val AUTOPUSH_MATERIALIZE_MAX_BOUND_ITEMS = 500
+
         /**
          * Lower = materialize / deepen earlier (AC fill folders before wide sibling trees).
          * Any path segment matches — live `protolink.ru/agents/…` must not stay prio-2 behind
@@ -254,9 +257,13 @@ class SyncEngine(
             reconcileAll(needFull)
         }
         var applied = 0
+        val byId = mappings.associateBy { it.id }
         for (mapping in ready) {
             coroutineContext.ensureActive()
             val dirty = mutableSetOf<String>()
+            // Live mapped LastSync is often AutoPush. Cloud-only kids must land here;
+            // ApplyLocal still sees an empty walk so a Synced local delete remains DeleteEntity.
+            materializeMappedCloudKidsForAutoPush(mapping, byId, dirty)
             // MSC3: AutoPush uploads every mapped path including Agents queue churn.
             // SFC1: bounded multi-pass so nested Adds settle without Force.
             applied += applyLocalUntilSettled(
@@ -268,6 +275,46 @@ class SyncEngine(
             stampLastSyncIfSettled(mapping)
         }
         return applied
+    }
+
+    /**
+     * AutoPush LastSync on a warm mapped root used to skip the Cloud walk, so Cloud-only
+     * kids never landed. Small maps walk and materialize Adds; large maps only rematerialize
+     * awaiting-local-bytes rows. Walk failure continues into ApplyLocal.
+     */
+    private suspend fun materializeMappedCloudKidsForAutoPush(
+        mapping: SyncMapping,
+        mappingsById: Map<String, SyncMapping>,
+        dirty: MutableSet<String>
+    ) {
+        materializeTransferringFiles(mapping)
+        val boundCount = store.getAll(mapping.id).count { it.remoteId.isNotBlank() }
+        if (boundCount > AUTOPUSH_MATERIALIZE_MAX_BOUND_ITEMS) return
+
+        val remoteLocated = mutableListOf<RemoteChangeClassifier.RemoteLocated>()
+        try {
+            walkRemote(mapping, "", remoteLocated, progressiveMaterialize = true, progressiveDirty = dirty)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SyncRemoteDownload.logMaterializeFailed(
+                "AutoPush.WalkRemote",
+                mapping.localRootPath,
+                mapping.cloudFolderId,
+                e.message ?: e.javaClass.simpleName
+            )
+            return
+        }
+
+        applyRemotePhase(
+            mapping,
+            mappingsById,
+            remoteLocated.filter { it.mappingId == mapping.id },
+            remoteLocated,
+            dirty,
+            autoPushMaterializeOnly = true
+        )
+        materializeTransferringFiles(mapping)
     }
 
     /**
@@ -1125,7 +1172,8 @@ class SyncEngine(
         mappingsById: Map<String, SyncMapping>,
         @Suppress("UNUSED_PARAMETER") remoteInMapping: List<RemoteChangeClassifier.RemoteLocated>,
         allRemote: List<RemoteChangeClassifier.RemoteLocated>,
-        dirty: MutableSet<String>
+        dirty: MutableSet<String>,
+        autoPushMaterializeOnly: Boolean = false
     ): Int {
         val meta = store.getAll(mapping.id)
         val allIds = store.getAllRemoteIds()
@@ -1163,6 +1211,7 @@ class SyncEngine(
         var applied = 0
         for (c in changes) {
             coroutineContext.ensureActive()
+            if (autoPushMaterializeOnly && c !is RemoteChange.Added) continue
             when (c) {
                 is RemoteChange.Renamed -> {
                     if (c.meta.mappingId != mapping.id) continue
@@ -1241,6 +1290,22 @@ class SyncEngine(
                                     remoteUpdateTime = c.remote.updateTime
                                 )
                             )
+                        } else if (fs.exists(mapping.localRootPath, c.relativePath)) {
+                            // MSC3 leftover: Cloud-listed local file binds without getFile.
+                            val localBytes = fs.readFile(mapping.localRootPath, c.relativePath)
+                            store.upsert(
+                                SyncItemMeta(
+                                    mappingId = mapping.id,
+                                    remoteId = c.remote.id,
+                                    parentRemoteId = c.remote.parentId,
+                                    relativePath = c.relativePath,
+                                    isFolder = false,
+                                    sizeBytes = localBytes.size.toLong(),
+                                    contentHash = ContentHashUtil.sha256Hex(localBytes),
+                                    remoteUpdateTime = c.remote.updateTime,
+                                    syncPhase = CloudItemSyncStatus.PhaseSynced
+                                )
+                            )
                         } else {
                             // CMS1 + SMP1 Phase 3: Transferring meta before getFile; bytes via
                             // materializeTransferringFiles (Win ApplyRemote Added parity).
@@ -1306,8 +1371,28 @@ class SyncEngine(
                 }
             }
         }
-        rematerializeWalkListedMissingLocals(mapping, cross, stillVisible, dirty)
+        if (autoPushMaterializeOnly) {
+            rematerializeAwaitingListedMissingLocals(mapping, cross, stillVisible, dirty)
+        } else {
+            rematerializeWalkListedMissingLocals(mapping, cross, stillVisible, dirty)
+        }
         return applied
+    }
+
+    private suspend fun rematerializeAwaitingListedMissingLocals(
+        mapping: SyncMapping,
+        cross: List<RemoteChangeClassifier.RemoteLocated>,
+        stillVisible: Set<String>,
+        dirty: MutableSet<String>
+    ) {
+        for (row in store.getAll(mapping.id)) {
+            if (row.isFolder) continue
+            if (!CloudItemSyncStatus.isAwaitingLocalBytes(row.syncPhase)) continue
+            val listed = cross.any { it.mappingId == mapping.id && it.entry.id == row.remoteId } ||
+                row.remoteId in stillVisible
+            if (!listed) continue
+            rematerializeMappedLocal(mapping, row, dirty)
+        }
     }
 
     private suspend fun rematerializeWalkListedMissingLocals(
@@ -3309,6 +3394,17 @@ class SyncEngine(
             snap.map { it.relativePath },
             store.getAll(mapping.id).map { it.relativePath }
         )
-        if (unset == 0) store.setLastSyncUtc(mapping.id, Instant.now())
+        if (unset != 0) return
+        if (hasAwaitingMappedLocalBytes(mapping)) return
+        store.setLastSyncUtc(mapping.id, Instant.now())
+    }
+
+    private fun hasAwaitingMappedLocalBytes(mapping: SyncMapping): Boolean {
+        for (row in store.getAll(mapping.id)) {
+            if (row.isFolder || row.remoteId.isBlank()) continue
+            if (!CloudItemSyncStatus.isAwaitingLocalBytes(row.syncPhase)) continue
+            if (!fs.exists(mapping.localRootPath, row.relativePath)) return true
+        }
+        return false
     }
 }
