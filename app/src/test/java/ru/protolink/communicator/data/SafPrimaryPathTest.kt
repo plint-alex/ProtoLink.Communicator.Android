@@ -68,6 +68,17 @@ class SafPrimaryPathTest {
     }
 
     @Test
+    fun writeBytesOverwrite_recreatesAfterGoneLocal() {
+        val file = tmp.newFile("kid_cloudonly_test.txt")
+        file.writeText("old")
+        file.delete()
+        SafPrimaryPath.writeBytesOverwrite(file, "cloud-bytes".toByteArray())
+        assertThat(file.readText()).isEqualTo("cloud-bytes")
+        SafPrimaryPath.writeBytesOverwrite(file, "cloud-bytes-2".toByteArray())
+        assertThat(file.readText()).isEqualTo("cloud-bytes-2")
+    }
+
+    @Test
     fun flushListing_nonPrimary_isNoOp() {
         val tree = Uri.parse("content://com.android.externalstorage.documents/tree/ABCD-EFGH%3ANotes")
         SafPrimaryPath.flushListing(RuntimeEnvironment.getApplication(), tree)

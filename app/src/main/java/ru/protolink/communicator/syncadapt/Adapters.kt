@@ -628,8 +628,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         // landed under SAF/File while Sync stayed Syncing (1.0.115 reverify FAIL).
         val primary = SafPrimaryPath.tryResolve(tree, n)
         if (primary != null) {
-            primary.parentFile?.mkdirs()
-            primary.writeBytes(bytes)
+            SafPrimaryPath.writeBytesOverwrite(primary, bytes)
             SafPrimaryPath.flushListing(
                 context, tree, parent, waitMs = SafPrimaryPath.FLUSH_WAIT_NESTED_MS
             )

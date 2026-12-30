@@ -52,6 +52,48 @@ object SafPrimaryPath {
         tryResolve(treeUri, relativePath)?.takeIf { it.exists() }
 
     /**
+     * Primary mapped write after a shell rm can hit MediaProvider EEXIST while File is
+     * already gone. Overwrite or recreate — rematerialize must land Cloud bytes, not
+     * fall through to DeleteEntity.
+     */
+    fun writeBytesOverwrite(file: File, bytes: ByteArray) {
+        file.parentFile?.mkdirs()
+        try {
+            file.writeBytes(bytes)
+            return
+        } catch (e: Exception) {
+            if (!isAlreadyExists(e)) throw e
+        }
+        if (file.exists()) {
+            file.outputStream().use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            return
+        }
+        runCatching { file.delete() }
+        file.parentFile?.mkdirs()
+        file.outputStream().use { out ->
+            out.write(bytes)
+            out.flush()
+        }
+    }
+
+    fun isAlreadyExists(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            val msg = cur.message ?: ""
+            if (msg.contains("EEXIST", ignoreCase = true) ||
+                msg.contains("File exists", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    /**
      * Win GetDirectories/GetFiles decision for one Os.listdir name under a primary root.
      * Real directory or non-empty laggy dir → Directory; readable file → File; else Omit
      * (no ghost folder stubs — those blocked [LocalChange.Removed] after shell rm on 1.0.111).

@@ -101,6 +101,63 @@ class MappedCloudKidMaterializeTest {
         assertThat(store.getAll("m1").any { it.remoteId == "kid-file" }).isTrue()
     }
 
+    @Test
+    fun autoPush_localGone_eexistWrite_rematerializes_notDelete() = runTest {
+        val (store, innerFs, inner) = seedWarmMappedKeeper(kidOnDisk = true, kidInMeta = true)
+        innerFs.delete(root, "at_nbp1_note_test/index.html", false)
+        var writes = 0
+        val fs = object : ru.protolink.communicator.sync.ports.LocalFileSystem by innerFs {
+            override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+                if (relativePath.endsWith("index.html")) {
+                    writes++
+                    if (writes == 1) throw java.io.IOException("open failed: EEXIST (File exists)")
+                }
+                innerFs.writeFile(rootPath, relativePath, bytes)
+            }
+        }
+        var deletes = 0
+        val remote = object : RemoteCloud by inner {
+            override suspend fun delete(entityId: String) {
+                deletes++
+                inner.delete(entityId)
+            }
+        }
+
+        SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
+
+        assertThat(innerFs.exists(root, "at_nbp1_note_test/index.html")).isTrue()
+        assertThat(String(innerFs.readFile(root, "at_nbp1_note_test/index.html"))).isEqualTo("cloud-only-kid-body")
+        assertThat(deletes).isEqualTo(0)
+        assertThat(inner.get("kid-file")).isNotNull()
+    }
+
+    @Test
+    fun autoPush_localGone_eexistStuck_doesNotDeleteEntity() = runTest {
+        val (store, innerFs, inner) = seedWarmMappedKeeper(kidOnDisk = true, kidInMeta = true)
+        innerFs.delete(root, "at_nbp1_note_test/index.html", false)
+        val fs = object : ru.protolink.communicator.sync.ports.LocalFileSystem by innerFs {
+            override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+                if (relativePath.endsWith("index.html")) {
+                    throw java.io.IOException("open failed: EEXIST (File exists)")
+                }
+                innerFs.writeFile(rootPath, relativePath, bytes)
+            }
+        }
+        var deletes = 0
+        val remote = object : RemoteCloud by inner {
+            override suspend fun delete(entityId: String) {
+                deletes++
+                inner.delete(entityId)
+            }
+        }
+
+        SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
+
+        assertThat(deletes).isEqualTo(0)
+        assertThat(inner.get("kid-file")).isNotNull()
+        assertThat(store.getAll("m1").any { it.remoteId == "kid-file" }).isTrue()
+    }
+
     private fun seedWarmMappedKeeper(
         kidOnDisk: Boolean,
         kidInMeta: Boolean,
