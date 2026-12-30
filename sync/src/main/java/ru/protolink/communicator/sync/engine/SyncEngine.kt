@@ -1735,7 +1735,10 @@ class SyncEngine(
         // the plant lands early (Win RequestFullSync scheduling delay class — not a second
         // Sync path). Tip 1.0.125 single 750ms re-list still missed; retry once when the
         // first re-list adds no new root ids. Soft NFR sticky Syncing on ~1k folders OK.
-        if (relativeParent.isEmpty() && progressiveMaterialize) {
+        // Map-root re-list after AddEntity lag. Empty-meta bootstrap used to skip this
+        // (progressiveMaterialize=false), so a Cloud-only kid planted just before AutoPush
+        // never appeared and LastSync still stamped.
+        if (relativeParent.isEmpty()) {
             var attempt = 0
             while (attempt < MAP_ROOT_RELIST_MAX_ATTEMPTS) {
                 val lag = mapRootRelistLagMs
@@ -1745,6 +1748,7 @@ class SyncEngine(
                     remote.listChildrenPaged(folderId, includeValues = true)
                 }
                 val lateProgressive = mutableListOf<RemoteChangeClassifier.RemoteLocated>()
+                val before = out.size
                 absorbWalkChildren(
                     children = relist,
                     useMetaNames = false,
@@ -1755,21 +1759,23 @@ class SyncEngine(
                     visitedIds = visitedIds,
                     seenPaths = seenPaths,
                     metaByRemoteId = metaByRemoteId,
-                    progressiveMaterialize = true,
+                    progressiveMaterialize = progressiveMaterialize,
                     progressive = lateProgressive,
                     subfolders = subfolders,
                     gate = gate
                 )
-                for (loc in lateProgressive) {
-                    coroutineContext.ensureActive()
-                    materializeWalkDiscoveredAdded(
-                        mapping, loc, metaByRemoteId, gate, progressiveDirty
-                    )
+                if (progressiveMaterialize) {
+                    for (loc in lateProgressive) {
+                        coroutineContext.ensureActive()
+                        materializeWalkDiscoveredAdded(
+                            mapping, loc, metaByRemoteId, gate, progressiveDirty
+                        )
+                    }
                 }
                 attempt++
                 // Plant appeared → stop. Empty late list → one more lag+re-list for slower
                 // AddEntity→GetEntities visibility (1.0.125 residual).
-                if (lateProgressive.isNotEmpty()) break
+                if (out.size > before) break
             }
         }
         if (subfolders.isEmpty()) return
@@ -3511,7 +3517,7 @@ class SyncEngine(
      * MSC3: LastSync means mapped local paths are in meta. Incomplete settle must not
      * stamp while fixture/roles files stay unset.
      */
-    private fun stampLastSyncIfSettled(mapping: SyncMapping) {
+    private suspend fun stampLastSyncIfSettled(mapping: SyncMapping) {
         val snap = fs.snapshot(mapping.localRootPath, computeContentHashes = false)
         val unset = SyncFolderCompleteSettle.countUnsetLocalPaths(
             snap.map { it.relativePath },
@@ -3520,7 +3526,32 @@ class SyncEngine(
         if (unset != 0) return
         if (hasAwaitingMappedLocalBytes(mapping)) return
         if (hasSyncedMissingMappedLocalBytes(mapping)) return
+        if (hasUnmaterializedMappedCloudRootKids(mapping)) return
         store.setLastSyncUtc(mapping.id, Instant.now())
+    }
+
+    /**
+     * LastSync on a small mapped root must not stamp while Cloud still lists a visible
+     * child that never landed in meta. Live empty-Room AutoPush stamped while Cloud-only
+     * kids stayed off disk.
+     */
+    private suspend fun hasUnmaterializedMappedCloudRootKids(mapping: SyncMapping): Boolean {
+        val bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
+        if (bound.size > AUTOPUSH_MATERIALIZE_MAX_BOUND_ITEMS) return false
+        val children = try {
+            remote.listChildrenPaged(mapping.cloudFolderId, includeValues = false)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            SyncRemoteDownload.logMaterializeFailed(
+                "LastSync.RootListing",
+                mapping.localRootPath,
+                mapping.cloudFolderId,
+                e.message ?: e.javaClass.simpleName
+            )
+            return true
+        }
+        val known = bound.map { cloudIdCompact(it.remoteId).lowercase() }.toSet()
+        return children.any { cloudIdCompact(it.id).lowercase() !in known }
     }
 
     private fun hasSyncedMissingMappedLocalBytes(mapping: SyncMapping): Boolean {

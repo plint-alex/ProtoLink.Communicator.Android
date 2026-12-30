@@ -55,6 +55,24 @@ class MappedCloudKidMaterializeTest {
         assertThat(String(fs.readFile(root, "at_nbp1_note_test/index.html"))).isEqualTo("cloud-only-kid-body")
         assertThat(store.getAll("m1").any { it.remoteId == "kid-file" && !it.isFolder }).isTrue()
         assertThat(remote.get("kid-file")).isNotNull()
+        assertThat(store.getLastSyncUtc("m1")).isNotNull()
+    }
+
+    @Test
+    fun autoPush_emptyMeta_cloudOnlyKid_materializesBoth() = runTest {
+        val store = InMemoryMetadataStore()
+        val fs = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFolder("keeper-folder", "cloud-root", "at_nbp1_note_test")
+        remote.seedFile("kid-file", "keeper-folder", "index.html", kidBody)
+
+        SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
+
+        assertThat(fs.exists(root, "at_nbp1_note_test/index.html")).isTrue()
+        assertThat(String(fs.readFile(root, "at_nbp1_note_test/index.html"))).isEqualTo("cloud-only-kid-body")
+        assertThat(store.getAll("m1").any { it.remoteId == "kid-file" && !it.isFolder }).isTrue()
+        assertThat(store.getLastSyncUtc("m1")).isNotNull()
     }
 
     @Test
