@@ -15,6 +15,13 @@ object SyncFolderCompleteSettle {
         val retriableSkips: Int
     )
 
+    /**
+     * Paths that already carry a Cloud RemoteId. Unbound LocalOnly inventory rows
+     * must not count as settled leftover binds.
+     */
+    fun boundMetaRelativePaths(meta: Iterable<ru.protolink.communicator.sync.model.SyncItemMeta>): List<String> =
+        meta.filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }.map { it.relativePath }
+
     /** Count snap paths that still lack sync-meta after a pass (lasting LocalOnly candidates). */
     fun countUnsetLocalPaths(
         localRelativePaths: Iterable<String>,

@@ -8,6 +8,13 @@ import ru.protolink.communicator.sync.model.SyncItemMeta
  */
 object SyncMetaRemoteIdUniqueness {
 
+    /** Empty / all-zero GUID rows are inventory, not Cloud binds. */
+    fun isBound(remoteId: String?): Boolean {
+        if (remoteId.isNullOrBlank()) return false
+        val compact = remoteId.replace("-", "").lowercase()
+        return compact.isNotEmpty() && compact.any { it != '0' }
+    }
+
     /**
      * True when [remoteId] is already stored for a different relative path under [mappingId].
      */

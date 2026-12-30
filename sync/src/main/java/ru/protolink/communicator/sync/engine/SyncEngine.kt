@@ -720,6 +720,7 @@ class SyncEngine(
         val pendingCreatesByPath = mutableMapOf<String, String>()
         val pendingCreateIds = mutableSetOf<String>()
         val renames = changes.filterIsInstance<LocalChange.Renamed>()
+            .sortedWith(compareBy({ if (it.meta.isFolder) 0 else 1 }, { PathUtil.normalize(it.newRelativePath).count { c -> c == '/' } }))
         val updates = changes.filterIsInstance<LocalChange.Updated>()
         val removes = changes.filterIsInstance<LocalChange.Removed>()
             .sortedByDescending { it.meta.relativePath.count { c -> c == '/' } }
@@ -753,6 +754,8 @@ class SyncEngine(
                     relativePath = r.newRelativePath
                 )
             )
+            if (r.meta.isFolder)
+                rewriteDescendantMetaPaths(mapping, r.meta.relativePath, r.newRelativePath, dirty)
             dirty.add(r.newRelativePath)
             dirty.add(PathUtil.normalize(r.meta.relativePath))
             applied++
@@ -1118,6 +1121,32 @@ class SyncEngine(
             val removedPath = PathUtil.normalize(rm.meta.relativePath)
             // CMS1: Transferring/Pending meta without local bytes must not DeleteEntity.
             if (CloudItemSyncStatus.isAwaitingLocalBytes(rm.meta.syncPhase)) continue
+            if (!SyncMetaRemoteIdUniqueness.isBound(rm.meta.remoteId)) {
+                store.delete(mapping.id, rm.meta.relativePath)
+                dirty.add(removedPath)
+                continue
+            }
+            // Queue-move already rebound this RemoteId onto the sibling leaf path.
+            if (store.getAll(mapping.id).any { row ->
+                    row.remoteId == rm.meta.remoteId &&
+                        PathUtil.normalize(row.relativePath) != removedPath &&
+                        fs.exists(mapping.localRootPath, row.relativePath)
+                }
+            ) {
+                store.delete(mapping.id, rm.meta.relativePath)
+                dirty.add(removedPath)
+                continue
+            }
+            // AutoPush ApplyLocal has an empty walk. A queue-move must not DeleteEntity
+            // nested evidence while the same leaf already lives under a sibling queue.
+            if (AgentsRoleQueuePaths.localSiblingQueueLeafExists(rm.meta.relativePath) {
+                    fs.exists(mapping.localRootPath, it)
+                }
+            ) {
+                store.delete(mapping.id, rm.meta.relativePath)
+                dirty.add(removedPath)
+                continue
+            }
             if (remoteInMapping.any { it.entry.id == rm.meta.remoteId }) {
                 rematerializeMappedLocal(mapping, rm.meta, dirty)
                 continue
@@ -1162,7 +1191,7 @@ class SyncEngine(
         val metaAfter = store.getAll(mapping.id)
         val remainingUnset = SyncFolderCompleteSettle.countUnsetLocalPaths(
             snap.map { it.relativePath },
-            metaAfter.map { it.relativePath }
+            SyncFolderCompleteSettle.boundMetaRelativePaths(metaAfter)
         )
         return SyncFolderCompleteSettle.PassResult(applied, remainingUnset, retriableSkips)
     }
@@ -1177,6 +1206,8 @@ class SyncEngine(
     ): Int {
         val meta = store.getAll(mapping.id)
         val allIds = store.getAllRemoteIds()
+            .filter { SyncMetaRemoteIdUniqueness.isBound(it) }
+            .toSet()
         val cross = allRemote
         val changes = remoteClassifier.classify(meta, cross, allIds, dirty)
         val confirmIds = linkedSetOf<String>()
@@ -1414,6 +1445,13 @@ class SyncEngine(
         meta: SyncItemMeta,
         dirty: MutableSet<String>
     ) {
+        // MSC3: AgentTeam queue move already placed the leaf under a sibling queue.
+        // Rematerializing the old Cloud path recreates a local ghost and leaves the
+        // new queue path unset, so leftover Cloud folders never bind.
+        if (AgentsRoleQueuePaths.localSiblingQueueLeafExists(meta.relativePath) {
+                fs.exists(mapping.localRootPath, it)
+            }
+        ) return
         try {
             if (meta.isFolder) {
                 if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
@@ -2221,7 +2259,10 @@ class SyncEngine(
     private fun resolveParentId(mapping: SyncMapping, parentPath: String): String? {
         if (parentPath.isEmpty()) return mapping.cloudFolderId
         val existing = store.getAll(mapping.id)
-            .firstOrNull { PathUtil.normalize(it.relativePath) == PathUtil.normalize(parentPath) }
+            .firstOrNull {
+                PathUtil.normalize(it.relativePath) == PathUtil.normalize(parentPath) &&
+                    SyncMetaRemoteIdUniqueness.isBound(it.remoteId)
+            }
         return existing?.remoteId
     }
 
@@ -2264,6 +2305,12 @@ class SyncEngine(
             coroutineContext.ensureActive()
             if (meta.isFolder) continue
             if (!CloudItemSyncStatus.isAwaitingLocalBytes(meta.syncPhase)) continue
+            // Queue-move already placed the leaf under a sibling queue. Writing bytes
+            // back to the old Cloud path rematerializes a local ghost and blocks bind.
+            if (AgentsRoleQueuePaths.localSiblingQueueLeafExists(meta.relativePath) {
+                    fs.exists(mapping.localRootPath, it)
+                }
+            ) continue
             if (CloudTransferAbortGate.isAborted(meta.remoteId)) {
                 if (CloudDeleteCancelTransfers.shouldDiscardIncompletePartial(
                         isFolder = false,
@@ -2456,11 +2503,14 @@ class SyncEngine(
                         p.fileBytes?.let { ContentHashUtil.sha256Hex(it) } ?: ""
                     }
                 }
+                val resolvedParent = pending.firstOrNull { it.tempId == p.parentId }?.let { parent ->
+                    ids[pending.indexOf(parent)]
+                } ?: p.parentId
                 store.upsert(
                     SyncItemMeta(
                         mappingId = mapping.id,
                         remoteId = id,
-                        parentRemoteId = p.parentId,
+                        parentRemoteId = resolvedParent,
                         relativePath = p.relativePath,
                         isFolder = p.isFolder,
                         sizeBytes = p.sizeBytes,
@@ -2480,6 +2530,30 @@ class SyncEngine(
             }
         }
         return applied
+    }
+
+    /**
+     * Folder queue-move keeps child RemoteIds; rewrite descendant meta paths so leftover
+     * files are not treated as Added under the new queue and Removed under the old one.
+     */
+    private fun rewriteDescendantMetaPaths(
+        mapping: SyncMapping,
+        oldRelativePath: String,
+        newRelativePath: String,
+        dirty: MutableSet<String>
+    ) {
+        val oldPrefix = PathUtil.normalize(oldRelativePath)
+        val newPrefix = PathUtil.normalize(newRelativePath)
+        if (oldPrefix.isEmpty() || newPrefix.isEmpty() || oldPrefix == newPrefix) return
+        for (row in store.getAll(mapping.id)) {
+            val path = PathUtil.normalize(row.relativePath)
+            if (!path.startsWith("$oldPrefix/")) continue
+            val rewritten = newPrefix + path.substring(oldPrefix.length)
+            store.delete(mapping.id, path)
+            store.upsert(row.copy(relativePath = rewritten))
+            dirty.add(path)
+            dirty.add(rewritten)
+        }
     }
 
     private fun mimeOf(name: String): String = when {
@@ -2510,7 +2584,7 @@ class SyncEngine(
         val existing = store.getAll(mapping.id)
             .firstOrNull { PathUtil.normalize(it.relativePath) == path && !it.isFolder }
         val siblingCache = mutableMapOf<String, List<RemoteEntry>>()
-        val remoteId = if (existing != null) {
+        val remoteId = if (existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) {
             uploadFile(existing.remoteId, name, bytes, mimeOf(name))
             existing.remoteId
         } else {
@@ -2605,7 +2679,7 @@ class SyncEngine(
             if (pass > 0) {
                 val remainingBefore = SyncFolderCompleteSettle.countUnsetLocalPaths(
                     snap.map { it.relativePath },
-                    store.getAll(mapping.id).map { it.relativePath }
+                    SyncFolderCompleteSettle.boundMetaRelativePaths(store.getAll(mapping.id))
                 )
                 if (remainingBefore == 0) break
             }
@@ -2620,7 +2694,7 @@ class SyncEngine(
                 val name = PathUtil.nameOf(path)
                 val existing = store.getAll(mapping.id)
                     .firstOrNull { PathUtil.normalize(it.relativePath) == path }
-                if (unsetOnly && existing != null) continue
+                if (unsetOnly && existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) continue
 
                 val parentPath = PathUtil.parentOf(path)
                 val parentId = SyncMetaRemoteIdUniqueness.resolveCreateParentId(
@@ -2635,7 +2709,7 @@ class SyncEngine(
                     continue
                 }
                 if (entry.isFolder) {
-                    if (existing != null) continue
+                    if (existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) continue
                     val (reuseFolder, folderListingOk) = resolveExistingSibling(
                         parentId, name, isFolder = true, emptyList(), siblingCache
                     )
@@ -2693,9 +2767,9 @@ class SyncEngine(
                     throw e
                 }
                 val hash = ContentHashUtil.sha256Hex(bytes)
-                val wasUnset = existing == null
+                val wasUnset = existing == null || !SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)
                 val remoteId = try {
-                    if (existing != null) {
+                    if (existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) {
                         uploadFile(existing.remoteId, name, bytes, mimeOf(name))
                         existing.remoteId
                     } else {
@@ -2758,7 +2832,7 @@ class SyncEngine(
 
             val remainingAfter = SyncFolderCompleteSettle.countUnsetLocalPaths(
                 snap.map { it.relativePath },
-                store.getAll(mapping.id).map { it.relativePath }
+                SyncFolderCompleteSettle.boundMetaRelativePaths(store.getAll(mapping.id))
             )
             val passResult = SyncFolderCompleteSettle.PassResult(
                 appliedThisPass, remainingAfter, retriableSkips
@@ -3392,7 +3466,7 @@ class SyncEngine(
         val snap = fs.snapshot(mapping.localRootPath, computeContentHashes = false)
         val unset = SyncFolderCompleteSettle.countUnsetLocalPaths(
             snap.map { it.relativePath },
-            store.getAll(mapping.id).map { it.relativePath }
+            SyncFolderCompleteSettle.boundMetaRelativePaths(store.getAll(mapping.id))
         )
         if (unset != 0) return
         if (hasAwaitingMappedLocalBytes(mapping)) return
@@ -3401,7 +3475,7 @@ class SyncEngine(
 
     private fun hasAwaitingMappedLocalBytes(mapping: SyncMapping): Boolean {
         for (row in store.getAll(mapping.id)) {
-            if (row.isFolder || row.remoteId.isBlank()) continue
+            if (row.isFolder || !SyncMetaRemoteIdUniqueness.isBound(row.remoteId)) continue
             if (!CloudItemSyncStatus.isAwaitingLocalBytes(row.syncPhase)) continue
             if (!fs.exists(mapping.localRootPath, row.relativePath)) return true
         }

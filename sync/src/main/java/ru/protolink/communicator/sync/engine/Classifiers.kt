@@ -36,7 +36,10 @@ object PathUtil {
 class LocalChangeClassifier {
     fun classify(fs: List<FsEntry>, store: List<SyncItemMeta>): List<LocalChange> {
         val fsByPath = fs.associateBy { PathUtil.normalize(it.relativePath) }
-        val storeByPath = store.associateBy { PathUtil.normalize(it.relativePath) }
+        // Unbound LocalOnly inventory rows are not last-sync binds — still ApplyLocal Adds.
+        val storeByPath = store
+            .filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
+            .associateBy { PathUtil.normalize(it.relativePath) }
 
         val onlyFs = fsByPath.keys - storeByPath.keys
         val onlyStore = storeByPath.keys - fsByPath.keys
@@ -66,20 +69,29 @@ class LocalChangeClassifier {
             // unique means exactly one fs and one store share that size (count==2)
             if (unique) {
                 val neu = matches.first()
-                usedFs.add(PathUtil.normalize(neu.relativePath))
-                usedStore.add(PathUtil.normalize(missing.relativePath))
-                val newParentPath = PathUtil.parentOf(neu.relativePath)
-                // parent remote id resolved later by engine; placeholder = old parent until resolved
+                val newPath = PathUtil.normalize(neu.relativePath)
+                val oldPath = PathUtil.normalize(missing.relativePath)
+                usedFs.add(newPath)
+                usedStore.add(oldPath)
+                // Folder rename must carry bound descendants. Size uniqueness otherwise
+                // classifies nested evidence as Removed+Added; AutoPush empty walk then
+                // DeleteEntity those Cloud kids while local meta keeps the old RemoteIds.
+                if (missing.isFolder)
+                    markDescendantsUsed(unpairedStore, unpairedFs, usedStore, usedFs, oldPath, newPath)
                 changes.add(
                     LocalChange.Renamed(
                         meta = missing,
-                        newRelativePath = PathUtil.normalize(neu.relativePath),
+                        newRelativePath = newPath,
                         newParentRemoteId = missing.parentRemoteId,
                         newName = PathUtil.nameOf(neu.relativePath)
                     )
                 )
             }
         }
+
+        // MSC3 live PLRU: AgentTeam queue moves keep the same leaf name. Size uniqueness
+        // fails when many task folders share index.html-sized trees, so pair by role+leaf.
+        pairQueueTaskFolderMoves(unpairedStore, unpairedFs, usedStore, usedFs, changes)
 
         for (path in onlyFs) {
             if (usedFs.contains(path)) continue
@@ -101,6 +113,76 @@ class LocalChangeClassifier {
             }
         }
         return changes
+    }
+
+    private fun pairQueueTaskFolderMoves(
+        unpairedStore: List<SyncItemMeta>,
+        unpairedFs: List<FsEntry>,
+        usedStore: MutableSet<String>,
+        usedFs: MutableSet<String>,
+        changes: MutableList<LocalChange>
+    ) {
+        for (missing in unpairedStore) {
+            if (!missing.isFolder) continue
+            val oldPath = PathUtil.normalize(missing.relativePath)
+            if (oldPath in usedStore) continue
+            val parsed = AgentsRoleQueuePaths.tryParseQueueTaskFolder(oldPath) ?: continue
+
+            val storePeers = unpairedStore.count { row ->
+                row.isFolder &&
+                    PathUtil.normalize(row.relativePath) !in usedStore &&
+                    AgentsRoleQueuePaths.tryParseQueueTaskFolder(row.relativePath)?.let {
+                        it.scopeKey == parsed.scopeKey && it.leaf == parsed.leaf
+                    } == true
+            }
+            if (storePeers != 1) continue
+
+            val fsMatches = unpairedFs.filter { entry ->
+                entry.isFolder &&
+                    PathUtil.normalize(entry.relativePath) !in usedFs &&
+                    AgentsRoleQueuePaths.sameQueueTaskLeaf(oldPath, entry.relativePath)
+            }
+            if (fsMatches.size != 1) continue
+
+            val neu = fsMatches.first()
+            val newPath = PathUtil.normalize(neu.relativePath)
+            usedStore.add(oldPath)
+            usedFs.add(newPath)
+            markDescendantsUsed(unpairedStore, unpairedFs, usedStore, usedFs, oldPath, newPath)
+            changes.add(
+                LocalChange.Renamed(
+                    meta = missing,
+                    newRelativePath = newPath,
+                    newParentRemoteId = missing.parentRemoteId,
+                    newName = PathUtil.nameOf(newPath)
+                )
+            )
+        }
+    }
+
+    private fun markDescendantsUsed(
+        unpairedStore: List<SyncItemMeta>,
+        unpairedFs: List<FsEntry>,
+        usedStore: MutableSet<String>,
+        usedFs: MutableSet<String>,
+        oldPrefix: String,
+        newPrefix: String
+    ) {
+        val storeSuffixes = mutableSetOf<String>()
+        for (row in unpairedStore) {
+            val path = PathUtil.normalize(row.relativePath)
+            if (!path.startsWith("$oldPrefix/")) continue
+            usedStore.add(path)
+            storeSuffixes.add(path.substring(oldPrefix.length))
+        }
+        // Only descendants that already had meta move with the folder. New nested
+        // files (evidence written after the task folder bound) must stay Added.
+        for (entry in unpairedFs) {
+            val path = PathUtil.normalize(entry.relativePath)
+            if (!path.startsWith("$newPrefix/")) continue
+            if (path.substring(newPrefix.length) in storeSuffixes)
+                usedFs.add(path)
+        }
     }
 }
 
@@ -127,6 +209,7 @@ class RemoteChangeClassifier {
         val changes = mutableListOf<RemoteChange>()
 
         for (meta in store) {
+            if (!SyncMetaRemoteIdUniqueness.isBound(meta.remoteId)) continue
             val dirty = dirtyLocalPaths.contains(PathUtil.normalize(meta.relativePath))
             val remote = remoteById[meta.remoteId]
             if (remote == null) {

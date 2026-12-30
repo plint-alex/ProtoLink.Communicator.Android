@@ -14,6 +14,22 @@ class SyncFolderCompleteSettleTest {
     }
 
     @Test
+    fun boundMetaRelativePaths_ignoresUnboundLocalOnlyRows() {
+        val meta = listOf(
+            ru.protolink.communicator.sync.model.SyncItemMeta("m", "bound-id", "p", "bound.txt", false, 1),
+            ru.protolink.communicator.sync.model.SyncItemMeta(
+                "m", "00000000-0000-0000-0000-000000000000", "p", "unbound.txt", false, 1
+            )
+        )
+        val bound = SyncFolderCompleteSettle.boundMetaRelativePaths(meta)
+        assertEquals(listOf("bound.txt"), bound)
+        assertEquals(
+            1,
+            SyncFolderCompleteSettle.countUnsetLocalPaths(listOf("bound.txt", "unbound.txt"), bound)
+        )
+    }
+
+    @Test
     fun shouldRunAnotherPass_continuesWhenAppliedUnlockedChildren() {
         val last = SyncFolderCompleteSettle.PassResult(applied = 1, remainingUnsetLocal = 2, retriableSkips = 0)
         assertTrue(SyncFolderCompleteSettle.shouldRunAnotherPass(1, last))

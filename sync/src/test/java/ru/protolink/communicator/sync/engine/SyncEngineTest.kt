@@ -39,6 +39,55 @@ class LocalChangeClassifierTest {
     }
 
     @Test
+    fun localRename_uniqueSizeFolder_keepsBoundNestedEvidence() {
+        val store = listOf(
+            SyncItemMeta("m", "folder", "todo", "Agents/roles/analyst/todo/P0-msc3-roles-test", true, 40),
+            SyncItemMeta("m", "index", "folder", "Agents/roles/analyst/todo/P0-msc3-roles-test/index.html", false, 12),
+            SyncItemMeta("m", "ev", "folder", "Agents/roles/analyst/todo/P0-msc3-roles-test/evidence", true, 28),
+            SyncItemMeta("m", "png", "ev", "Agents/roles/analyst/todo/P0-msc3-roles-test/evidence/win-qs.png", false, 28)
+        )
+        val fs = listOf(
+            FsEntry("Agents/roles/analyst/done/P0-msc3-roles-test", true, 40),
+            FsEntry("Agents/roles/analyst/done/P0-msc3-roles-test/index.html", false, 12),
+            FsEntry("Agents/roles/analyst/done/P0-msc3-roles-test/evidence", true, 28),
+            FsEntry("Agents/roles/analyst/done/P0-msc3-roles-test/evidence/win-qs.png", false, 28)
+        )
+        val changes = classifier.classify(fs, store)
+        assertThat(changes.filterIsInstance<LocalChange.Renamed>().any {
+            PathUtil.normalize(it.newRelativePath) == "agents/roles/analyst/done/p0-msc3-roles-test"
+        }).isTrue()
+        assertThat(changes.filterIsInstance<LocalChange.Removed>().none {
+            PathUtil.normalize(it.meta.relativePath)
+                .startsWith("agents/roles/analyst/todo/p0-msc3-roles-test/")
+        }).isTrue()
+        assertThat(changes.filterIsInstance<LocalChange.Added>().none {
+            PathUtil.normalize(it.entry.relativePath)
+                .startsWith("agents/roles/analyst/done/p0-msc3-roles-test/")
+        }).isTrue()
+    }
+
+    @Test
+    fun localRename_queueMove_unboundDestInventory_stillRenamesFolder() {
+        val store = listOf(
+            SyncItemMeta("m", "folder", "todo", "Agents/roles/tester/todo/P1-move-test", true, 4936),
+            SyncItemMeta("m", "index", "folder", "Agents/roles/tester/todo/P1-move-test/index.html", false, 4936),
+            SyncItemMeta("m", "00000000-0000-0000-0000-000000000000", "done", "Agents/roles/tester/done/P1-move-test", true, 74646),
+            SyncItemMeta("m", "", "", "Agents/roles/tester/done/P1-move-test/index.html", false, 4936)
+        )
+        val fs = listOf(
+            FsEntry("Agents/roles/tester/done/P1-move-test", true, 74646),
+            FsEntry("Agents/roles/tester/done/P1-move-test/index.html", false, 4936),
+            FsEntry("Agents/roles/tester/done/P1-move-test/evidence", true, 63643)
+        )
+        val changes = classifier.classify(fs, store)
+        val renamed = changes.filterIsInstance<LocalChange.Renamed>().single { it.meta.isFolder }
+        assertThat(renamed.meta.remoteId).isEqualTo("folder")
+        assertThat(PathUtil.normalize(renamed.newRelativePath))
+            .isEqualTo("agents/roles/tester/done/p1-move-test")
+        assertThat(changes.filterIsInstance<LocalChange.Removed>().none { it.meta.remoteId == "folder" }).isTrue()
+    }
+
+    @Test
     fun localRename_ambiguousSize_fallsThroughToAddRemove() {
         val store = listOf(
             SyncItemMeta("m", "id1", "root", "a.txt", false, 5),
@@ -949,6 +998,107 @@ class SyncEngineTest {
             .contains(PathUtil.normalize(agentsTask))
         fs.writeFile(root, agentsTask, "agents-v3".toByteArray())
         SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
+        assertThat(store.getLastSyncUtc("m1")).isNotNull()
+    }
+
+    @Test
+    fun reconcile_queueMove_boundNestedEvidence_keepsCloudKidsAndRemoteIds() = runTest {
+        val (store, fs, remote) = harness()
+        val todo = "Agents/roles/tester/todo/P1-move-test"
+        val doneParent = "Agents/roles/tester/done"
+        fs.createDirectory(root, "$todo/evidence")
+        fs.createDirectory(root, doneParent)
+        fs.writeFile(root, "$todo/index.html", "move-body-12".toByteArray())
+        fs.writeFile(root, "$todo/evidence/win-qs.png", byteArrayOf(9, 8, 7, 6, 5, 4, 3, 2))
+
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+        val taskId = store.getAll("m1").first {
+            PathUtil.normalize(it.relativePath) == PathUtil.normalize(todo)
+        }.remoteId
+        val evidenceId = store.getAll("m1").first {
+            PathUtil.normalize(it.relativePath) == PathUtil.normalize("$todo/evidence")
+        }.remoteId
+        val pngId = store.getAll("m1").first {
+            PathUtil.normalize(it.relativePath) == PathUtil.normalize("$todo/evidence/win-qs.png")
+        }.remoteId
+        assertThat(SyncMetaRemoteIdUniqueness.isBound(taskId)).isTrue()
+        assertThat(SyncMetaRemoteIdUniqueness.isBound(pngId)).isTrue()
+        assertThat(remote.childrenOf(taskId).any { it.id == evidenceId }).isTrue()
+        assertThat(remote.childrenOf(evidenceId).any { it.id == pngId }).isTrue()
+
+        fs.move(root, todo, "$doneParent/P1-move-test", isFolder = true)
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+
+        assertThat(fs.exists(root, todo)).isFalse()
+        val doneTask = store.getAll("m1").first {
+            PathUtil.normalize(it.relativePath) == PathUtil.normalize("$doneParent/P1-move-test")
+        }
+        val donePng = store.getAll("m1").first {
+            PathUtil.normalize(it.relativePath) ==
+                PathUtil.normalize("$doneParent/P1-move-test/evidence/win-qs.png")
+        }
+        assertThat(doneTask.remoteId).isEqualTo(taskId)
+        assertThat(donePng.remoteId).isEqualTo(pngId)
+        assertThat(remote.get(evidenceId)).isNotNull()
+        assertThat(remote.get(pngId)).isNotNull()
+        assertThat(remote.childrenOf(taskId).any { it.id == evidenceId }).isTrue()
+        assertThat(remote.childrenOf(evidenceId).any { it.id == pngId }).isTrue()
+    }
+
+    @Test
+    fun reconcile_leftoverEmptyRemoteIdEvidence_bindsRealRemoteIds() = runTest {
+        val (store, fs, remote) = harness()
+        val task = "Agents/roles/devops/done/P1-install-test"
+        fs.createDirectory(root, "$task/evidence")
+        fs.writeFile(root, "$task/index.html", "install-body".toByteArray())
+        fs.writeFile(root, "$task/evidence/win-qs.png", byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+
+        store.upsert(
+            SyncItemMeta(
+                mappingId = "m1",
+                remoteId = "00000000-0000-0000-0000-000000000000",
+                parentRemoteId = "",
+                relativePath = "$task/evidence",
+                isFolder = true,
+                sizeBytes = 8
+            )
+        )
+        store.upsert(
+            SyncItemMeta(
+                mappingId = "m1",
+                remoteId = "",
+                parentRemoteId = "",
+                relativePath = "$task/evidence/win-qs.png",
+                isFolder = false,
+                sizeBytes = 8
+            )
+        )
+        store.upsert(
+            SyncItemMeta(
+                mappingId = "m1",
+                remoteId = "",
+                parentRemoteId = "",
+                relativePath = "$task/evidence/install-pf.log",
+                isFolder = false,
+                sizeBytes = 5
+            )
+        )
+        fs.writeFile(root, "$task/evidence/install-pf.log", "pf-ok".toByteArray())
+
+        SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+        val evidence = store.getAll("m1").first {
+            PathUtil.normalize(it.relativePath) == PathUtil.normalize("$task/evidence")
+        }
+        val png = store.getAll("m1").first {
+            PathUtil.normalize(it.relativePath) == PathUtil.normalize("$task/evidence/win-qs.png")
+        }
+        val log = store.getAll("m1").first {
+            PathUtil.normalize(it.relativePath) == PathUtil.normalize("$task/evidence/install-pf.log")
+        }
+        assertThat(SyncMetaRemoteIdUniqueness.isBound(evidence.remoteId)).isTrue()
+        assertThat(SyncMetaRemoteIdUniqueness.isBound(png.remoteId)).isTrue()
+        assertThat(SyncMetaRemoteIdUniqueness.isBound(log.remoteId)).isTrue()
         assertThat(store.getLastSyncUtc("m1")).isNotNull()
     }
 

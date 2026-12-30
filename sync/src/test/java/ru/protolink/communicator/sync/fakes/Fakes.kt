@@ -8,6 +8,7 @@ import ru.protolink.communicator.sync.model.SyncItemMeta
 import ru.protolink.communicator.sync.ports.LocalFileSystem
 import ru.protolink.communicator.sync.ports.MetadataStore
 import ru.protolink.communicator.sync.ports.RemoteCloud
+import ru.protolink.communicator.sync.ports.RemoteCreateItem
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -255,6 +256,23 @@ class InMemoryRemoteCloud : RemoteCloud {
         val id = UUID.randomUUID().toString()
         nodes[id] = Node(id, parentId, name, false, bytes)
         return id
+    }
+
+    /** Production AddEntities persists TempId as Entity.Id so same-pass children keep parent links. */
+    override suspend fun addEntities(items: List<RemoteCreateItem>): List<String> {
+        val ids = ArrayList<String>(items.size)
+        for (item in items) {
+            val id = item.tempId.ifBlank { UUID.randomUUID().toString() }
+            nodes[id] = Node(
+                id,
+                item.parentId,
+                item.name,
+                item.isFolder,
+                if (item.isFolder) null else ByteArray(0)
+            )
+            ids += id
+        }
+        return ids
     }
 
     override suspend fun uploadFile(entityId: String, name: String, bytes: ByteArray, mimeType: String) {

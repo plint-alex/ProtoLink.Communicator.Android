@@ -61,6 +61,101 @@ object AgentsRoleQueuePaths {
     }
 
     /**
+     * Task/ask shell under a role queue or mailbox queue
+     * (`…/roles/<role>/todo|progress|hold|done/<leaf>`,
+     * `…/inbox|outbox/todo|done/<leaf>`). Descendants return false.
+     */
+    fun tryParseQueueTaskFolder(relativePath: String): QueueTaskFolder? {
+        val parts = PathUtil.normalize(relativePath)
+            .split('/')
+            .filter { it.isNotEmpty() }
+        for (i in parts.indices) {
+            if (!parts[i].equals("Agents", ignoreCase = true)) continue
+            if (i + 4 < parts.size &&
+                parts[i + 1].equals("roles", ignoreCase = true) &&
+                parts[i + 3].lowercase() in forceExcludedQueues &&
+                parts.size == i + 5
+            ) {
+                return QueueTaskFolder("roles/${parts[i + 2]}", parts[i + 3], parts[i + 4])
+            }
+            if (i + 3 < parts.size &&
+                parts[i + 1].lowercase() in mailboxRoots &&
+                parts[i + 2].lowercase() in mailboxExcludedQueues &&
+                parts.size == i + 4
+            ) {
+                return QueueTaskFolder(parts[i + 1], parts[i + 2], parts[i + 3])
+            }
+        }
+        return null
+    }
+
+    fun sameQueueTaskLeaf(leftPath: String, rightPath: String): Boolean {
+        val left = tryParseQueueTaskFolder(leftPath) ?: return false
+        val right = tryParseQueueTaskFolder(rightPath) ?: return false
+        return left.scopeKey == right.scopeKey && left.leaf == right.leaf
+    }
+
+    /**
+     * Local queue move: the same task/ask leaf already exists under a sibling queue.
+     * Ordinary Sync must not rematerialize the old Cloud queue path.
+     */
+    fun localSiblingQueueLeafExists(
+        relativePath: String,
+        siblingExists: (String) -> Boolean
+    ): Boolean {
+        val prefix = queueTaskPrefix(relativePath) ?: return false
+        val queues =
+            if (prefix.scopeKey.startsWith("roles/")) forceExcludedQueues
+            else mailboxExcludedQueues
+        for (queue in queues) {
+            val sibling = replaceQueueInPrefix(prefix.prefix, queue)
+            if (sibling == prefix.prefix) continue
+            if (siblingExists(sibling)) return true
+        }
+        return false
+    }
+
+    data class QueueTaskFolder(val scopeKey: String, val queue: String, val leaf: String)
+    private data class QueueTaskPrefix(val prefix: String, val scopeKey: String, val leaf: String)
+
+    private fun queueTaskPrefix(relativePath: String): QueueTaskPrefix? {
+        val parts = PathUtil.normalize(relativePath)
+            .split('/')
+            .filter { it.isNotEmpty() }
+        for (i in parts.indices) {
+            if (!parts[i].equals("Agents", ignoreCase = true)) continue
+            if (i + 4 < parts.size &&
+                parts[i + 1].equals("roles", ignoreCase = true) &&
+                parts[i + 3].lowercase() in forceExcludedQueues
+            ) {
+                return QueueTaskPrefix(
+                    parts.take(i + 5).joinToString("/"),
+                    "roles/${parts[i + 2]}",
+                    parts[i + 4]
+                )
+            }
+            if (i + 3 < parts.size &&
+                parts[i + 1].lowercase() in mailboxRoots &&
+                parts[i + 2].lowercase() in mailboxExcludedQueues
+            ) {
+                return QueueTaskPrefix(
+                    parts.take(i + 4).joinToString("/"),
+                    parts[i + 1],
+                    parts[i + 3]
+                )
+            }
+        }
+        return null
+    }
+
+    private fun replaceQueueInPrefix(prefix: String, newQueue: String): String {
+        val parts = prefix.split('/').filter { it.isNotEmpty() }.toMutableList()
+        if (parts.size < 2) return prefix
+        parts[parts.lastIndex - 1] = newQueue
+        return parts.joinToString("/")
+    }
+
+    /**
      * MSC3: ordinary Sync / AutoPush / Force Upload do not skip mapped paths.
      * Matcher kept so tests and leftover callers can assert upload-skip is off.
      */
