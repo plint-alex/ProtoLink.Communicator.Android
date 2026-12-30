@@ -410,11 +410,11 @@ class SyncEngineTest {
     }
 
     /**
-     * Tip 1.0.120: Sync-first local delete must still DeleteEntity after progressive Walk
-     * (1.0.119 soft full budget aborted before ApplyLocal Removed).
+     * Mapped Cloud-visible kids rematerialize after local bytes go missing.
+     * Progressive Walk must not treat gone local as DeleteEntity while Cloud still lists the kid.
      */
     @Test
-    fun reconcile_progressiveWalk_localRemoveStillDeletesRemote() = runTest {
+    fun reconcile_progressiveWalk_localGone_rematerializesCloudVisible() = runTest {
         val (store, fs, remote) = harness()
         val keepBytes = "keep-body".toByteArray()
         remote.seedFile("keep-f", "cloud-root", "keep.txt", keepBytes)
@@ -432,23 +432,26 @@ class SyncEngineTest {
 
         fs.delete(root, "at-sync-threeway-delete-test", true)
         SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
-        assertThat(remote.get(deleteId)).isNull()
+        assertThat(remote.get(deleteId)).isNotNull()
+        assertThat(fs.exists(root, "at-sync-threeway-delete-test")).isTrue()
         assertThat(
-            store.getAll("m1").none {
+            store.getAll("m1").any {
                 PathUtil.normalize(it.relativePath) == "at-sync-threeway-delete-test"
             }
         ).isTrue()
     }
 
     @Test
-    fun localRemove_deletesRemote() = runTest {
+    fun localGone_cloudStillLists_rematerializes() = runTest {
         val (store, fs, remote) = harness()
         fs.writeFile(root, "x.txt", "abc".toByteArray())
         SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
         fs.delete(root, "x.txt", false)
         SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
-        assertThat(store.getAll("m1")).isEmpty()
-        assertThat(remote.childrenOf("cloud-root")).isEmpty()
+        assertThat(fs.exists(root, "x.txt")).isTrue()
+        assertThat(String(fs.readFile(root, "x.txt"))).isEqualTo("abc")
+        assertThat(store.getAll("m1").any { it.relativePath == "x.txt" }).isTrue()
+        assertThat(remote.childrenOf("cloud-root").any { it.name == "x.txt" }).isTrue()
     }
 
     @Test
@@ -1104,7 +1107,7 @@ class SyncEngineTest {
 
     @Test
     fun pushLocal_deleteFixture_notBlockedByAgentsChurn() = runTest {
-        // Sibling three-way delete must still DeleteEntity while Agents queues churn.
+        // Cloud-listed missing local folder rematerializes; Agents churn must not DeleteEntity it.
         val (store, fs, remote) = harness()
         remote.seedFolder("del-f", "cloud-root", "at-sync-threeway-delete-test")
         fs.createDirectory(root, "notes")
@@ -1143,18 +1146,20 @@ class SyncEngineTest {
                 sizeBytes = 0
             )
         )
-        // Local gone → Removed; Agents dirty must not starve DeleteEntity.
+        // Local gone while Cloud still lists the folder — rematerialize, not DeleteEntity.
         fs.writeFile(root, agentsTask, "churn-v2".toByteArray())
         val applied = SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
         assertThat(applied).isAtLeast(1)
-        assertThat(remote.get("del-f")).isNull()
-        assertThat(store.getAll("m1").none { it.remoteId == "del-f" }).isTrue()
+        assertThat(remote.get("del-f")).isNotNull()
+        assertThat(fs.exists(root, "at-sync-threeway-delete-test")).isTrue()
+        assertThat(store.getAll("m1").any { it.remoteId == "del-f" }).isTrue()
         assertThat(store.getLastSyncUtc("m1")).isNotNull()
     }
 
     @Test
-    fun reconcile_agentsQueueChurn_stillDownloadsApiOnly_andDeletesLocalRemoved() = runTest {
-        // MSC3: ordinary Sync lists/uploads Agents; Api-only download + local-delete still converge.
+    fun reconcile_agentsQueueChurn_stillDownloadsApiOnly_andRematerializesMissingLocal() = runTest {
+        // MSC3: ordinary Sync lists/uploads Agents; Api-only download still lands.
+        // Cloud-listed missing local folder rematerializes rather than DeleteEntity.
         val (store, fs, remote) = harness()
         val keepBytes = "stable-keep".toByteArray()
         val dlBytes = "api-only-download".toByteArray()
@@ -1178,7 +1183,7 @@ class SyncEngineTest {
         val agentsLocal = "Agents/roles/frontend-developer/todo/P0-churn-shell/index.html"
         fs.createDirectory(root, PathUtil.parentOf(agentsLocal))
         fs.writeFile(root, agentsLocal, "agents-local".toByteArray())
-        // Delete fixture: meta+remote exist; local gone → ApplyLocal Removed → DeleteEntity.
+        // Cloud-listed folder with meta and no local path rematerializes.
         store.upsert(
             SyncItemMeta(
                 mappingId = "m1",
@@ -1226,14 +1231,15 @@ class SyncEngineTest {
 
         assertThat(fs.exists(root, "at-sync-threeway-download-test")).isTrue()
         assertThat(String(fs.readFile(root, "at-sync-threeway-download-test"))).isEqualTo("api-only-download")
-        assertThat(remote.get("del-f")).isNull()
-        assertThat(store.getAll("m1").none { it.remoteId == "del-f" }).isTrue()
+        assertThat(remote.get("del-f")).isNotNull()
+        assertThat(fs.exists(root, "at-sync-threeway-delete-test")).isTrue()
+        assertThat(store.getAll("m1").any { it.remoteId == "del-f" }).isTrue()
         assertThat(fs.exists(root, agentsLocal)).isTrue()
         assertThat(store.getLastSyncUtc("m1")).isNotNull()
     }
 
     @Test
-    fun reconcile_warmAgentsDocsMeta_doesNotFalseRemove_stillDownloadsAndDeletes() = runTest {
+    fun reconcile_warmAgentsDocsMeta_doesNotFalseRemove_stillDownloadsAndRematerializes() = runTest {
         // MSC3: ordinary Walk lists Agents/docs; wipe protect must not SAF-delete warm docs.
         val (store, fs, remote) = harness()
         val keepBytes = "stable-keep".toByteArray()
@@ -1321,8 +1327,9 @@ class SyncEngineTest {
         assertThat(fs.exists(root, "at-sync-threeway-download-test")).isTrue()
         assertThat(String(fs.readFile(root, "at-sync-threeway-download-test")))
             .isEqualTo("api-only-download-116")
-        assertThat(remote.get("del-f")).isNull()
-        assertThat(store.getAll("m1").none { it.remoteId == "del-f" }).isTrue()
+        assertThat(remote.get("del-f")).isNotNull()
+        assertThat(fs.exists(root, "at-sync-threeway-delete-test")).isTrue()
+        assertThat(store.getAll("m1").any { it.remoteId == "del-f" }).isTrue()
         // Must not wipe Agents/docs as false remote-Removed (1.0.115 queue-only protect gap).
         assertThat(fs.exists(root, docsLocal)).isTrue()
         assertThat(store.getAll("m1").any { it.remoteId == "agents-ops-idx" }).isTrue()

@@ -81,14 +81,24 @@ class MappedCloudKidMaterializeTest {
     }
 
     @Test
-    fun autoPush_syncedLocalDelete_stillDeletesCloud() = runTest {
+    fun autoPush_localGone_cloudStillListsKid_rematerializes_notDelete() = runTest {
         val (store, fs, inner) = seedWarmMappedKeeper(kidOnDisk = true, kidInMeta = true)
         fs.delete(root, "at_nbp1_note_test/index.html", false)
+        var deletes = 0
+        val remote = object : RemoteCloud by inner {
+            override suspend fun delete(entityId: String) {
+                deletes++
+                inner.delete(entityId)
+            }
+        }
 
-        SyncEngine(store, fs, inner).pushLocalChanges(listOf(mapping))
+        SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
 
-        assertThat(inner.get("kid-file")).isNull()
-        assertThat(store.getAll("m1").none { it.remoteId == "kid-file" }).isTrue()
+        assertThat(fs.exists(root, "at_nbp1_note_test/index.html")).isTrue()
+        assertThat(String(fs.readFile(root, "at_nbp1_note_test/index.html"))).isEqualTo("cloud-only-kid-body")
+        assertThat(deletes).isEqualTo(0)
+        assertThat(inner.get("kid-file")).isNotNull()
+        assertThat(store.getAll("m1").any { it.remoteId == "kid-file" }).isTrue()
     }
 
     private fun seedWarmMappedKeeper(

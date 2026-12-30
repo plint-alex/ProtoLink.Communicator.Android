@@ -261,8 +261,9 @@ class SyncEngine(
         for (mapping in ready) {
             coroutineContext.ensureActive()
             val dirty = mutableSetOf<String>()
-            // Live mapped LastSync is often AutoPush. Cloud-only kids must land here;
-            // ApplyLocal still sees an empty walk so a Synced local delete remains DeleteEntity.
+            // Live mapped LastSync is often AutoPush. Cloud-only kids must land here.
+            // Cloud-listed missing locals rematerialize before ApplyLocal so a gone
+            // local kid is not DeleteEntity.
             materializeMappedCloudKidsForAutoPush(mapping, byId, dirty)
             // MSC3: AutoPush uploads every mapped path including Agents queue churn.
             // SFC1: bounded multi-pass so nested Adds settle without Force.
@@ -279,8 +280,9 @@ class SyncEngine(
 
     /**
      * AutoPush LastSync on a warm mapped root used to skip the Cloud walk, so Cloud-only
-     * kids never landed. Small maps walk and materialize Adds; large maps only rematerialize
-     * awaiting-local-bytes rows. Walk failure continues into ApplyLocal.
+     * kids never landed. Small maps walk and materialize Adds, then rematerialize Cloud-listed
+     * missing locals. Large maps only rematerialize awaiting-local-bytes rows. Walk failure
+     * continues into ApplyLocal.
      */
     private suspend fun materializeMappedCloudKidsForAutoPush(
         mapping: SyncMapping,
@@ -1402,28 +1404,8 @@ class SyncEngine(
                 }
             }
         }
-        if (autoPushMaterializeOnly) {
-            rematerializeAwaitingListedMissingLocals(mapping, cross, stillVisible, dirty)
-        } else {
-            rematerializeWalkListedMissingLocals(mapping, cross, stillVisible, dirty)
-        }
+        rematerializeWalkListedMissingLocals(mapping, cross, stillVisible, dirty)
         return applied
-    }
-
-    private suspend fun rematerializeAwaitingListedMissingLocals(
-        mapping: SyncMapping,
-        cross: List<RemoteChangeClassifier.RemoteLocated>,
-        stillVisible: Set<String>,
-        dirty: MutableSet<String>
-    ) {
-        for (row in store.getAll(mapping.id)) {
-            if (row.isFolder) continue
-            if (!CloudItemSyncStatus.isAwaitingLocalBytes(row.syncPhase)) continue
-            val listed = cross.any { it.mappingId == mapping.id && it.entry.id == row.remoteId } ||
-                row.remoteId in stillVisible
-            if (!listed) continue
-            rematerializeMappedLocal(mapping, row, dirty)
-        }
     }
 
     private suspend fun rematerializeWalkListedMissingLocals(
