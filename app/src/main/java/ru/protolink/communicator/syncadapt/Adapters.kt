@@ -830,21 +830,52 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             // guessed document id — stale MediaProvider ids after shell rm false-positive and
             // can hide LocalChange.Removed (LOCAL_DELETE_NOT_REMOTE_DELETE).
             if (SafPrimaryPath.tryResolveExisting(tree, n) != null) return@runCatching true
+            // chmod 000: app-uid File.exists is false while the parent still lists the name.
+            if (primaryListedName(tree, n)) return@runCatching true
             find(rootPath, n) != null
         }.getOrDefault(false)
 
-    override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
-        runCatching {
+    override fun fileLengthBytes(rootPath: String, relativePath: String): Long? {
+        return try {
             val n = relativePath.replace('\\', '/').trim('/')
             val tree = treeUri(rootPath)
+            val primary = SafPrimaryPath.tryResolve(tree, n)
             // Prefer primary File.length (Win FileInfo) before any SAF open.
-            SafPrimaryPath.tryResolveExisting(tree, n)?.takeIf { it.isFile }?.length()?.let {
-                return@runCatching it
+            if (primary != null && primary.isFile) {
+                primary.length()
+            } else if (primary != null && primaryListedName(tree, n) && !primary.canRead()) {
+                throw java.io.FileNotFoundException(
+                    "${primary.absolutePath}: open failed: EACCES (Permission denied)"
+                )
+            } else {
+                val found = find(rootPath, n) ?: return null
+                if (found.isDirectory) return null
+                uriByteLength(found.uri, tree, n)
             }
-            val found = find(rootPath, n) ?: return@runCatching null
-            if (found.isDirectory) return@runCatching null
-            uriByteLength(found.uri, tree, n)
-        }.getOrNull()
+        } catch (e: Exception) {
+            if (SyncLockedFile.isLocked(e)) throw e
+            null
+        }
+    }
+
+    override fun canReadMappedFile(rootPath: String, relativePath: String): Boolean =
+        runCatching {
+            val tree = treeUri(rootPath)
+            val n = relativePath.replace('\\', '/').trim('/')
+            val primary = SafPrimaryPath.tryResolve(tree, n) ?: return@runCatching true
+            if (primary.isDirectory) return@runCatching true
+            if (primary.exists()) return@runCatching primary.canRead()
+            // Listed but File.exists false is the chmod 000 / FUSE class — not missing.
+            !primaryListedName(tree, n)
+        }.getOrDefault(true)
+
+    /** Parent Os.listdir still names a chmod 000 child when File.exists is false. */
+    private fun primaryListedName(tree: android.net.Uri, relativePath: String): Boolean {
+        val file = SafPrimaryPath.tryResolve(tree, relativePath) ?: return false
+        val parent = file.parentFile ?: return false
+        val want = file.name
+        return SafPrimaryPath.listChildNames(parent).any { it.equals(want, ignoreCase = true) }
+    }
 
     private fun mimeForName(name: String): String = when {
         name.endsWith(".html", true) || name.endsWith(".htm", true) -> "text/html"

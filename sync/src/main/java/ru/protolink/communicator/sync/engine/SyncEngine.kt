@@ -613,17 +613,38 @@ class SyncEngine(
             if (resume.shouldSkipSettledItem(mapping.id, path)) continue
             resume.markItemEntered(mapping.id, path)
 
-            val localSize = fs.fileLengthBytes(mapping.localRootPath, path)
-
-            // Missing local while meta exists = user deleted (or rename). Let structural
-            // local phase handle Removed/Renamed — do not re-download here.
-            if (localSize == null) {
-                resume.markItemSettled(mapping.id, path)
-                continue
+            var localSize = try {
+                fs.fileLengthBytes(mapping.localRootPath, path)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (trySoftFailMappedByteIo("ApplyComparePhase", path, e)) continue
+                throw e
             }
+            val localReadable = fs.canReadMappedFile(mapping.localRootPath, path)
+
+            // chmod 000 / EACCES can make File.exists false so length is null. Probe read
+            // (lock sleep-retry) before treating the path as user-deleted.
+            if (localSize == null) {
+                val probed = try {
+                    fs.readFile(mapping.localRootPath, path)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (SyncMissingLocalPath.isMissing(e)) {
+                        resume.markItemSettled(mapping.id, path)
+                        continue
+                    }
+                    if (trySoftFailMappedByteIo("ApplyComparePhase", path, e)) continue
+                    throw e
+                }
+                localSize = probed.size.toLong()
+            }
+            val mappedSize = checkNotNull(localSize)
 
             // Empty / tiny stubs: prefer remote when cloud likely has real content.
-            if (localSize == 0L || (localSize < 64L && (located.entry.sizeBytes ?: 0L) > localSize)) {
+            // Unreadable lock is not an empty stub — hash/read below sleep-retries.
+            if (localReadable &&
+                (mappedSize == 0L || (mappedSize < 64L && (located.entry.sizeBytes ?: 0L) > mappedSize))
+            ) {
                 val bytes = downloadFile(meta.remoteId, meta.relativePath)
                 if (bytes != null && bytes.isNotEmpty()) {
                     try {
@@ -650,8 +671,10 @@ class SyncEngine(
             }
 
             // Size+baseline+listing fast path: avoid SHA-256 of every unchanged file (Win 1.0.75).
-            if (ContentHashUtil.canSkipCompareWithoutHash(
-                    localSize,
+            // Unreadable mapped bytes must still hash/read so SLK1 can sleep-retry.
+            if (localReadable &&
+                ContentHashUtil.canSkipCompareWithoutHash(
+                    mappedSize,
                     meta.sizeBytes,
                     meta.contentHash,
                     located.entry.updateTime,
@@ -1352,6 +1375,23 @@ class SyncEngine(
                     } else {
                         val name = PathUtil.nameOf(u.meta.relativePath)
                         val bytes = fs.readFile(mapping.localRootPath, u.meta.relativePath)
+                        // Empty dest after a locked download must not upload 0 B over the cloud blob.
+                        if (bytes.isEmpty() && u.meta.sizeBytes > 0L) {
+                            val cloud = downloadFile(u.meta.remoteId, u.meta.relativePath)
+                            if (cloud != null && cloud.isNotEmpty()) {
+                                fs.writeFile(mapping.localRootPath, u.meta.relativePath, cloud)
+                                store.upsert(
+                                    u.meta.copy(
+                                        sizeBytes = cloud.size.toLong(),
+                                        contentHash = ContentHashUtil.sha256Hex(cloud),
+                                        remoteUpdateTime = Instant.now()
+                                    )
+                                )
+                                dirty.add(updatedPath)
+                                applied++
+                            }
+                            continue
+                        }
                         uploadFile(u.meta.remoteId, name, bytes, mimeOf(name), u.meta.relativePath)
                         store.upsert(
                             u.meta.copy(
@@ -1381,6 +1421,12 @@ class SyncEngine(
                 coroutineContext.ensureActive()
                 // Content convergence is owned by applyComparePhase (always hash-verify).
                 // Do not upload here — that overwrote unknown cloud content when download failed.
+                // chmod 000 can report length 0; do not stamp meta size 0 over a non-empty baseline.
+                if (u.newSize == 0L && u.meta.sizeBytes > 0L &&
+                    !fs.canReadMappedFile(mapping.localRootPath, u.meta.relativePath)
+                ) {
+                    continue
+                }
                 store.upsert(u.meta.copy(sizeBytes = u.newSize))
             }
         }

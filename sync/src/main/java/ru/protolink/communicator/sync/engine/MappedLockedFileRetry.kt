@@ -49,4 +49,17 @@ class MappedLockedRetryingFs(
             inner.writeFile(rootPath, relativePath, bytes)
         }
     }
+
+    override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+        try {
+            MappedLockedFileRetry.run(relativePath, onWait) {
+                inner.fileLengthBytes(rootPath, relativePath)
+            }
+        } catch (e: Exception) {
+            if (SyncLockedFile.isLocked(e)) throw e
+            null
+        }
+
+    override fun canReadMappedFile(rootPath: String, relativePath: String): Boolean =
+        inner.canReadMappedFile(rootPath, relativePath)
 }

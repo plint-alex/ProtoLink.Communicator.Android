@@ -94,6 +94,12 @@ interface LocalFileSystem {
             if (!exists(rootPath, relativePath)) return null
             readFile(rootPath, relativePath).size.toLong()
         }.getOrNull()
+
+    /**
+     * SLK1: false when the mapped file is present but unreadable (chmod 000 / EACCES).
+     * Default true keeps unit fakes on the size+hash fast path.
+     */
+    fun canReadMappedFile(rootPath: String, relativePath: String): Boolean = true
 }
 
 /** One row for [RemoteCloud.addEntities] (Win CloudBatchCreate.PlannedItem). */
