@@ -44,6 +44,7 @@ import ru.protolink.communicator.navigation.QuickStoreNotesPaneVisibility
 import ru.protolink.communicator.sync.engine.ContentHashUtil
 import ru.protolink.communicator.sync.engine.MappedSyncLiveStatus
 import ru.protolink.communicator.sync.engine.MappedSyncLiveStatusStore
+import ru.protolink.communicator.sync.engine.MappedSyncResumeCursorStore
 import ru.protolink.communicator.sync.engine.MappedSyncStatusFormat
 import ru.protolink.communicator.sync.engine.SyncEngine
 import ru.protolink.communicator.sync.model.SyncMapping
@@ -551,6 +552,10 @@ class MainViewModel @Inject constructor(
     /** SPS1 / LDS1: sidecar live mapped-Sync status. UI paints StatusText from this store. */
     private val mappedSyncLiveStatusStore by lazy {
         MappedSyncLiveStatusStore(appContext.filesDir)
+    }
+    /** SRC1: sidecar mapped-sync-resume-cursor.json. Do not rewrite Room meta on walk ticks. */
+    private val mappedSyncResumeCursorStore by lazy {
+        MappedSyncResumeCursorStore.forDir(appContext.filesDir)
     }
     /** Current UserContacts bag id (prefer-online ASAP persist). */
     @Volatile private var userContactsBagId: String? = null
@@ -6844,7 +6849,8 @@ class MainViewModel @Inject constructor(
             metadataStore,
             localFs,
             remoteCloud,
-            onLiveStatus = { live -> paintMappedSyncLiveStatus(live) }
+            onLiveStatus = { live -> paintMappedSyncLiveStatus(live) },
+            resumeStore = mappedSyncResumeCursorStore
         )
 
     /** Force (or conflict resolve) owns the status banner — do not clobber with coalesce text. */

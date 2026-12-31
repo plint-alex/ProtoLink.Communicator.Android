@@ -14,6 +14,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import ru.protolink.communicator.data.MappingStore
+import ru.protolink.communicator.sync.engine.MappedSyncResumeCursorStore
 import ru.protolink.communicator.sync.engine.SyncEngine
 import ru.protolink.communicator.sync.model.SyncMapping
 import ru.protolink.communicator.sync.ports.MetadataStore
@@ -66,7 +67,12 @@ class SyncWorker @AssistedInject constructor(
             ) {
                 Log.i(TAG, "Reconcile ${mappings.size} mapping(s)")
                 val result = SyncFlight.runDeferringToForce {
-                    SyncEngine(metadataStore, localFs, remote).reconcileAll(mappings)
+                    SyncEngine(
+                        metadataStore,
+                        localFs,
+                        remote,
+                        resumeStore = MappedSyncResumeCursorStore.forDir(applicationContext.filesDir)
+                    ).reconcileAll(mappings)
                 }
                 if (result == null) {
                     Log.i(TAG, "Reconcile yielded to Force")
