@@ -627,6 +627,19 @@ class MainViewModel @Inject constructor(
     /** Win _listingHydrateGeneration — supersede in-flight IncludeValues when Refresh stacks. */
     private val listingHydrateGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /**
+     * LastOpen listing-disk paint from [init] → [ensureCloudRoot] touches these
+     * before later class-body initializers. Must stay **above** [init]:
+     * 1.2.75 cold start NPE Iterable.iterator on null [knownCloudRootIds]
+     * when Soft Ready mapped-root paint ran during Main.immediate listing load.
+     */
+    private var cloudRootId: String? = null
+    /** User-parented CloudRoot ids from last ensure pass (multi-root guard). */
+    private val knownCloudRootIds = linkedSetOf<String>()
+    private var currentFolderId: String? = null
+    private data class LocalOnlyBrowseRef(val treeUri: String, val documentId: String?)
+    private val localOnlyBrowseById = mutableMapOf<String, LocalOnlyBrowseRef>()
+
     /** Messenger contacts load generation — supersede slower older fetches (#messenger-startup-priority). */
     private val contactsLoadGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -1134,10 +1147,6 @@ class MainViewModel @Inject constructor(
     ): ru.protolink.communicator.data.ChangePasswordOutcome =
         auth.changePassword(currentPassword, newPassword)
 
-    private var cloudRootId: String? = null
-    /** User-parented CloudRoot ids from last ensure pass (multi-root guard). */
-    private val knownCloudRootIds = linkedSetOf<String>()
-
     /** Keep private [cloudRootId] and UiState.myCloudRootId in lockstep (CBR1 path strip). */
     private fun assignCloudRootId(id: String?) {
         cloudRootId = id
@@ -1145,7 +1154,6 @@ class MainViewModel @Inject constructor(
             if (cur.myCloudRootId == id) cur else cur.copy(myCloudRootId = id)
         }
     }
-    private var currentFolderId: String? = null
 
     private fun uiLang(): String = Locale.getDefault().toLanguageTag()
 
@@ -10748,10 +10756,6 @@ class MainViewModel @Inject constructor(
         }
         refreshQuickStoreNotesPane()
     }
-
-    private data class LocalOnlyBrowseRef(val treeUri: String, val documentId: String?)
-
-    private val localOnlyBrowseById = mutableMapOf<String, LocalOnlyBrowseRef>()
 
     private fun listLocalOnlyChildren(
         treeUriStr: String,
