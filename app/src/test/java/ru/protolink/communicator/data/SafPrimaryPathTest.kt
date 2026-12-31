@@ -68,6 +68,16 @@ class SafPrimaryPathTest {
     }
 
     @Test
+    fun isAccessDenied_eaccesAndPermissionDenied() {
+        assertThat(
+            SafPrimaryPath.isAccessDenied(
+                java.io.FileNotFoundException("open failed: EACCES (Permission denied)")
+            )
+        ).isTrue()
+        assertThat(SafPrimaryPath.isAccessDenied(java.io.IOException("disk full"))).isFalse()
+    }
+
+    @Test
     fun writeBytesOverwrite_recreatesAfterGoneLocal() {
         val file = tmp.newFile("kid_cloudonly_test.txt")
         file.writeText("old")

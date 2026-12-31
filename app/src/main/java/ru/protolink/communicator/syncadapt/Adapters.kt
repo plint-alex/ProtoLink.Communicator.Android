@@ -689,9 +689,18 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             val guess = SafTreeLister.documentUri(
                 tree, NotesTreeBuilder.folderDocumentId(tree, n)
             )
-            tryReadMappedBytes {
-                context.contentResolver.openInputStream(guess)?.use { it.readBytes() }
-            }?.let { return it }
+            try {
+                tryReadMappedBytes {
+                    context.contentResolver.openInputStream(guess)?.use { it.readBytes() }
+                }?.let { return it }
+            } catch (e: Exception) {
+                if (!SyncLockedFile.isLocked(e)) throw e
+                // MediaProvider can stay EACCES after chmod lift. Readable primary File still wins.
+                SafPrimaryPath.tryResolve(tree, n)?.takeIf { it.isFile && it.canRead() }?.let { file ->
+                    tryReadMappedBytes { file.readBytes() }?.let { return it }
+                }
+                throw e
+            }
         }
         SafPrimaryPath.tryResolve(tree, n)?.takeIf { !it.isDirectory }?.let { file ->
             tryReadMappedBytes { file.readBytes() }?.let { return it }

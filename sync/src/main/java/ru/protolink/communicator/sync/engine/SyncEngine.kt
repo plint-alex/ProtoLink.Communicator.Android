@@ -162,6 +162,30 @@ class SyncEngine(
         onVisitFolder = { emitWalkFolder(mapping, it) }
     )
 
+    /**
+     * AT-SLK1-2: empty dest restores cloud bytes. Do not upload 0 B over a non-empty remote.
+     * Write lock still sleep-retries via MappedLockedRetryingFs.
+     */
+    private suspend fun restoreEmptyMappedDest(
+        mapping: SyncMapping,
+        meta: SyncItemMeta,
+        path: String,
+        dirty: MutableSet<String>
+    ): Boolean {
+        val cloud = downloadFile(meta.remoteId, meta.relativePath)
+        if (cloud == null || cloud.isEmpty()) return false
+        fs.writeFile(mapping.localRootPath, meta.relativePath, cloud)
+        store.upsert(
+            meta.copy(
+                sizeBytes = cloud.size.toLong(),
+                contentHash = ContentHashUtil.sha256Hex(cloud),
+                remoteUpdateTime = Instant.now()
+            )
+        )
+        dirty.add(path)
+        return true
+    }
+
     /** CDC1: honor Delete-confirm abort gate on getFile (soft-null; siblings continue). */
     private suspend fun downloadFile(entityId: String, relativePath: String = ""): ByteArray? {
         reportByteActivity(relativePath, MappedSyncByteDirection.Download)
@@ -684,9 +708,13 @@ class SyncEngine(
             val mappedSize = checkNotNull(localSize)
 
             // Empty / tiny stubs: prefer remote when cloud likely has real content.
-            // Unreadable lock is not an empty stub — hash/read below sleep-retries.
-            if (localReadable &&
-                (mappedSize == 0L || (mappedSize < 64L && (located.entry.sizeBytes ?: 0L) > mappedSize))
+            // 0 B dest with a non-empty baseline restores even when MediaProvider still
+            // denies read after chmod lift (AT-SLK1-2). Unreadable non-empty lock still
+            // hash/read sleep-retries — do not treat that as an empty stub.
+            val emptyDestNeedsCloud = mappedSize == 0L && meta.sizeBytes > 0L
+            if (emptyDestNeedsCloud ||
+                (localReadable &&
+                    (mappedSize == 0L || (mappedSize < 64L && (located.entry.sizeBytes ?: 0L) > mappedSize)))
             ) {
                 val bytes = downloadFile(meta.remoteId, meta.relativePath)
                 if (bytes != null && bytes.isNotEmpty()) {
@@ -1417,22 +1445,16 @@ class SyncEngine(
                         store.upsert(u.meta.copy(sizeBytes = u.newSize))
                     } else {
                         val name = PathUtil.nameOf(u.meta.relativePath)
-                        val bytes = fs.readFile(mapping.localRootPath, u.meta.relativePath)
                         // Empty dest after a locked download must not upload 0 B over the cloud blob.
+                        // Length 0 is enough — do not require a MediaProvider read that can stay EACCES after chmod lift.
+                        val localLen = fs.fileLengthBytes(mapping.localRootPath, u.meta.relativePath)
+                        if (localLen == 0L && u.meta.sizeBytes > 0L) {
+                            if (restoreEmptyMappedDest(mapping, u.meta, updatedPath, dirty)) applied++
+                            continue
+                        }
+                        val bytes = fs.readFile(mapping.localRootPath, u.meta.relativePath)
                         if (bytes.isEmpty() && u.meta.sizeBytes > 0L) {
-                            val cloud = downloadFile(u.meta.remoteId, u.meta.relativePath)
-                            if (cloud != null && cloud.isNotEmpty()) {
-                                fs.writeFile(mapping.localRootPath, u.meta.relativePath, cloud)
-                                store.upsert(
-                                    u.meta.copy(
-                                        sizeBytes = cloud.size.toLong(),
-                                        contentHash = ContentHashUtil.sha256Hex(cloud),
-                                        remoteUpdateTime = Instant.now()
-                                    )
-                                )
-                                dirty.add(updatedPath)
-                                applied++
-                            }
+                            if (restoreEmptyMappedDest(mapping, u.meta, updatedPath, dirty)) applied++
                             continue
                         }
                         uploadFile(u.meta.remoteId, name, bytes, mimeOf(name), u.meta.relativePath)
@@ -1464,10 +1486,15 @@ class SyncEngine(
                 coroutineContext.ensureActive()
                 // Content convergence is owned by applyComparePhase (always hash-verify).
                 // Do not upload here — that overwrote unknown cloud content when download failed.
-                // chmod 000 can report length 0; do not stamp meta size 0 over a non-empty baseline.
-                if (u.newSize == 0L && u.meta.sizeBytes > 0L &&
-                    !fs.canReadMappedFile(mapping.localRootPath, u.meta.relativePath)
-                ) {
+                // Empty dest with a non-empty baseline: restore cloud bytes; never stamp meta 0.
+                if (u.newSize == 0L && u.meta.sizeBytes > 0L) {
+                    val path = PathUtil.normalize(u.meta.relativePath)
+                    try {
+                        if (restoreEmptyMappedDest(mapping, u.meta, path, dirty)) applied++
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (!trySoftFailMappedByteIo("ApplyLocalPhase.Updated", path, e)) throw e
+                    }
                     continue
                 }
                 store.upsert(u.meta.copy(sizeBytes = u.newSize))

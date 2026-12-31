@@ -363,6 +363,110 @@ class SyncEngineSlk1Test {
     }
 
     @Test
+    fun pushLocal_emptyDest_unreadableRead_restoresCloudBytes() = runTest {
+        MappedLockedFileRetry.sleepMs = { }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("locked", "cloud-root", "slk1-download-retry-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-download-retry-test.bin", ByteArray(0))
+        store.upsert(
+            meta(
+                "locked",
+                "slk1-download-retry-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17
+            )
+        )
+        val denyingRead = object : LocalFileSystem by inner {
+            override fun readFile(rootPath: String, relativePath: String): ByteArray {
+                if (relativePath == "slk1-download-retry-test.bin" &&
+                    inner.fileLengthBytes(rootPath, relativePath) == 0L
+                ) {
+                    throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                }
+                return inner.readFile(rootPath, relativePath)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+
+            override fun canReadMappedFile(rootPath: String, relativePath: String): Boolean {
+                if (relativePath == "slk1-download-retry-test.bin" &&
+                    inner.fileLengthBytes(rootPath, relativePath) == 0L
+                ) {
+                    return false
+                }
+                return inner.canReadMappedFile(rootPath, relativePath)
+            }
+        }
+        try {
+            SyncEngine(store, denyingRead, remote).pushLocalChanges(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-download-retry-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun reconcile_emptyDest_unreadable_restoresCloudBytes() = runTest {
+        MappedLockedFileRetry.sleepMs = { }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("locked", "cloud-root", "slk1-download-retry-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-download-retry-test.bin", ByteArray(0))
+        val stamped = Instant.parse("2026-12-31T05:00:00Z")
+        store.upsert(
+            meta(
+                "locked",
+                "slk1-download-retry-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17,
+                stamped
+            )
+        )
+        val denyingRead = object : LocalFileSystem by inner {
+            override fun readFile(rootPath: String, relativePath: String): ByteArray {
+                if (relativePath == "slk1-download-retry-test.bin" &&
+                    inner.fileLengthBytes(rootPath, relativePath) == 0L
+                ) {
+                    throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                }
+                return inner.readFile(rootPath, relativePath)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+
+            override fun canReadMappedFile(rootPath: String, relativePath: String): Boolean {
+                if (relativePath == "slk1-download-retry-test.bin" &&
+                    inner.fileLengthBytes(rootPath, relativePath) == 0L
+                ) {
+                    return false
+                }
+                return inner.canReadMappedFile(rootPath, relativePath)
+            }
+        }
+        try {
+            SyncEngine(store, denyingRead, remote).reconcileAll(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-download-retry-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
     fun pushLocal_emptyDest_doesNotUploadZeroOverNonEmptyRemote() = runTest {
         MappedLockedFileRetry.sleepMs = { }
         val prevLag = SyncEngine.mapRootRelistLagMs

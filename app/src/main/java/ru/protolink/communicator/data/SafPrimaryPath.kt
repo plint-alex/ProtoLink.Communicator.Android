@@ -62,14 +62,24 @@ object SafPrimaryPath {
             file.writeBytes(bytes)
             return
         } catch (e: Exception) {
+            if (isAccessDenied(e) && file.exists()) {
+                rematerializeAfterDeniedWrite(file, bytes)
+                return
+            }
             if (!isAlreadyExists(e)) throw e
         }
         if (file.exists()) {
-            file.outputStream().use { out ->
-                out.write(bytes)
-                out.flush()
+            try {
+                file.outputStream().use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                return
+            } catch (e: Exception) {
+                if (!isAccessDenied(e)) throw e
+                rematerializeAfterDeniedWrite(file, bytes)
+                return
             }
-            return
         }
         runCatching { file.delete() }
         file.parentFile?.mkdirs()
@@ -77,6 +87,36 @@ object SafPrimaryPath {
             out.write(bytes)
             out.flush()
         }
+    }
+
+    /**
+     * Existing dest can stay MediaProvider-denied after chmod lift. True-missing rematerialize
+     * works because the leaf is gone — delete then create the same way.
+     */
+    private fun rematerializeAfterDeniedWrite(file: File, bytes: ByteArray) {
+        runCatching { file.delete() }
+        if (file.exists()) {
+            throw java.io.FileNotFoundException(
+                "${file.absolutePath}: open failed: EACCES (Permission denied)"
+            )
+        }
+        file.parentFile?.mkdirs()
+        file.writeBytes(bytes)
+    }
+
+    fun isAccessDenied(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            val msg = cur.message ?: ""
+            if (msg.contains("EACCES", ignoreCase = true) ||
+                msg.contains("Permission denied", ignoreCase = true) ||
+                msg.contains("EPERM", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 
     fun isAlreadyExists(error: Throwable): Boolean {
