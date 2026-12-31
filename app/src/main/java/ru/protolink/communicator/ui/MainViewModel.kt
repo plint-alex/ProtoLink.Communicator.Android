@@ -1988,6 +1988,13 @@ class MainViewModel @Inject constructor(
      */
     fun ensureQuickStoreFolderTree() {
         viewModelScope.launch {
+            // LDS1 AT-LDS1-2: cold QS paints LastOpen listing-cache before CloudRoot GetEntities.
+            // Only when no real folder is listed yet — later size changes must not yank nav back.
+            if (currentFolderId.isNullOrBlank() ||
+                CloudVirtualNodes.isVirtual(currentFolderId.orEmpty())
+            ) {
+                tryOpenLastOpenFromListingDisk()
+            }
             if (cloudRootId.isNullOrBlank()) {
                 runCatching { ensureCloudRoot() }
             }
@@ -2267,10 +2274,51 @@ class MainViewModel @Inject constructor(
 
     suspend fun ensureCloudRoot() {
         val userId = auth.current()?.userId ?: return
+        // LDS1 / Win CTS1: paint LastOpen listing-cache before CloudRoot GetEntities.
+        tryOpenLastOpenFromListingDisk()
         val id = resolveCanonicalCloudRootId(userId) ?: return
         assignCloudRootId(id)
         folderTreeCodes[id.lowercase()] = CloudCodes.CLOUD_ROOT
         openMyCloud()
+    }
+
+    /**
+     * LDS1 AT-LDS1-2: open LastOpen from listing-cache without awaiting CloudRoot resolve.
+     * Does not crown LastOpen as canonical My Cloud (Win CTS1 / AT-MAP-2).
+     */
+    private fun tryOpenLastOpenFromListingDisk(): Boolean {
+        val lastOpen = settingsStore.load().lastOpenCloudEntityId?.trim().orEmpty()
+        if (lastOpen.isBlank() || CloudVirtualNodes.isVirtual(lastOpen)) return false
+        val cached = cloudListingDiskCache.tryLoad(lastOpen)
+        if (!cloudListingDiskCache.hasSavedListing(lastOpen) ||
+            !PreferOnlineUiCache.shouldOpenLastOpenFromListingDisk(cached.isNotEmpty()) ||
+            !UiLocalDbSyncLds1.shouldOpenLastOpenFromListingDiskBeforeCloudRootResolve(
+                listingCacheHasKids = cached.isNotEmpty()
+            )
+        ) {
+            return false
+        }
+        val lang = uiLang()
+        currentFolderId = lastOpen
+        clearCloudFileOpen()
+        folderTreeRootId = lastOpen
+        folderTreeExpanded.add(lastOpen)
+        folderTreeNames.putIfAbsent(lastOpen, ShareSheetCloudStrings.myCloud(lang))
+        _state.update {
+            it.copy(
+                breadcrumb = CloudBrowseRoot.myCloudCrumb(
+                    lastOpen,
+                    ShareSheetCloudStrings.myCloud(lang)
+                )
+            )
+        }
+        loadCloudFolder(lastOpen)
+        tryPaintFolderTreeAsap()
+        Log.i(
+            "ProtoLinkCloud",
+            "LastOpen listing-disk paint id=$lastOpen count=${cached.size}"
+        )
+        return true
     }
 
     /**
@@ -3970,7 +4018,7 @@ class MainViewModel @Inject constructor(
         statusAfterLoad: String?
     ) {
         try {
-            val items = loadCloudFolderChildrenLight(folderId)
+            val liveItems = loadCloudFolderChildrenLight(folderId)
             if (!CloudInteractiveListing.shouldApplyListingResult(
                     loadGen,
                     listingLoadGeneration.get(),
@@ -3980,8 +4028,25 @@ class MainViewModel @Inject constructor(
             ) {
                 return
             }
+            val listingPresent = cloudListingDiskCache.hasSavedListing(folderId)
+            val storeItems = listingItemsFromLocalStore(folderId, listingPresent)
+            val keepStore = UiLocalDbSyncLds1.shouldKeepStoreListingWhenLiveFillEmpty(
+                storeCount = storeItems.size,
+                liveCount = liveItems.size
+            )
+            val items = if (keepStore) {
+                Log.i(
+                    "ProtoLinkCloud",
+                    "listing background fill keep store id=$folderId store=${storeItems.size} live=${liveItems.size}"
+                )
+                storeItems
+            } else {
+                liveItems
+            }
             applyCloudListingItems(items, statusAfterLoad)
-            persistCloudListingDiskAsap(folderId, items)
+            if (!keepStore) {
+                persistCloudListingDiskAsap(folderId, items)
+            }
             if (items.size <= CloudRootSelection.SPARSE_CLOUD_ROOT_CHILD_MAX &&
                 CloudRootSelection.isKnownCloudRoot(folderId, knownCloudRootIds)
             ) {
@@ -6873,7 +6938,7 @@ class MainViewModel @Inject constructor(
                     // Coalesce return — Win holder DrainDeferred settles. If the holder unlocks
                     // without handoff (soft-cap TOCTOU / SyncWorker), reclaim at staggered
                     // deadlines without waitForLane spin (1.0.125 DOWNLOAD idle after upload).
-                    viewModelScope.launch {
+                    viewModelScope.launch reclaim@{
                         var elapsed = 0L
                         for (target in SYNC_ORPHAN_RECLAIM_DEADLINES_MS) {
                             delay(target - elapsed)
@@ -6887,12 +6952,12 @@ class MainViewModel @Inject constructor(
                                 )
                             ) {
                                 requestFullSync()
-                                return@launch
+                                return@reclaim
                             }
                             if (!SyncFlight.deferredFull.get() ||
                                 SyncFlight.forcePreferred.get()
                             ) {
-                                return@launch
+                                return@reclaim
                             }
                         }
                     }

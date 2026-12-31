@@ -39,4 +39,41 @@ class UiLocalDbSyncLds1Test {
         assertThat(UiLocalDbSyncLds1.shouldScanMappedDiskOnClickPath(storeHasFolder = true)).isFalse()
         assertThat(UiLocalDbSyncLds1.shouldScanMappedDiskOnClickPath(storeHasFolder = false)).isFalse()
     }
+
+    @Test
+    fun lastOpen_paintsListingCacheBeforeCloudRootResolve() {
+        assertThat(
+            UiLocalDbSyncLds1.shouldOpenLastOpenFromListingDiskBeforeCloudRootResolve(
+                listingCacheHasKids = true
+            )
+        ).isTrue()
+        assertThat(
+            UiLocalDbSyncLds1.shouldOpenLastOpenFromListingDiskBeforeCloudRootResolve(
+                listingCacheHasKids = false
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun liveEmptyFill_keepsStoreKids() {
+        assertThat(
+            UiLocalDbSyncLds1.shouldKeepStoreListingWhenLiveFillEmpty(storeCount = 2, liveCount = 0)
+        ).isTrue()
+        assertThat(
+            UiLocalDbSyncLds1.shouldKeepStoreListingWhenLiveFillEmpty(storeCount = 2, liveCount = 2)
+        ).isFalse()
+        assertThat(
+            UiLocalDbSyncLds1.shouldKeepStoreListingWhenLiveFillEmpty(storeCount = 0, liveCount = 0)
+        ).isFalse()
+    }
+
+    @Test
+    fun contentsLook_combinedShowsMyCloudStoreKids() {
+        val kids = listOf("Protolink.ru", "User_Test_1")
+        val shown = CloudLookFilter.projectItems(
+            kids,
+            FolderLookMode.Combined
+        ) { CloudInteractiveListing.CloudPresenceKind.CloudOnly }
+        assertThat(shown).containsExactly("Protolink.ru", "User_Test_1")
+    }
 }

@@ -32,4 +32,18 @@ object UiLocalDbSyncLds1 {
     /** AT-LDS1-2: known-empty listing-cache is a store hit (paint empty, no GetEntities). */
     fun storeKnowsListing(listingCachePresent: Boolean, metaKnown: Boolean): Boolean =
         listingCachePresent || metaKnown
+
+    /**
+     * AT-LDS1-2 Android: LastOpen listing-cache kids paint before CloudRoot GetEntities.
+     * Win CTS1 TryOpenLastOpenFromListingDisk parity.
+     */
+    fun shouldOpenLastOpenFromListingDiskBeforeCloudRootResolve(listingCacheHasKids: Boolean): Boolean =
+        listingCacheHasKids
+
+    /**
+     * AT-LDS1-2: background live fill must not wipe stored kids with an empty live listing
+     * (mapped Sync GetEntities flood). Known-empty store stays empty.
+     */
+    fun shouldKeepStoreListingWhenLiveFillEmpty(storeCount: Int, liveCount: Int): Boolean =
+        storeCount > 0 && liveCount <= 0
 }
