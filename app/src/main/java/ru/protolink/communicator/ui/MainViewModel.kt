@@ -42,6 +42,9 @@ import ru.protolink.communicator.navigation.QuickStoreNotesChild
 import ru.protolink.communicator.navigation.QuickStoreNotesPaneMode
 import ru.protolink.communicator.navigation.QuickStoreNotesPaneVisibility
 import ru.protolink.communicator.sync.engine.ContentHashUtil
+import ru.protolink.communicator.sync.engine.MappedSyncLiveStatus
+import ru.protolink.communicator.sync.engine.MappedSyncLiveStatusStore
+import ru.protolink.communicator.sync.engine.MappedSyncStatusFormat
 import ru.protolink.communicator.sync.engine.SyncEngine
 import ru.protolink.communicator.sync.model.SyncMapping
 import ru.protolink.communicator.sync.ports.MetadataStore
@@ -544,6 +547,10 @@ class MainViewModel @Inject constructor(
     /** Last-good Cloud folder listings for sick-connection paint. */
     private val cloudListingDiskCache by lazy {
         CloudListingDiskCache(File(appContext.filesDir, "cloud-listing-cache"))
+    }
+    /** SPS1 / LDS1: sidecar live mapped-Sync status. UI paints StatusText from this store. */
+    private val mappedSyncLiveStatusStore by lazy {
+        MappedSyncLiveStatusStore(appContext.filesDir)
     }
     /** Current UserContacts bag id (prefer-online ASAP persist). */
     @Volatile private var userContactsBagId: String? = null
@@ -6749,6 +6756,24 @@ class MainViewModel @Inject constructor(
         syncNow()
     }
 
+    /** LDS1: paint stored mapped-Sync status. Do not reload listing for this paint. */
+    private fun paintMappedSyncLiveStatus(live: MappedSyncLiveStatus) {
+        mappedSyncLiveStatusStore.write(live)
+        val painted = mappedSyncLiveStatusStore.readStatusText()
+            ?: MappedSyncStatusFormat.formatStatus(live)
+        _state.update { cur ->
+            if (!cur.syncing || cur.forceRunning) cur else cur.copy(status = painted)
+        }
+    }
+
+    private fun mappedSyncEngine(): SyncEngine =
+        SyncEngine(
+            metadataStore,
+            localFs,
+            remoteCloud,
+            onLiveStatus = { live -> paintMappedSyncLiveStatus(live) }
+        )
+
     /** Force (or conflict resolve) owns the status banner — do not clobber with coalesce text. */
     private fun forceOwnsStatus(): Boolean =
         ForceStatusGuard.ownsStatus(
@@ -6878,7 +6903,7 @@ class MainViewModel @Inject constructor(
             SyncFlight.deferredFull.set(true)
             // Mutex owner must not be the Force preempt target (1.0.65: cancelling this Job
             // trapped finally behind reconcile child joins). runDeferringToForce binds work.
-            _state.update { it.copy(status = "Syncing ${mappings.size} folder(s)…", syncing = true) }
+            _state.update { it.copy(status = "Syncing…", syncing = true) }
             var reloadAfterRelease = false
             var handoffDeferred: Boolean
             try {
@@ -6984,7 +7009,7 @@ class MainViewModel @Inject constructor(
                     )
                 }
                 SyncFlight.runDeferringToForce {
-                    val engine = SyncEngine(metadataStore, localFs, remoteCloud)
+                    val engine = mappedSyncEngine()
                     // AT-MHC: hide prune must not wait for leftover sibling Push.
                     engine.pruneHiddenMappedCloudFiles(engineMappings)
                     // MSC3: leftover fixture/Agents files upload before Walk holds the lane.
@@ -7178,7 +7203,7 @@ class MainViewModel @Inject constructor(
                                 )
                             }
                             SyncFlight.runDeferringToForce {
-                                SyncEngine(metadataStore, localFs, remoteCloud)
+                                mappedSyncEngine()
                                     .pushLocalChanges(engineMappings)
                             } ?: 0
                         }
@@ -7204,9 +7229,8 @@ class MainViewModel @Inject constructor(
                 SyncFlight.markBudgetedExclusive(false)
                 var wantFullChrome = budgetExpired || SyncFlight.deferredFull.get()
                 if (wantFullChrome) {
-                    val maps = mappingStore.load()
                     _state.update {
-                        it.copy(status = "Syncing ${maps.size} folder(s)…", syncing = true)
+                        it.copy(status = "Syncing…", syncing = true)
                     }
                 }
                 var drained = drainDeferredFullUntilQuiescent()
@@ -7219,9 +7243,8 @@ class MainViewModel @Inject constructor(
                     )
                 ) {
                     wantFullChrome = true
-                    val maps = mappingStore.load()
                     _state.update {
-                        it.copy(status = "Syncing ${maps.size} folder(s)…", syncing = true)
+                        it.copy(status = "Syncing…", syncing = true)
                     }
                     drained = drainDeferredFullUntilQuiescent()
                 }
@@ -7256,9 +7279,8 @@ class MainViewModel @Inject constructor(
                 ) {
                     // Own lane — refuse idle paint if Sync coalesced in the last instant.
                     drainedFull = true
-                    val maps = mappingStore.load()
                     _state.update {
-                        it.copy(status = "Syncing ${maps.size} folder(s)…", syncing = true)
+                        it.copy(status = "Syncing…", syncing = true)
                     }
                     drained = drainDeferredFullUntilQuiescent()
                     _state.update {
@@ -7606,12 +7628,11 @@ class MainViewModel @Inject constructor(
                     SyncFlight.clearForcePreferred()
                     if (SyncFlight.deferredFull.get()) {
                         try {
-                            val maps = mappingStore.load()
                             _state.update {
                                 it.copy(
                                     forceRunning = false,
                                     syncing = true,
-                                    status = "Syncing ${maps.size} folder(s)…"
+                                    status = "Syncing…"
                                 )
                             }
                             val drained = drainDeferredFullWhileHoldingExclusive()
@@ -7726,7 +7747,7 @@ class MainViewModel @Inject constructor(
                 }
 
                 if (syncMap != null) {
-                    SyncEngine(metadataStore, localFs, remoteCloud).reconcileAll(
+                    mappedSyncEngine().reconcileAll(
                         listOf(
                             SyncMapping(
                                 id = syncMap.cloudFolderId.replace("-", ""),

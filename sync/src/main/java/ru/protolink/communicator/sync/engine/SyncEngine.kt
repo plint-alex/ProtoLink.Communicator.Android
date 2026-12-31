@@ -29,10 +29,74 @@ class SyncEngine(
     private val fs: LocalFileSystem,
     private val remote: RemoteCloud,
     private val localClassifier: LocalChangeClassifier = LocalChangeClassifier(),
-    private val remoteClassifier: RemoteChangeClassifier = RemoteChangeClassifier()
+    private val remoteClassifier: RemoteChangeClassifier = RemoteChangeClassifier(),
+    private val onLiveStatus: ((MappedSyncLiveStatus) -> Unit)? = null
 ) {
+    private var activityMapping: SyncMapping? = null
+    private var activityStep: MappedSyncPipelineStep = MappedSyncPipelineStep.LocalStore
+
+    private fun bindActivity(mapping: SyncMapping, step: MappedSyncPipelineStep) {
+        activityMapping = mapping
+        activityStep = step
+        emitLive(mapping, step, fileName = null, MappedSyncByteDirection.None, relativePath = "")
+    }
+
+    private fun emitWalkFolder(relativePath: String?) {
+        val mapping = activityMapping ?: return
+        emitLive(
+            mapping,
+            activityStep,
+            fileName = null,
+            MappedSyncByteDirection.None,
+            relativePath
+        )
+    }
+
+    private fun reportByteActivity(relativePath: String, direction: MappedSyncByteDirection) {
+        val mapping = activityMapping ?: return
+        if (relativePath.isBlank()) return
+        val trimmed = relativePath.replace('\\', '/').trim('/')
+        val slash = trimmed.lastIndexOf('/')
+        val fileName = if (slash < 0) trimmed else trimmed.substring(slash + 1)
+        val parent = if (slash < 0) "" else trimmed.substring(0, slash)
+        activityStep = MappedSyncPipelineStep.FileBytes
+        emitLive(mapping, MappedSyncPipelineStep.FileBytes, fileName, direction, parent)
+    }
+
+    private fun emitLive(
+        mapping: SyncMapping,
+        step: MappedSyncPipelineStep,
+        fileName: String?,
+        direction: MappedSyncByteDirection,
+        relativePath: String?
+    ) {
+        val live = MappedSyncLiveStatus(
+            MappedSyncStatusFormat.folderLabel(mapping),
+            step,
+            fileName,
+            direction,
+            MappedSyncStatusFormat.displayRelativePath(relativePath)
+        )
+        try {
+            onLiveStatus?.invoke(live)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun snapshotMappedFs(
+        mapping: SyncMapping,
+        computeContentHashes: Boolean,
+        skipRelativePath: ((String) -> Boolean)? = null
+    ): List<FsEntry> = fs.snapshot(
+        mapping.localRootPath,
+        computeContentHashes,
+        skipRelativePath,
+        onVisitFolder = { emitWalkFolder(it) }
+    )
+
     /** CDC1: honor Delete-confirm abort gate on getFile (soft-null; siblings continue). */
-    private suspend fun downloadFile(entityId: String): ByteArray? {
+    private suspend fun downloadFile(entityId: String, relativePath: String = ""): ByteArray? {
+        reportByteActivity(relativePath, MappedSyncByteDirection.Download)
         if (CloudTransferAbortGate.isAborted(entityId)) return null
         CloudTransferAbortGate.beginItem(entityId)
         try {
@@ -50,8 +114,10 @@ class SyncEngine(
         entityId: String,
         name: String,
         bytes: ByteArray,
-        mimeType: String
+        mimeType: String,
+        relativePath: String = ""
     ) {
+        reportByteActivity(relativePath.ifBlank { name }, MappedSyncByteDirection.Upload)
         if (CloudTransferAbortGate.isAborted(entityId)) return
         CloudTransferAbortGate.beginItem(entityId)
         try {
@@ -165,10 +231,18 @@ class SyncEngine(
 
         for (mapping in mappings) {
             coroutineContext.ensureActive()
-            val meta = store.getAll(mapping.id)
-            // Empty store OR folders-only (partial bootstrap died after mkdir) → pull remote files.
-            if (meta.isEmpty() || meta.none { !it.isFolder }) {
-                bootstrapFromRemote(mapping)
+            try {
+                bindActivity(mapping, MappedSyncPipelineStep.CloudMeta)
+                val meta = store.getAll(mapping.id)
+                // Empty store OR folders-only (partial bootstrap died after mkdir) → pull remote files.
+                if (meta.isEmpty() || meta.none { !it.isFolder }) {
+                    bootstrapFromRemote(mapping)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!SyncMissingLocalPath.isMissing(e)) throw e
+                SyncMissingLocalPath.log("ReconcileAll.Bootstrap", mapping.localRootPath, mapping.cloudFolderId, e)
             }
         }
 
@@ -180,10 +254,18 @@ class SyncEngine(
         rematerializeSmallMapsMissingLocals(mappings)
         for (mapping in mappings) {
             coroutineContext.ensureActive()
-            // AT-MHC: by-id hide prune first, then listing-omit prune after this mapping walk.
-            SyncMappedHidePrune.pruneHiddenMappedById(store, fs, remote, mapping)
-            walkRemote(mapping, "", remoteLocated, progressiveDirty = progressiveDirty)
-            SyncMappedHidePrune.pruneOmittedHiddenAfterWalk(store, fs, remote, mapping, remoteLocated)
+            try {
+                bindActivity(mapping, MappedSyncPipelineStep.CloudMeta)
+                // AT-MHC: by-id hide prune first, then listing-omit prune after this mapping walk.
+                SyncMappedHidePrune.pruneHiddenMappedById(store, fs, remote, mapping)
+                walkRemote(mapping, "", remoteLocated, progressiveDirty = progressiveDirty)
+                SyncMappedHidePrune.pruneOmittedHiddenAfterWalk(store, fs, remote, mapping, remoteLocated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!SyncMissingLocalPath.isMissing(e)) throw e
+                SyncMissingLocalPath.log("ReconcileAll.WalkRemote", mapping.localRootPath, mapping.cloudFolderId, e)
+            }
         }
 
         val byId = mappings.associateBy { it.id }
@@ -193,6 +275,8 @@ class SyncEngine(
         val enrichedRemote = remoteLocated
         for (mapping in mappings) {
             coroutineContext.ensureActive()
+            try {
+            bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
             // Seed dirty with Walk-progressive paths so SAF snapshot lag cannot Removed→DeleteEntity
             // the same-pass download (ApplyRemote Added dirty guard parity).
             val dirty = progressiveDirty
@@ -225,6 +309,12 @@ class SyncEngine(
                 remoteForMapping
             )
             stampLastSyncIfSettled(mapping)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!SyncMissingLocalPath.isMissing(e)) throw e
+                SyncMissingLocalPath.log("ReconcileAll.Apply", mapping.localRootPath, mapping.cloudFolderId, e)
+            }
         }
         return Result(localCount, remoteCount)
     }
@@ -416,7 +506,7 @@ class SyncEngine(
 
             // Empty / tiny stubs: prefer remote when cloud likely has real content.
             if (localSize == 0L || (localSize < 64L && (located.entry.sizeBytes ?: 0L) > localSize)) {
-                val bytes = downloadFile(meta.remoteId)
+                val bytes = downloadFile(meta.remoteId, meta.relativePath)
                 if (bytes != null && bytes.isNotEmpty()) {
                     try {
                         fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
@@ -475,7 +565,7 @@ class SyncEngine(
             // Always download remote bytes and compare hashes. Never forge remoteHash from
             // meta or upload when remote content is unknown.
             // null = failed/not-found → soft-fail this item; isEmpty() is legitimate empty content.
-            val remoteBytes = downloadFile(meta.remoteId)
+            val remoteBytes = downloadFile(meta.remoteId, meta.relativePath)
             if (remoteBytes == null) {
                 SyncRemoteDownload.logFailed("ApplyComparePhase", path, meta.remoteId)
                 continue
@@ -503,7 +593,7 @@ class SyncEngine(
                                 "soft-fail empty local over non-empty remote: $path"
                             )
                         } else {
-                            uploadFile(meta.remoteId, name, localBytes, mimeOf(name))
+                            uploadFile(meta.remoteId, name, localBytes, mimeOf(name), meta.relativePath)
                             store.upsert(
                                 meta.copy(
                                     sizeBytes = localBytes.size.toLong(),
@@ -605,7 +695,7 @@ class SyncEngine(
                 }
 
                 // Existing local: hash-reconcile against cloud (bootstrap baseline).
-                val remoteBytes = downloadFile(loc.entry.id)
+                val remoteBytes = downloadFile(loc.entry.id, loc.relativePath)
                 // CDC1: Delete aborted this id — leave Transferring/Pending; do not paint Failed.
                 if (CloudTransferAbortGate.isAborted(loc.entry.id)) {
                     if (missing &&
@@ -716,7 +806,7 @@ class SyncEngine(
 
     private fun recomputeFolderSizes(mapping: SyncMapping) {
         // Size rollup only — Win SnapshotFs(computeContentHashes: false) for folder sizes.
-        val snap = fs.snapshot(mapping.localRootPath, computeContentHashes = false)
+        val snap = snapshotMappedFs(mapping, computeContentHashes = false)
             .associateBy { PathUtil.normalize(it.relativePath) }
         for (item in store.getAll(mapping.id).filter { it.isFolder }) {
             val fsSize = snap[PathUtil.normalize(item.relativePath)]?.sizeBytes ?: item.sizeBytes
@@ -756,8 +846,9 @@ class SyncEngine(
         // MSC3: snapshot every mapped path (Agents queues + docs included).
         // Size/structure snapshot. Full Sync Compare owns content hashes.
         // Same-size local edits classify on the next ordinary Sync hash compare.
-        val snap = fs.snapshot(
-            mapping.localRootPath,
+        bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
+        val snap = snapshotMappedFs(
+            mapping,
             computeContentHashes = false
         )
         val meta = store.getAll(mapping.id)
@@ -870,7 +961,7 @@ class SyncEngine(
                     val localLooksStub =
                         bytes.isEmpty() || (bytes.size < 64 && remoteSize != null && remoteSize > bytes.size)
                     if (localLooksStub) {
-                        val cloud = downloadFile(existingRemote.entry.id)
+                        val cloud = downloadFile(existingRemote.entry.id, a.entry.relativePath)
                         if (cloud != null && cloud.isNotEmpty()) {
                             try {
                                 fs.writeFile(mapping.localRootPath, a.entry.relativePath, cloud)
@@ -901,7 +992,7 @@ class SyncEngine(
                     }
                     // Adopt existing remote id: converge by content hash (never upload because size unknown).
                     // null = failed/not-found → soft-fail this item; isEmpty() is legitimate empty content.
-                    val cloud = downloadFile(existingRemote.entry.id)
+                    val cloud = downloadFile(existingRemote.entry.id, a.entry.relativePath)
                     if (cloud == null) {
                         SyncRemoteDownload.logFailed(
                             "ApplyLocalPhase.Added", path, existingRemote.entry.id
@@ -918,7 +1009,7 @@ class SyncEngine(
                             )
                         ) {
                             SyncDirectionDecide.Action.Write -> {
-                                uploadFile(existingRemote.entry.id, name, bytes, mimeOf(name))
+                                uploadFile(existingRemote.entry.id, name, bytes, mimeOf(name), a.entry.relativePath)
                                 store.upsert(
                                     SyncItemMeta(
                                         mappingId = mapping.id,
@@ -1037,7 +1128,7 @@ class SyncEngine(
                         val bytes = fs.readFile(mapping.localRootPath, a.entry.relativePath)
                         // Empty local: still adopt meta; skip upload over possibly non-empty body.
                         if (bytes.isNotEmpty()) {
-                            uploadFile(id, name, bytes, mimeOf(name))
+                            uploadFile(id, name, bytes, mimeOf(name), a.entry.relativePath)
                         }
                     }
                     val addHash = if (a.entry.isFolder) {
@@ -1135,7 +1226,7 @@ class SyncEngine(
                     } else {
                         val name = PathUtil.nameOf(u.meta.relativePath)
                         val bytes = fs.readFile(mapping.localRootPath, u.meta.relativePath)
-                        uploadFile(u.meta.remoteId, name, bytes, mimeOf(name))
+                        uploadFile(u.meta.remoteId, name, bytes, mimeOf(name), u.meta.relativePath)
                         store.upsert(
                             u.meta.copy(
                                 sizeBytes = u.newSize,
@@ -1314,7 +1405,7 @@ class SyncEngine(
                             c.meta.isFolder -> null
                             fs.exists(mapping.localRootPath, c.meta.relativePath) ->
                                 fs.readFile(mapping.localRootPath, c.meta.relativePath)
-                            else -> downloadFile(c.meta.remoteId)
+                            else -> downloadFile(c.meta.remoteId, c.meta.relativePath)
                         }
                         if (fs.exists(mapping.localRootPath, c.meta.relativePath)) {
                             fs.delete(mapping.localRootPath, c.meta.relativePath, c.meta.isFolder)
@@ -1448,7 +1539,7 @@ class SyncEngine(
                     // Win: FileInfo.Length one path — not full-tree snapshot per Updated item.
                     val localLen = fs.fileLengthBytes(mapping.localRootPath, c.meta.relativePath)
                     if (localLen != null && localLen != c.meta.sizeBytes) continue
-                    val bytes = downloadFile(c.remote.id) ?: continue
+                    val bytes = downloadFile(c.remote.id, c.meta.relativePath) ?: continue
                     if (bytes.isEmpty()) continue
                     fs.writeFile(mapping.localRootPath, c.meta.relativePath, bytes)
                     store.upsert(
@@ -1499,7 +1590,7 @@ class SyncEngine(
                     fs.createDirectory(mapping.localRootPath, meta.relativePath)
                 }
             } else if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
-                val bytes = downloadFile(meta.remoteId)
+                val bytes = downloadFile(meta.remoteId, meta.relativePath)
                 if (bytes == null) {
                     store.upsert(meta.copy(syncPhase = CloudItemSyncStatus.PhaseTransferring, contentHash = ""))
                 } else {
@@ -1619,7 +1710,7 @@ class SyncEngine(
                     remoteUpdateTime = located.entry.updateTime
                 )
             } else {
-                val bytes = downloadFile(located.entry.id)
+                val bytes = downloadFile(located.entry.id, located.relativePath)
                 if (bytes == null) {
                     SyncRemoteDownload.logFailed(
                         "WalkRemote.ProgressiveAdded", path, located.entry.id
@@ -1681,6 +1772,8 @@ class SyncEngine(
         progressiveDirty: MutableSet<String>?
     ) {
         coroutineContext.ensureActive()
+        activityStep = MappedSyncPipelineStep.CloudMeta
+        emitWalkFolder(relativeParent)
         // Cold (empty meta): IncludeValues listing per folder.
         // Warm reconcile: structure-only first; if every child is already in meta, reuse
         // RelativePath names. Any unknown child → one IncludeValues re-list for that folder.
@@ -2396,7 +2489,7 @@ class SyncEngine(
                 continue
             }
             try {
-                val bytes = downloadFile(meta.remoteId)
+                val bytes = downloadFile(meta.remoteId, meta.relativePath)
                 if (CloudTransferAbortGate.isAborted(meta.remoteId)) continue
                 if (bytes == null) {
                     SyncRemoteDownload.logFailed(
@@ -2549,7 +2642,7 @@ class SyncEngine(
                 if (!p.isFolder && CloudBatchCreate.shouldUseBatch(pending.size)) {
                     val bytes = p.fileBytes ?: continue
                     // Empty body still uploads (honest cloud meta for nested local-only).
-                    uploadFile(id, p.name, bytes, mimeOf(p.name))
+                    uploadFile(id, p.name, bytes, mimeOf(p.name), p.relativePath)
                 }
                 val addHash = if (p.isFolder) {
                     ""
@@ -2640,7 +2733,7 @@ class SyncEngine(
             .firstOrNull { PathUtil.normalize(it.relativePath) == path && !it.isFolder }
         val siblingCache = mutableMapOf<String, List<RemoteEntry>>()
         val remoteId = if (existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) {
-            uploadFile(existing.remoteId, name, bytes, mimeOf(name))
+            uploadFile(existing.remoteId, name, bytes, mimeOf(name), path)
             existing.remoteId
         } else {
             val (reuse, listingOk) = resolveExistingSibling(
@@ -2659,7 +2752,7 @@ class SyncEngine(
                         relativePath = path
                     )
                 SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt -> {
-                    uploadFile(reuse!!.id, name, bytes, mimeOf(name))
+                    uploadFile(reuse!!.id, name, bytes, mimeOf(name), path)
                     reuse.id
                 }
                 SameNamedCloudSibling.MatchBeforeCreateDecision.Create ->
@@ -2689,7 +2782,7 @@ class SyncEngine(
         val loc = located.firstOrNull {
             PathUtil.normalize(it.relativePath) == path && !it.entry.isFolder
         } ?: throw SyncException("Remote file missing for conflict resolve.", relativePath = path)
-        val bytes = downloadFile(loc.entry.id)
+        val bytes = downloadFile(loc.entry.id, loc.relativePath)
             ?: throw SyncException("Force download failed: remote file missing.", relativePath = path)
         if (bytes.isEmpty()) {
             throw SyncException("Force download returned empty file.", relativePath = path)
@@ -2825,7 +2918,7 @@ class SyncEngine(
                 val wasUnset = existing == null || !SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)
                 val remoteId = try {
                     if (existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) {
-                        uploadFile(existing.remoteId, name, bytes, mimeOf(name))
+                        uploadFile(existing.remoteId, name, bytes, mimeOf(name), path)
                         existing.remoteId
                     } else {
                         val (reuseFile, fileListingOk) = resolveExistingSibling(
@@ -2853,7 +2946,7 @@ class SyncEngine(
                             fileDecision == SameNamedCloudSibling.MatchBeforeCreateDecision.Adopt &&
                             reuseFile != null
                         ) {
-                            uploadFile(reuseFile.id, name, bytes, mimeOf(name))
+                            uploadFile(reuseFile.id, name, bytes, mimeOf(name), path)
                             reuseFile.id
                         } else {
                             remote.addFile(parentId, name, bytes, mimeOf(name)).also {
@@ -3342,6 +3435,7 @@ class SyncEngine(
         queue.add("")
         while (queue.isNotEmpty()) {
             val rel = queue.removeFirst()
+            emitWalkFolder(rel)
             val kids = try {
                 fs.listImmediate(mapping.localRootPath, rel)
             } catch (e: Exception) {
@@ -3411,7 +3505,7 @@ class SyncEngine(
             return 0
         }
         val bytes = try {
-            downloadFile(loc.entry.id)
+            downloadFile(loc.entry.id, loc.relativePath)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             // getFile is Response-based (null on 5xx) but keep soft-fail if a future path throws.
@@ -3518,7 +3612,7 @@ class SyncEngine(
      * stamp while fixture/roles files stay unset.
      */
     private suspend fun stampLastSyncIfSettled(mapping: SyncMapping) {
-        val snap = fs.snapshot(mapping.localRootPath, computeContentHashes = false)
+        val snap = snapshotMappedFs(mapping, computeContentHashes = false)
         val unset = SyncFolderCompleteSettle.countUnsetLocalPaths(
             snap.map { it.relativePath },
             SyncFolderCompleteSettle.boundMetaRelativePaths(store.getAll(mapping.id))

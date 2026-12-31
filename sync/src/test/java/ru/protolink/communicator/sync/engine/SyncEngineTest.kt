@@ -2360,9 +2360,16 @@ class SyncEngineTest {
                 rootPath: String,
                 computeContentHashes: Boolean,
                 skipRelativePath: ((String) -> Boolean)?
+            ): List<FsEntry> = snapshot(rootPath, computeContentHashes, skipRelativePath, null)
+
+            override fun snapshot(
+                rootPath: String,
+                computeContentHashes: Boolean,
+                skipRelativePath: ((String) -> Boolean)?,
+                onVisitFolder: ((String) -> Unit)?
             ): List<FsEntry> {
                 snapshots++
-                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath)
+                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath, onVisitFolder)
             }
         }
         remote.seedFolder("films", "cloud-root", "Films")
@@ -2924,9 +2931,16 @@ class SyncEngineTest {
                 rootPath: String,
                 computeContentHashes: Boolean,
                 skipRelativePath: ((String) -> Boolean)?
+            ): List<FsEntry> = snapshot(rootPath, computeContentHashes, skipRelativePath, null)
+
+            override fun snapshot(
+                rootPath: String,
+                computeContentHashes: Boolean,
+                skipRelativePath: ((String) -> Boolean)?,
+                onVisitFolder: ((String) -> Unit)?
             ): List<FsEntry> {
                 snapshots++
-                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath)
+                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath, onVisitFolder)
             }
 
             override fun fileLengthBytes(rootPath: String, relativePath: String): Long? {
@@ -2972,9 +2986,16 @@ class SyncEngineTest {
                 rootPath: String,
                 computeContentHashes: Boolean,
                 skipRelativePath: ((String) -> Boolean)?
+            ): List<FsEntry> = snapshot(rootPath, computeContentHashes, skipRelativePath, null)
+
+            override fun snapshot(
+                rootPath: String,
+                computeContentHashes: Boolean,
+                skipRelativePath: ((String) -> Boolean)?,
+                onVisitFolder: ((String) -> Unit)?
             ): List<FsEntry> {
                 if (computeContentHashes) hashedSnaps++ else sizeOnlySnaps++
-                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath)
+                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath, onVisitFolder)
             }
         }
         remote.seedFolder("keep-f", "cloud-root", "keep")
@@ -3016,9 +3037,16 @@ class SyncEngineTest {
                 rootPath: String,
                 computeContentHashes: Boolean,
                 skipRelativePath: ((String) -> Boolean)?
+            ): List<FsEntry> = snapshot(rootPath, computeContentHashes, skipRelativePath, null)
+
+            override fun snapshot(
+                rootPath: String,
+                computeContentHashes: Boolean,
+                skipRelativePath: ((String) -> Boolean)?,
+                onVisitFolder: ((String) -> Unit)?
             ): List<FsEntry> {
                 snapshots++
-                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath)
+                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath, onVisitFolder)
             }
 
             override fun fileLengthBytes(rootPath: String, relativePath: String): Long? {
@@ -3065,9 +3093,16 @@ class SyncEngineTest {
                 rootPath: String,
                 computeContentHashes: Boolean,
                 skipRelativePath: ((String) -> Boolean)?
+            ): List<FsEntry> = snapshot(rootPath, computeContentHashes, skipRelativePath, null)
+
+            override fun snapshot(
+                rootPath: String,
+                computeContentHashes: Boolean,
+                skipRelativePath: ((String) -> Boolean)?,
+                onVisitFolder: ((String) -> Unit)?
             ): List<FsEntry> {
                 if (computeContentHashes) hashedSnaps++
-                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath)
+                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath, onVisitFolder)
             }
         }
         innerFs.writeFile(root, "upload-me.txt", "payload".toByteArray())
@@ -3091,9 +3126,16 @@ class SyncEngineTest {
                 rootPath: String,
                 computeContentHashes: Boolean,
                 skipRelativePath: ((String) -> Boolean)?
+            ): List<FsEntry> = snapshot(rootPath, computeContentHashes, skipRelativePath, null)
+
+            override fun snapshot(
+                rootPath: String,
+                computeContentHashes: Boolean,
+                skipRelativePath: ((String) -> Boolean)?,
+                onVisitFolder: ((String) -> Unit)?
             ): List<FsEntry> {
                 snapshots++
-                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath)
+                return innerFs.snapshot(rootPath, computeContentHashes, skipRelativePath, onVisitFolder)
             }
         }
         remote.seedFolder("films-f", "cloud-root", "films")

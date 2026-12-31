@@ -315,6 +315,13 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         rootPath: String,
         computeContentHashes: Boolean,
         skipRelativePath: ((String) -> Boolean)?
+    ): List<FsEntry> = snapshot(rootPath, computeContentHashes, skipRelativePath, null)
+
+    override fun snapshot(
+        rootPath: String,
+        computeContentHashes: Boolean,
+        skipRelativePath: ((String) -> Boolean)?,
+        onVisitFolder: ((String) -> Unit)?
     ): List<FsEntry> {
         val tree = treeUri(rootPath)
         // Root flush once (Win File.Exists sees shell creates immediately; SAF needs one nudge).
@@ -331,7 +338,8 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             return SafPrimarySnapshot.snapshot(
                 primaryRoot,
                 computeContentHashes,
-                skipRelativePath
+                skipRelativePath,
+                onVisitFolder
             ) { dir ->
                 val rel = dir.relativeTo(primaryRoot).invariantSeparatorsPath
                     .takeIf { it != "." }
@@ -363,6 +371,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         }
         fun walk(folderDocId: String, rel: String) {
             if (rel.isNotEmpty() && skipRelativePath?.invoke(rel) == true) return
+            onVisitFolder?.invoke(rel)
             val entries = SafTreeLister.listChildren(context, tree, folderDocId)
             val seenNames = entries.map { it.name.lowercase() }.toMutableSet()
             // OEM leaf bug: children query may omit files — probe index.html explicitly.

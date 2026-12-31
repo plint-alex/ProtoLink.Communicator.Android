@@ -28,6 +28,7 @@ object SafPrimarySnapshot {
         root: File,
         computeContentHashes: Boolean,
         skipRelativePath: ((String) -> Boolean)? = null,
+        onVisitFolder: ((String) -> Unit)? = null,
         extraChildNames: ((File) -> List<String>)? = null
     ): List<FsEntry> {
         if (!root.isDirectory && !root.exists()) return emptyList()
@@ -66,6 +67,7 @@ object SafPrimarySnapshot {
                 if (skipRelativePath?.invoke(rel) == true) return
                 rememberFolder(rel)
             }
+            onVisitFolder?.invoke(rel)
             val names = linkedSetOf<String>().apply {
                 addAll(SafPrimaryPath.listChildNames(dir))
                 extraChildNames?.invoke(dir)?.let { addAll(it) }

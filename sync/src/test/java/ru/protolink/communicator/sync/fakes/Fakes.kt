@@ -83,7 +83,15 @@ class InMemoryFileSystem : LocalFileSystem {
         rootPath: String,
         computeContentHashes: Boolean,
         skipRelativePath: ((String) -> Boolean)?
+    ): List<FsEntry> = snapshot(rootPath, computeContentHashes, skipRelativePath, null)
+
+    override fun snapshot(
+        rootPath: String,
+        computeContentHashes: Boolean,
+        skipRelativePath: ((String) -> Boolean)?,
+        onVisitFolder: ((String) -> Unit)?
     ): List<FsEntry> {
+        onVisitFolder?.invoke("")
         val prefix = "${rootPath.trimEnd('/', '\\')}|"
         val fileRels = files.keys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
         val dirRels = dirs.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.filter { it.isNotEmpty() }
@@ -95,8 +103,9 @@ class InMemoryFileSystem : LocalFileSystem {
             val hash = if (computeContentHashes) ContentHashUtil.sha256Hex(bytes) else ""
             result.add(FsEntry(rel, false, bytes.size.toLong(), hash))
         }
-        for (rel in dirRels) {
+        for (rel in dirRels.sorted()) {
             if (skipRelativePath?.invoke(PathUtil.normalize(rel)) == true) continue
+            onVisitFolder?.invoke(rel)
             val size = fileRels.filter { it == rel || it.startsWith("$rel/") }
                 .filter { skipRelativePath?.invoke(PathUtil.normalize(it)) != true }
                 .sumOf { files.getValue(prefix + it).size.toLong() }

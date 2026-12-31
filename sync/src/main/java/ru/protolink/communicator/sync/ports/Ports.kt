@@ -44,6 +44,34 @@ interface LocalFileSystem {
         computeContentHashes: Boolean = true,
         skipRelativePath: ((String) -> Boolean)? = null
     ): List<FsEntry>
+
+    /**
+     * SPS1: visit the current relative folder as the local snapshot walks.
+     * Default emits after the 3-arg snapshot so existing fakes keep compiling.
+     */
+    fun snapshot(
+        rootPath: String,
+        computeContentHashes: Boolean,
+        skipRelativePath: ((String) -> Boolean)?,
+        onVisitFolder: ((String) -> Unit)?
+    ): List<FsEntry> {
+        val entries = snapshot(rootPath, computeContentHashes, skipRelativePath)
+        if (onVisitFolder != null) {
+            onVisitFolder("")
+            val seen = mutableSetOf("")
+            for (e in entries) {
+                val rel = if (e.isFolder) {
+                    e.relativePath.replace('\\', '/').trim('/')
+                } else {
+                    val n = e.relativePath.replace('\\', '/').trim('/')
+                    val i = n.lastIndexOf('/')
+                    if (i < 0) "" else n.substring(0, i)
+                }
+                if (seen.add(rel)) onVisitFolder(rel)
+            }
+        }
+        return entries
+    }
     /**
      * Immediate children only (no recursion, no content hash). Empty [relativePath] = root.
      * Force uses this for early per-parent ghost prune without a full hashed snapshot.
