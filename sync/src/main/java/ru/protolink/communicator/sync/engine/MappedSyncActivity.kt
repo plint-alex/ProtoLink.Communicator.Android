@@ -21,7 +21,8 @@ data class MappedSyncLiveStatus(
     val step: MappedSyncPipelineStep,
     val fileName: String? = null,
     val direction: MappedSyncByteDirection = MappedSyncByteDirection.None,
-    val relativePath: String = ""
+    val relativePath: String = "",
+    val lockedFileName: String? = null
 )
 
 /** SPS1 / AT-LFB1-7: mapped Sync live line. Lines start with Syncing so Cancel stays available. */
@@ -57,13 +58,16 @@ object MappedSyncStatusFormat {
         val step = stepLabel(live.step)
         val rel = displayRelativePath(live.relativePath)
         val nested = if (rel.isEmpty()) folder else "$folder · $rel"
-        if (live.step == MappedSyncPipelineStep.FileBytes &&
+        val base = if (live.step == MappedSyncPipelineStep.FileBytes &&
             live.direction != MappedSyncByteDirection.None &&
             !live.fileName.isNullOrBlank()
         ) {
-            return "Syncing $nested · $step · ${directionLabel(live.direction)} · ${live.fileName.trim()}"
+            "Syncing $nested · $step · ${directionLabel(live.direction)} · ${live.fileName.trim()}"
+        } else {
+            "Syncing $nested · $step"
         }
-        return "Syncing $nested · $step"
+        val locked = live.lockedFileName?.trim().orEmpty()
+        return if (locked.isEmpty()) base else "$base · locked · $locked"
     }
 }
 

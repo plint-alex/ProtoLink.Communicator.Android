@@ -26,6 +26,8 @@ import ru.protolink.communicator.data.api.RemoveParentRequest
 import ru.protolink.communicator.sync.engine.ContentHashUtil
 import ru.protolink.communicator.sync.engine.PathUtil
 import ru.protolink.communicator.sync.engine.SyncEngine
+import ru.protolink.communicator.sync.engine.SyncLockedFile
+import ru.protolink.communicator.sync.engine.SyncMissingLocalPath
 import ru.protolink.communicator.sync.model.FsEntry
 import ru.protolink.communicator.sync.model.RemoteEntry
 import ru.protolink.communicator.sync.ports.LocalFileSystem
@@ -687,12 +689,12 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             val guess = SafTreeLister.documentUri(
                 tree, NotesTreeBuilder.folderDocumentId(tree, n)
             )
-            runCatching {
-                context.contentResolver.openInputStream(guess)?.use { return it.readBytes() }
-            }
+            tryReadMappedBytes {
+                context.contentResolver.openInputStream(guess)?.use { it.readBytes() }
+            }?.let { return it }
         }
         SafPrimaryPath.tryResolve(tree, n)?.takeIf { !it.isDirectory }?.let { file ->
-            runCatching { return file.readBytes() }
+            tryReadMappedBytes { file.readBytes() }?.let { return it }
         }
         val parent = PathUtil.parentOf(n)
         val name = PathUtil.nameOf(n)
@@ -708,14 +710,25 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                 SafTreeLister.findIndexHtmlByGuess(context, tree, parentId)
             } else {
                 val guess = SafTreeLister.documentUri(tree, "$parentId/$name")
-                runCatching {
+                tryReadMappedBytes {
                     context.contentResolver.openInputStream(guess)?.use { guess }
-                }.getOrNull()
+                }
             }
             ?: find(rootPath, n)?.uri
             ?: error("Missing $relativePath")
-        return context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        return tryReadMappedBytes {
+            context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        } ?: error("Missing $relativePath")
     }
+
+    /** Missing-path continues fallbacks. Busy/lock IO throws so SyncEngine can sleep-retry. */
+    private fun <T> tryReadMappedBytes(read: () -> T?): T? =
+        try {
+            read()
+        } catch (e: Exception) {
+            if (SyncLockedFile.isLocked(e) && !SyncMissingLocalPath.isMissing(e)) throw e
+            null
+        }
 
     override fun delete(rootPath: String, relativePath: String, isFolder: Boolean) {
         val tree = treeUri(rootPath)

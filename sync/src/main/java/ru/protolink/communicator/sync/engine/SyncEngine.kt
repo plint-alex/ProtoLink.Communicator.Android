@@ -26,12 +26,16 @@ import kotlin.coroutines.coroutineContext
 
 class SyncEngine(
     private val store: MetadataStore,
-    private val fs: LocalFileSystem,
+    fs: LocalFileSystem,
     private val remote: RemoteCloud,
     private val localClassifier: LocalChangeClassifier = LocalChangeClassifier(),
     private val remoteClassifier: RemoteChangeClassifier = RemoteChangeClassifier(),
-    private val onLiveStatus: ((MappedSyncLiveStatus) -> Unit)? = null
+    private val onLiveStatus: ((MappedSyncLiveStatus) -> Unit)? = null,
+    private val onLockedDeferred: ((String) -> Unit)? = null
 ) {
+    private val deferredLocked = linkedSetOf<String>()
+    private var lastLiveStatus: MappedSyncLiveStatus? = null
+    private val fs: LocalFileSystem = MappedLockedRetryingFs(fs) { path, _ -> onMappedLockWait(path) }
     private var activityMapping: SyncMapping? = null
     private var activityStep: MappedSyncPipelineStep = MappedSyncPipelineStep.LocalStore
 
@@ -77,10 +81,62 @@ class SyncEngine(
             direction,
             MappedSyncStatusFormat.displayRelativePath(relativePath)
         )
+        lastLiveStatus = live
         try {
             onLiveStatus?.invoke(live)
         } catch (_: Exception) {
         }
+    }
+
+    private fun onMappedLockWait(relativePath: String) {
+        val name = SyncLockedFile.fileName(relativePath)
+        val previous = lastLiveStatus
+        val live = if (previous != null) {
+            previous.copy(lockedFileName = name)
+        } else {
+            val mapping = activityMapping ?: return
+            MappedSyncLiveStatus(
+                MappedSyncStatusFormat.folderLabel(mapping),
+                MappedSyncPipelineStep.FileBytes,
+                name,
+                MappedSyncByteDirection.None,
+                "",
+                name
+            )
+        }
+        lastLiveStatus = live
+        try {
+            onLiveStatus?.invoke(live)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun beginLockedIoPass() {
+        deferredLocked.clear()
+    }
+
+    private fun deferLockedMappedFile(phase: String, relativePath: String, ex: Throwable) {
+        val path = PathUtil.normalize(relativePath)
+        deferredLocked.add(path.ifEmpty { relativePath })
+        SyncLockedFile.logDeferred(phase, relativePath, ex)
+        val name = SyncLockedFile.fileName(relativePath)
+        try {
+            onLockedDeferred?.invoke(name)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Missing-path or deferred lock on mapped byte IO. Other exceptions stay with the caller. */
+    private fun trySoftFailMappedByteIo(phase: String, relativePath: String, ex: Throwable): Boolean {
+        if (SyncMissingLocalPath.isMissing(ex)) {
+            SyncMissingLocalPath.log(phase, relativePath, relativePath, ex)
+            return true
+        }
+        if (SyncLockedFile.isLocked(ex)) {
+            deferLockedMappedFile(phase, relativePath, ex)
+            return true
+        }
+        return false
     }
 
     private fun snapshotMappedFs(
@@ -226,6 +282,7 @@ class SyncEngine(
     suspend fun reconcileAll(
         mappings: List<SyncMapping>
     ): Result {
+        beginLockedIoPass()
         var localCount = 0
         var remoteCount = 0
 
@@ -335,6 +392,7 @@ class SyncEngine(
      * Mappings with empty metadata are fully reconciled first (never blind-create remote entities).
      */
     suspend fun pushLocalChanges(mappings: List<SyncMapping>): Int {
+        beginLockedIoPass()
         // Empty OR folders-only (partial mkdir bootstrap) → full reconcile before push.
         val needFull = mappings.filter {
             val meta = store.getAll(it.id)
@@ -512,8 +570,7 @@ class SyncEngine(
                         fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if (SyncMissingLocalPath.isMissing(e)) {
-                            SyncMissingLocalPath.log("ApplyComparePhase", path, path, e)
+                        if (trySoftFailMappedByteIo("ApplyComparePhase", path, e)) {
                             continue
                         }
                         throw e
@@ -543,8 +600,14 @@ class SyncEngine(
                 continue
             }
 
-            val localHash = ContentHashUtil.trySha256Hex {
-                fs.readFile(mapping.localRootPath, path)
+            val localHash = try {
+                ContentHashUtil.trySha256Hex {
+                    fs.readFile(mapping.localRootPath, path)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (trySoftFailMappedByteIo("ApplyComparePhase", path, e)) continue
+                throw e
             }
             if (localHash == null) {
                 SyncMissingLocalPath.log("ApplyComparePhase", path, path)
@@ -628,9 +691,7 @@ class SyncEngine(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (SyncMissingLocalPath.isMissing(e)) {
-                    SyncMissingLocalPath.log("ApplyComparePhase", path, path, e)
-                } else {
+                if (!trySoftFailMappedByteIo("ApplyComparePhase", path, e)) {
                     throw e
                 }
             }
@@ -747,13 +808,21 @@ class SyncEngine(
                     }
                     continue
                 } else {
-                    fileBytes = runCatching {
+                    fileBytes = try {
                         fs.readFile(mapping.localRootPath, loc.relativePath)
-                    }.getOrNull()
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (trySoftFailMappedByteIo("BootstrapFromRemote", loc.relativePath, e)) continue
+                        throw e
+                    }
                     if (fileBytes == null) continue
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                if (SyncLockedFile.isLocked(e)) {
+                    deferLockedMappedFile("BootstrapFromRemote", loc.relativePath, e)
+                    continue
+                }
                 SyncRemoteDownload.logMaterializeFailed(
                     "BootstrapFromRemote",
                     loc.relativePath,
@@ -951,8 +1020,7 @@ class SyncEngine(
                         fs.readFile(mapping.localRootPath, a.entry.relativePath)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                            SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
+                        if (trySoftFailMappedByteIo("ApplyLocalPhase.Added", path, e)) {
                             continue
                         }
                         throw e
@@ -967,8 +1035,7 @@ class SyncEngine(
                                 fs.writeFile(mapping.localRootPath, a.entry.relativePath, cloud)
                             } catch (e: Exception) {
                                 if (e is CancellationException) throw e
-                                if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                                    SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
+                                if (trySoftFailMappedByteIo("ApplyLocalPhase.Added", path, e)) {
                                     continue
                                 }
                                 throw e
@@ -1046,8 +1113,7 @@ class SyncEngine(
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                            SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
+                        if (trySoftFailMappedByteIo("ApplyLocalPhase.Added", path, e)) {
                             continue
                         }
                         throw e
@@ -1165,8 +1231,7 @@ class SyncEngine(
                         fs.readFile(mapping.localRootPath, a.entry.relativePath)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                            SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
+                        if (trySoftFailMappedByteIo("ApplyLocalPhase.Added", path, e)) {
                             continue
                         }
                         throw e
@@ -1204,8 +1269,7 @@ class SyncEngine(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                    SyncMissingLocalPath.log("ApplyLocalPhase.Added", path, path, e)
+                if (trySoftFailMappedByteIo("ApplyLocalPhase.Added", path, e)) {
                     continue
                 }
                 throw e
@@ -1239,9 +1303,7 @@ class SyncEngine(
                     applied++
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                        SyncMissingLocalPath.log("ApplyLocalPhase.Updated", updatedPath, updatedPath, e)
-                    } else {
+                    if (!trySoftFailMappedByteIo("ApplyLocalPhase.Updated", updatedPath, e)) {
                         throw e
                     }
                 }
@@ -1394,6 +1456,7 @@ class SyncEngine(
         for (c in changes) {
             coroutineContext.ensureActive()
             if (autoPushMaterializeOnly && c !is RemoteChange.Added) continue
+            try {
             when (c) {
                 is RemoteChange.Renamed -> {
                     if (c.meta.mappingId != mapping.id) continue
@@ -1541,7 +1604,13 @@ class SyncEngine(
                     if (localLen != null && localLen != c.meta.sizeBytes) continue
                     val bytes = downloadFile(c.remote.id, c.meta.relativePath) ?: continue
                     if (bytes.isEmpty()) continue
-                    fs.writeFile(mapping.localRootPath, c.meta.relativePath, bytes)
+                    try {
+                        fs.writeFile(mapping.localRootPath, c.meta.relativePath, bytes)
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (trySoftFailMappedByteIo("ApplyRemotePhase.Updated", c.meta.relativePath, e)) continue
+                        throw e
+                    }
                     store.upsert(
                         c.meta.copy(
                             sizeBytes = bytes.size.toLong(),
@@ -1551,6 +1620,17 @@ class SyncEngine(
                     )
                     applied++
                 }
+            }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val path = when (c) {
+                    is RemoteChange.Added -> c.relativePath
+                    is RemoteChange.Updated -> c.meta.relativePath
+                    is RemoteChange.Removed -> c.meta.relativePath
+                    is RemoteChange.Renamed -> c.meta.relativePath
+                }
+                if (trySoftFailMappedByteIo("ApplyRemotePhase", path, e)) continue
+                throw e
             }
         }
         rematerializeWalkListedMissingLocals(mapping, cross, stillVisible, dirty)
@@ -1607,6 +1687,9 @@ class SyncEngine(
             dirty.add(PathUtil.normalize(meta.relativePath))
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            if (SyncLockedFile.isLocked(e)) {
+                deferLockedMappedFile("ApplyRemotePhase.Rematerialize", meta.relativePath, e)
+            }
             SyncRemoteDownload.logMaterializeFailed(
                 "ApplyRemotePhase.Rematerialize",
                 meta.relativePath,
@@ -1749,6 +1832,9 @@ class SyncEngine(
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            if (SyncLockedFile.isLocked(e)) {
+                deferLockedMappedFile("WalkRemote.ProgressiveAdded", path, e)
+            }
             SyncRemoteDownload.logMaterializeFailed(
                 "WalkRemote.ProgressiveAdded",
                 path,
@@ -2473,8 +2559,17 @@ class SyncEngine(
                 continue
             }
             if (fs.exists(mapping.localRootPath, meta.relativePath)) {
-                val hashed = ContentHashUtil.trySha256Hex {
-                    fs.readFile(mapping.localRootPath, meta.relativePath)
+                val hashed = try {
+                    ContentHashUtil.trySha256Hex {
+                        fs.readFile(mapping.localRootPath, meta.relativePath)
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (SyncLockedFile.isLocked(e)) {
+                        deferLockedMappedFile("MaterializeTransferring", meta.relativePath, e)
+                        continue
+                    }
+                    throw e
                 }
                 if (hashed != null) {
                     val len = fs.fileLengthBytes(mapping.localRootPath, meta.relativePath) ?: 0L
@@ -2514,6 +2609,10 @@ class SyncEngine(
                 )
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                if (SyncLockedFile.isLocked(e)) {
+                    deferLockedMappedFile("MaterializeTransferring", meta.relativePath, e)
+                    continue
+                }
                 SyncRemoteDownload.logMaterializeFailed(
                     "MaterializeTransferring",
                     meta.relativePath,
@@ -2670,8 +2769,7 @@ class SyncEngine(
                 applied++
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                    SyncMissingLocalPath.log("ApplyLocalPhase.Added", p.relativePath, p.relativePath, e)
+                if (trySoftFailMappedByteIo("ApplyLocalPhase.Added", p.relativePath, e)) {
                     continue
                 }
                 throw e
@@ -2808,6 +2906,7 @@ class SyncEngine(
 
     /** Overwrite server with all local files; meta follows local. Returns files uploaded. */
     suspend fun forcePushMapping(mapping: SyncMapping): Int {
+        beginLockedIoPass()
         // Size/structure first; hash each file at upload (readFile). Win SnapshotFs hashes via
         // fast File IO — SAF openInputStream×whole MyNotesFolder before first Api was the
         // FORCE_UPLOAD_STUCK_NO_PROGRESS residual (same decision table, SAF cost model only).
@@ -2908,8 +3007,7 @@ class SyncEngine(
                     fs.readFile(mapping.localRootPath, path)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                        SyncMissingLocalPath.log("ForcePush", path, path, e)
+                    if (trySoftFailMappedByteIo("ForcePush", path, e)) {
                         continue
                     }
                     throw e
@@ -2956,8 +3054,7 @@ class SyncEngine(
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    if (SyncMissingLocalPath.isMissing(e) || e is java.io.IOException) {
-                        SyncMissingLocalPath.log("ForcePush", path, path, e)
+                    if (trySoftFailMappedByteIo("ForcePush", path, e)) {
                         continue
                     }
                     throw e
@@ -3000,6 +3097,7 @@ class SyncEngine(
      * After pull, local paths absent from remote are pruned (Force download = mirror).
      */
     suspend fun forcePullMapping(mapping: SyncMapping): Int {
+        beginLockedIoPass()
         // Progressive BFS: list → name → mkdir → early prune → deepen → selective getFile.
         // Live 1.0.62: full-tree getFile never Force-complete on 898c1453 (~24m, agents→741).
         // Download AC (prio 0) + Notes index.html elsewhere; register other remote files only.
@@ -3538,6 +3636,9 @@ class SyncEngine(
             1
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            if (SyncLockedFile.isLocked(e)) {
+                deferLockedMappedFile("ForcePullMapping", path, e)
+            }
             SyncRemoteDownload.logMaterializeFailed(
                 "ForcePullMapping",
                 path,
@@ -3621,6 +3722,7 @@ class SyncEngine(
         if (hasAwaitingMappedLocalBytes(mapping)) return
         if (hasSyncedMissingMappedLocalBytes(mapping)) return
         if (hasUnmaterializedMappedCloudRootKids(mapping)) return
+        if (deferredLocked.isNotEmpty()) return
         store.setLastSyncUtc(mapping.id, Instant.now())
     }
 
