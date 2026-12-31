@@ -20,6 +20,47 @@ class MappedLockedFileRetryTest {
         assertThat(SyncLockedFile.isLocked(IOException("EBUSY"))).isTrue()
         assertThat(SyncLockedFile.isLocked(FileNotFoundException("gone"))).isFalse()
         assertThat(SyncLockedFile.isLocked(IllegalStateException("Missing locked.txt"))).isFalse()
+        val eacces = FileNotFoundException("open failed: EACCES (Permission denied)")
+        assertThat(SyncMissingLocalPath.isMissing(eacces)).isFalse()
+        assertThat(SyncLockedFile.isLocked(eacces)).isTrue()
+        val perm = FileNotFoundException("/sdcard/map/slk1-upload-retry-test.bin: open failed: EACCES (Permission denied)")
+        assertThat(SyncMissingLocalPath.isMissing(perm)).isFalse()
+        assertThat(SyncLockedFile.isLocked(perm)).isTrue()
+        assertThat(SyncMissingLocalPath.isMissing(FileNotFoundException("open failed: ENOENT (No such file or directory)"))).isTrue()
+    }
+
+    @Test
+    fun eaccesFileNotFound_retriesAfterSleepAndSucceeds() {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        var attempts = 0
+        val bytes = MappedLockedFileRetry.run("slk1-upload-retry-test.bin") {
+            attempts++
+            if (attempts < 2) {
+                throw FileNotFoundException("open failed: EACCES (Permission denied)")
+            }
+            byteArrayOf(7, 8, 9)
+        }
+        assertThat(bytes).isEqualTo(byteArrayOf(7, 8, 9))
+        assertThat(attempts).isEqualTo(2)
+        assertThat(slept).containsExactly(250L)
+    }
+
+    @Test
+    fun stillEaccesAfterBound_throwsAfterFourAttemptsAndSleeps() {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        var attempts = 0
+        val thrown = runCatching {
+            MappedLockedFileRetry.run("slk1-download-retry-test.bin") {
+                attempts++
+                throw FileNotFoundException("open failed: EACCES (Permission denied)")
+            }
+        }.exceptionOrNull()
+        assertThat(thrown).isInstanceOf(FileNotFoundException::class.java)
+        assertThat(thrown!!.message).contains("EACCES")
+        assertThat(attempts).isEqualTo(4)
+        assertThat(slept).containsExactly(250L, 500L, 1000L).inOrder()
     }
 
     @Test
@@ -27,15 +68,26 @@ class MappedLockedFileRetryTest {
         val slept = mutableListOf<Long>()
         MappedLockedFileRetry.sleepMs = { slept.add(it) }
         var attempts = 0
-        try {
+        val gone = runCatching {
             MappedLockedFileRetry.run("gone.bin") {
                 attempts++
                 throw FileNotFoundException("gone.bin")
             }
-            throw AssertionError("missing path must throw")
-        } catch (e: FileNotFoundException) {
-            assertThat(e.message).isEqualTo("gone.bin")
-        }
+        }.exceptionOrNull()
+        assertThat(gone).isInstanceOf(FileNotFoundException::class.java)
+        assertThat(gone!!.message).isEqualTo("gone.bin")
+        assertThat(attempts).isEqualTo(1)
+        assertThat(slept).isEmpty()
+
+        attempts = 0
+        val enoent = runCatching {
+            MappedLockedFileRetry.run("gone.bin") {
+                attempts++
+                throw FileNotFoundException("open failed: ENOENT (No such file or directory)")
+            }
+        }.exceptionOrNull()
+        assertThat(enoent).isInstanceOf(FileNotFoundException::class.java)
+        assertThat(enoent!!.message).contains("ENOENT")
         assertThat(attempts).isEqualTo(1)
         assertThat(slept).isEmpty()
     }
@@ -60,15 +112,14 @@ class MappedLockedFileRetryTest {
         val slept = mutableListOf<Long>()
         MappedLockedFileRetry.sleepMs = { slept.add(it) }
         var attempts = 0
-        try {
+        val thrown = runCatching {
             MappedLockedFileRetry.run("locked.bin") {
                 attempts++
                 throw IOException("sharing violation")
             }
-            throw AssertionError("still-locked must throw after bound")
-        } catch (e: IOException) {
-            assertThat(e.message).isEqualTo("sharing violation")
-        }
+        }.exceptionOrNull()
+        assertThat(thrown).isInstanceOf(IOException::class.java)
+        assertThat(thrown!!.message).isEqualTo("sharing violation")
         assertThat(attempts).isEqualTo(4)
         assertThat(slept).containsExactly(250L, 500L, 1000L).inOrder()
     }

@@ -10,6 +10,7 @@ import ru.protolink.communicator.sync.fakes.InMemoryRemoteCloud
 import ru.protolink.communicator.sync.model.SyncItemMeta
 import ru.protolink.communicator.sync.model.SyncMapping
 import ru.protolink.communicator.sync.ports.LocalFileSystem
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.time.Instant
 
@@ -154,6 +155,49 @@ class SyncEngineSlk1Test {
             assertThat(String(inner.readFile(root, "locked.html"))).isEqualTo("locked-old")
             assertThat(lockedWrites).isAtLeast(4)
             assertThat(store.getLastSyncUtc("m1")).isNull()
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun pushLocal_eaccesFileNotFound_sleepsRetriesThenUploads() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("keep", "cloud-root", "keep.html", "keep-v1".toByteArray())
+        remote.seedFile("locked", "cloud-root", "locked.html", "locked-v1".toByteArray())
+        inner.writeFile(root, "keep.html", "keep-v1".toByteArray())
+        inner.writeFile(root, "locked.html", "locked-v2-longer".toByteArray())
+        store.upsert(meta("keep", "keep.html", ContentHashUtil.sha256Hex("keep-v1".toByteArray()), 7))
+        store.upsert(meta("locked", "locked.html", "bb"))
+
+        var lockedReads = 0
+        val locking = object : LocalFileSystem by inner {
+            override fun readFile(rootPath: String, relativePath: String): ByteArray {
+                if (relativePath == "locked.html") {
+                    lockedReads++
+                    if (lockedReads < 2) {
+                        throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                    }
+                }
+                return inner.readFile(rootPath, relativePath)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+        }
+        try {
+            val applied = SyncEngine(store, locking, remote).pushLocalChanges(listOf(mapping))
+            assertThat(applied).isAtLeast(1)
+            assertThat(String(remote.get("locked")!!.bytes!!)).isEqualTo("locked-v2-longer")
+            assertThat(lockedReads).isAtLeast(2)
+            assertThat(slept).contains(250L)
         } finally {
             SyncEngine.mapRootRelistLagMs = prevLag
         }

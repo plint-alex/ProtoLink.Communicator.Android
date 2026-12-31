@@ -37,6 +37,22 @@ class ContentHashUtilSkipTest {
         assertThat(
             ContentHashUtil.trySha256Hex { throw java.io.FileNotFoundException("gone") }
         ).isNull()
+        assertThat(
+            ContentHashUtil.trySha256Hex {
+                throw java.io.FileNotFoundException("open failed: ENOENT (No such file or directory)")
+            }
+        ).isNull()
+    }
+
+    @Test
+    fun trySha256Hex_eaccesFileNotFound_rethrowsAsLock() {
+        val thrown = runCatching {
+            ContentHashUtil.trySha256Hex {
+                throw java.io.FileNotFoundException("open failed: EACCES (Permission denied)")
+            }
+        }.exceptionOrNull()
+        assertThat(thrown).isInstanceOf(java.io.FileNotFoundException::class.java)
+        assertThat(thrown!!.message).contains("EACCES")
     }
 
     @Test
@@ -51,5 +67,11 @@ class ContentHashUtilSkipTest {
         assertThat(SyncMissingLocalPath.isMissing(IllegalStateException("Missing file a/b.txt"))).isTrue()
         assertThat(SyncMissingLocalPath.isMissing(IllegalStateException("other"))).isFalse()
         assertThat(SyncMissingLocalPath.isMissing(RuntimeException("boom"))).isFalse()
+        assertThat(SyncMissingLocalPath.isMissing(java.io.FileNotFoundException("gone"))).isTrue()
+        assertThat(
+            SyncMissingLocalPath.isMissing(
+                java.io.FileNotFoundException("open failed: EACCES (Permission denied)")
+            )
+        ).isFalse()
     }
 }

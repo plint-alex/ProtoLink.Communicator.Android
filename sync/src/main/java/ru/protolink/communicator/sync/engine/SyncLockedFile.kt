@@ -2,6 +2,7 @@ package ru.protolink.communicator.sync.engine
 
 /**
  * SLK1: mapped Sync byte lock / in-use / access-denied. Distinct from NFR-SYNC-1 missing-path.
+ * Android EACCES FileNotFound is lock because [SyncMissingLocalPath.isMissing] excludes it.
  */
 object SyncLockedFile {
     fun isLocked(ex: Throwable): Boolean {
