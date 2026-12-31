@@ -59,6 +59,8 @@ import ru.protolink.communicator.util.CloudFileTypeCue
 import ru.protolink.communicator.util.CloudFolderDelete
 import ru.protolink.communicator.util.CloudFolderRename
 import ru.protolink.communicator.util.CloudFolderTree
+import ru.protolink.communicator.util.FolderTreeLocalStore
+import ru.protolink.communicator.util.UiLocalDbSyncLds1
 import ru.protolink.communicator.util.CombinedFolderDedupe
 import ru.protolink.communicator.util.CloudInteractiveListing
 import ru.protolink.communicator.util.CloudLookFilter
@@ -2328,6 +2330,13 @@ class MainViewModel @Inject constructor(
             ) {
                 ensurePhotosLibraryId()
             }
+            // LDS1 AT-LDS1-2: when listing-cache / sync meta already knows the folder,
+            // paint that store and do not await GetEntities on the click/nav path.
+            if (!CloudVirtualNodes.isVirtual(folderId) &&
+                tryCompleteStoreFirstNav(folderId, loadGen, statusAfterLoad)
+            ) {
+                return@launch
+            }
             // Win-parity: Ready paint from values-light (or Soft Ready) BEFORE IncludeValues hydrate
             // + folder tree — hydrate must not block first paint under sync GetEntities flood
             // (CLOUD_BROWSE_EMPTY_DESPITE_API_KIDS / Win 1.0.93 STUCK_LISTING).
@@ -3915,6 +3924,269 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    /**
+     * LDS1: when the local store already has the folder, settle listing from that store
+     * and fill live in background. Returns true when click/nav must not await GetEntities.
+     */
+    private fun tryCompleteStoreFirstNav(
+        folderId: String,
+        loadGen: Int,
+        statusAfterLoad: String?
+    ): Boolean {
+        val listingPresent = cloudListingDiskCache.hasSavedListing(folderId)
+        val metaKnown = isFolderTreeParentMetaKnown(folderId)
+        if (UiLocalDbSyncLds1.shouldAwaitLiveGetEntitiesOnNav(listingPresent, metaKnown)) {
+            return false
+        }
+        val items = listingItemsFromLocalStore(folderId, listingPresent)
+        applyCloudListingItems(items, statusAfterLoad)
+        persistCloudListingDiskAsap(folderId, items)
+        refreshFolderTree()
+        Log.i("ProtoLinkCloud", "listing store-first nav id=$folderId count=${items.size} gen=$loadGen")
+        viewModelScope.launch {
+            fillListingFromLiveInBackground(folderId, loadGen, statusAfterLoad)
+        }
+        return true
+    }
+
+    /** LDS1: UI observes Sync store writes and paints without awaiting GetEntities. */
+    private fun paintListedFolderFromStore() {
+        val folderId = currentFolderId ?: return
+        if (CloudVirtualNodes.isVirtual(folderId)) return
+        beginFolderListingLoad(folderId)
+        refreshFolderTree()
+    }
+
+    private suspend fun fillListingFromLiveInBackground(
+        folderId: String,
+        loadGen: Int,
+        statusAfterLoad: String?
+    ) {
+        try {
+            val items = loadCloudFolderChildrenLight(folderId)
+            if (!CloudInteractiveListing.shouldApplyListingResult(
+                    loadGen,
+                    listingLoadGeneration.get(),
+                    currentFolderId,
+                    folderId
+                )
+            ) {
+                return
+            }
+            applyCloudListingItems(items, statusAfterLoad)
+            persistCloudListingDiskAsap(folderId, items)
+            if (items.size <= CloudRootSelection.SPARSE_CLOUD_ROOT_CHILD_MAX &&
+                CloudRootSelection.isKnownCloudRoot(folderId, knownCloudRootIds)
+            ) {
+                val userId = auth.current()?.userId
+                if (!userId.isNullOrBlank()) {
+                    val healed = runCatching {
+                        resolveCanonicalCloudRootId(userId, ignoreLastOpenPreferred = true)
+                    }.getOrNull()
+                    if (healed != null &&
+                        CloudRootSelection.shouldHealEmptyCloudRootListing(
+                            listedFolderId = folderId,
+                            listedItemCount = items.size,
+                            knownCloudRootIds = knownCloudRootIds,
+                            richerCanonicalId = healed
+                        )
+                    ) {
+                        Log.w(
+                            "ProtoLinkCloud",
+                            "CloudRoot heal from=$folderId to=$healed listed=${items.size}"
+                        )
+                        assignCloudRootId(healed)
+                        folderTreeCodes[healed.lowercase()] = CloudCodes.CLOUD_ROOT
+                        persistLastOpenCloudEntity(healed)
+                        openMyCloud()
+                        return
+                    }
+                }
+            }
+            refreshFolderTree()
+            hydrateCloudListingAsync(folderId, loadGen, lightItems = items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ProtoLinkCloud", "listing background fill soft-fail id=$folderId: ${e.message}")
+        }
+    }
+
+    private fun listingItemsFromLocalStore(
+        folderId: String,
+        listingPresent: Boolean
+    ): List<CloudItem> {
+        val fromStore = if (listingPresent) {
+            cloudListingDiskCache.tryLoad(folderId).map {
+                val name = if (it.isFolder) {
+                    CloudInteractiveListing.sanitizeFolderUiName(it.id, it.name)
+                } else {
+                    it.name
+                }
+                CloudItem(
+                    id = it.id,
+                    name = name,
+                    isFolder = it.isFolder,
+                    mimeType = it.mimeType,
+                    updateTimeMillis = it.updateTimeUtcMillis
+                )
+            }.filter { !isDeletedRemoteId(it.id) }
+        } else {
+            softReadyCloudItems(folderId)
+        }
+        val painted = applyMappedLocalUnion(folderId, sortCloudListing(fromStore)).toMutableList()
+        appendUnmappedLocalRootItems(folderId, painted)
+        coalesceCombinedListingRows(folderId, painted)
+        return painted
+    }
+
+    private fun isFolderTreeParentMetaKnown(parentId: String): Boolean {
+        if (parentId.isBlank()) return false
+        for (mapping in mappingStore.load()) {
+            val mappingId = mapping.cloudFolderId.replace("-", "")
+            val items = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
+            if (items.any {
+                    FolderTreeLocalStore.idsMatch(it.remoteId, parentId) ||
+                        FolderTreeLocalStore.idsMatch(it.parentRemoteId, parentId)
+                }
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun folderTreeMetaFolderKids(parentId: String): List<FolderTreeLocalStore.StoreKid> {
+        val rows = ArrayList<Triple<String, String, Boolean>>()
+        for (mapping in mappingStore.load()) {
+            val mappingId = mapping.cloudFolderId.replace("-", "")
+            val items = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
+            for (item in items) {
+                if (!FolderTreeLocalStore.idsMatch(item.parentRemoteId, parentId)) continue
+                if (isDeletedRemoteId(item.remoteId)) continue
+                val name = CloudInteractiveListing.leafName(item.relativePath)
+                    .ifBlank { item.remoteId.take(8) }
+                rows.add(Triple(item.remoteId, name, item.isFolder))
+            }
+        }
+        return FolderTreeLocalStore.folderKidsFromListing(rows)
+    }
+
+    /** NFR-SYNC-1: missing SAF path soft-fails empty kids and continues. */
+    private fun mappedSafFolderStoreKids(parentId: String): List<FolderTreeLocalStore.StoreKid>? {
+        if (!isFolderTreeParentUnderMap(parentId)) return null
+        val mirror = resolveTreeFolderMirror(parentId) ?: return emptyList()
+        val localKids = runCatching {
+            localFs.listImmediate(mirror.rootUri, mirror.relativePath)
+                .map {
+                    CloudInteractiveListing.LocalDiskChild(
+                        leafName = it.relativePath.substringAfterLast('/').ifBlank { it.relativePath },
+                        isFolder = it.isFolder,
+                        lastWriteEpochMs = 0L
+                    )
+                }
+                .filter { it.leafName.isNotBlank() }
+        }.getOrDefault(emptyList())
+        val union = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
+            cloudFolderKids = emptyList(),
+            localChildren = localKids,
+            mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
+        )
+        return union.map { FolderTreeLocalStore.StoreKid(it.id, it.name, true) }
+    }
+
+    /**
+     * LDS1: stamp folder kids from listing-cache + sync metadata + SAF.
+     * Returns true when the store knows this parent (including known-empty).
+     */
+    private fun tryApplyFolderTreeChildrenFromLocalStore(
+        parentId: String,
+        priorKids: List<CloudFolderTree.Node>?
+    ): Boolean {
+        if (parentId.isBlank() || CloudFolderTree.isStartupLoadingPlaceholder(parentId)) return false
+        val listingPresent = cloudListingDiskCache.hasSavedListing(parentId)
+        val listing = if (listingPresent) cloudListingDiskCache.tryLoad(parentId) else emptyList()
+        val listingKids = FolderTreeLocalStore.folderKidsFromListing(
+            listing
+                .filter { !isDeletedRemoteId(it.id) }
+                .map { Triple(it.id, it.name, it.isFolder) }
+        )
+        val metaKnown = isFolderTreeParentMetaKnown(parentId)
+        val metaKids = folderTreeMetaFolderKids(parentId)
+        val diskKids = mappedSafFolderStoreKids(parentId)
+        val resolved = FolderTreeLocalStore.tryResolveFolderKids(
+            listingCachePresent = listingPresent,
+            listingKids = listingKids,
+            metaKnown = metaKnown,
+            metaKids = metaKids,
+            diskFolderKids = diskKids
+        )
+        if (!resolved.known) return false
+
+        val cloudLeafNames = (
+            listing.map { it.name } +
+                metaKids.map { it.name }
+            )
+            .filter { it.isNotBlank() }
+            .distinct()
+        var mergedKids: List<CloudFolderTree.Node> = resolved.folderKids
+        for (n in mergedKids) {
+            folderTreeNames[n.id] = n.name
+            folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+        }
+        val omitWrapper = CloudFolderTree.omitBrowseParentWrapper(
+            treeRootId = parentId,
+            myCloudRootId = cloudRootId,
+            treeRootIsCloudRoot = parentId.equals(cloudRootId, ignoreCase = true) ||
+                knownCloudRootIds.any { it.equals(parentId, ignoreCase = true) },
+            knownCloudRootIds = knownCloudRootIds,
+            treeRootName = folderTreeNames.entries
+                .firstOrNull { it.key.equals(parentId, ignoreCase = true) }
+                ?.value
+        )
+        if (omitWrapper) {
+            val softMaps = softReadyCloudItems(parentId)
+            stampFolderTreePresenceFromListingItems(softMaps, parentId)
+            val mapSeed = CloudFolderTree.buildFolderNodesFromListingRows(
+                softMaps
+                    .filter { !CloudVirtualNodes.isVirtual(it.id) }
+                    .map { Triple(it.id, it.name, it.isFolder) }
+            )
+            mergedKids = CloudFolderTree.mergeStackedFolderRoots(
+                mergedKids,
+                mapSeed,
+                parentId,
+                knownCloudRootIds
+            )
+            mergedKids = mergeUnmappedLocalRootTreeNodes(parentId, mergedKids)
+            for (n in mergedKids) {
+                folderTreeNames[n.id] = n.name
+                folderTreeCodes.putIfAbsent(n.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+                stampFolderTreePresenceForVisibleRow(n.id)
+            }
+        }
+        val priorReal = priorKids?.filter { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+        var kept = CloudFolderTree.preferIncomingFolderKidsOrKeepPrior(priorReal, mergedKids)
+        if (isFolderTreeParentUnderMap(parentId)) {
+            kept = CloudFolderTree.mergePriorProvisionalLocalOnlyKids(
+                priorReal,
+                kept,
+                CloudInteractiveListing::isProvisionalLocalId
+            )
+        }
+        kept = applyMappedLocalUnionToFolderTreeKids(parentId, kept, cloudLeafNames)
+        kept = coalesceCombinedFolderTreeKids(parentId, kept)
+        val priorCount = priorReal?.size ?: 0
+        folderTreeFolderCount =
+            (folderTreeFolderCount - priorCount + kept.size)
+                .coerceAtLeast(0)
+                .coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
+        folderTreeChildren[parentId] = kept
+        folderTreeLoaded.add(parentId)
+        Log.i("ProtoLinkCloud", "folderTree store-first expand id=$parentId kids=${kept.size}")
+        return true
+    }
+
     private suspend fun ensureFolderTreeChildrenLoaded(parentId: String) {
         if (folderTreeLoaded.any { it.equals(parentId, ignoreCase = true) }) return
         // MLC1: do not blank under-map expands solely for DEFAULT_MAX_FOLDERS while disk may have kids.
@@ -3982,6 +4254,11 @@ class MainViewModel @Inject constructor(
             }
             folderTreeChildren[parentId] = keptQsl
             folderTreeLoaded.add(parentId)
+            return
+        }
+
+        // LDS1: paint listing-cache / sync meta / SAF before GetEntities when the store knows kids.
+        if (tryApplyFolderTreeChildrenFromLocalStore(parentId, priorKids)) {
             return
         }
 
@@ -6662,12 +6939,13 @@ class MainViewModel @Inject constructor(
             ) {
                 requestFullSync()
             }
-            // Win ReloadCurrentFolderIfForceIdleAsync — never hold exclusive across GetEntities paint.
+            // LDS1 AT-LDS1-3: Sync writes store + bytes; UI later paints store — no listing reload step.
             if (reloadAfterRelease &&
                 !_state.value.forceRunning &&
-                !SyncFlight.forcePreferred.get()
+                !SyncFlight.forcePreferred.get() &&
+                !UiLocalDbSyncLds1.ExclusiveSyncReloadsListingAsPipelineStep
             ) {
-                currentFolderId?.let { loadCloudFolder(it) }
+                paintListedFolderFromStore()
             }
         }
     }
@@ -7031,8 +7309,10 @@ class MainViewModel @Inject constructor(
             // Win: notify + folder paint after exclusive release (not under Uploading/Syncing hold).
             if (!_state.value.forceRunning && !SyncFlight.forcePreferred.get()) {
                 if (applied > 0) notifyOtherDevices()
-                if (applied > 0 || drainedFull) {
-                    currentFolderId?.let { loadCloudFolder(it) }
+                if ((applied > 0 || drainedFull) &&
+                    !UiLocalDbSyncLds1.ExclusiveSyncReloadsListingAsPipelineStep
+                ) {
+                    paintListedFolderFromStore()
                 }
             }
         }
@@ -7364,9 +7644,10 @@ class MainViewModel @Inject constructor(
             }
             if (reloadAfterForceDrain &&
                 !_state.value.forceRunning &&
-                !SyncFlight.forcePreferred.get()
+                !SyncFlight.forcePreferred.get() &&
+                !UiLocalDbSyncLds1.ExclusiveSyncReloadsListingAsPipelineStep
             ) {
-                currentFolderId?.let { loadCloudFolder(it) }
+                paintListedFolderFromStore()
             }
         }
     }

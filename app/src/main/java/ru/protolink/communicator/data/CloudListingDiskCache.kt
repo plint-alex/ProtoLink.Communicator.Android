@@ -25,28 +25,21 @@ class CloudListingDiskCache(
         val updateTimeUtcMillis: Long = 0L
     )
 
+    /**
+     * LDS1: true when a listing file parses as this folder (empty listing is known-empty).
+     * Corrupt / mismatched files are missing, not known-empty.
+     */
+    fun hasSavedListing(folderId: String): Boolean {
+        if (folderId.isBlank()) return false
+        synchronized(io) {
+            return readUnlocked(folderId) != null
+        }
+    }
+
     fun tryLoad(folderId: String): List<CachedListingItem> {
         if (folderId.isBlank()) return emptyList()
         synchronized(io) {
-            return try {
-                val path = pathFor(folderId)
-                if (!path.isFile) return emptyList()
-                val dto = gson.fromJson(path.readText(), ListingFile::class.java) ?: return emptyList()
-                if (!dto.folderId.equals(folderId, ignoreCase = true)) return emptyList()
-                dto.items.orEmpty()
-                    .filter { it.id.isNotBlank() }
-                    .map {
-                        CachedListingItem(
-                            id = it.id,
-                            name = it.name.ifBlank { it.id },
-                            isFolder = it.isFolder,
-                            mimeType = it.mimeType,
-                            updateTimeUtcMillis = it.updateTimeUtcMillis
-                        )
-                    }
-            } catch (_: Exception) {
-                emptyList()
-            }
+            return readUnlocked(folderId).orEmpty()
         }
     }
 
@@ -75,6 +68,28 @@ class CloudListingDiskCache(
             } catch (_: Exception) {
                 // Best-effort.
             }
+        }
+    }
+
+    private fun readUnlocked(folderId: String): List<CachedListingItem>? {
+        return try {
+            val path = pathFor(folderId)
+            if (!path.isFile) return null
+            val dto = gson.fromJson(path.readText(), ListingFile::class.java) ?: return null
+            if (!dto.folderId.equals(folderId, ignoreCase = true)) return null
+            dto.items.orEmpty()
+                .filter { it.id.isNotBlank() }
+                .map {
+                    CachedListingItem(
+                        id = it.id,
+                        name = it.name.ifBlank { it.id },
+                        isFolder = it.isFolder,
+                        mimeType = it.mimeType,
+                        updateTimeUtcMillis = it.updateTimeUtcMillis
+                    )
+                }
+        } catch (_: Exception) {
+            null
         }
     }
 

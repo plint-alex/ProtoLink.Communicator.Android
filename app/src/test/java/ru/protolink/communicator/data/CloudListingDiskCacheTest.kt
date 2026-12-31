@@ -65,5 +65,15 @@ class CloudListingDiskCacheTest {
         val path = File(dir, "listing-${folder.replace("-", "").lowercase()}.json")
         assertThat(path.isFile).isTrue()
         assertThat(cache.tryLoad(folder)).isEmpty()
+        assertThat(cache.hasSavedListing(folder)).isTrue()
+    }
+
+    @Test
+    fun hasSavedListing_distinguishesMissingAndEmpty() {
+        val folder = UUID.randomUUID().toString()
+        assertThat(cache.hasSavedListing(folder)).isFalse()
+        cache.saveAsap(folder, emptyList())
+        assertThat(cache.hasSavedListing(folder)).isTrue()
+        assertThat(cache.tryLoad(folder)).isEmpty()
     }
 }
