@@ -76,6 +76,7 @@ class SyncEngine(
         val parent = if (slash < 0) "" else trimmed.substring(0, slash)
         activityStep = MappedSyncPipelineStep.FileBytes
         emitLive(mapping, MappedSyncPipelineStep.FileBytes, fileName, direction, parent)
+        resume.markItemEntered(mapping.id, trimmed)
     }
 
     private fun emitLive(
@@ -319,47 +320,92 @@ class SyncEngine(
         // starve ApplyRemote past the Sync wait (1.0.118 DOWNLOAD_API_ONLY_NOT_ON_SAF late SAF).
         val remoteLocated = mutableListOf<RemoteChangeClassifier.RemoteLocated>()
         val progressiveDirty = mutableSetOf<String>()
-        rematerializeSmallMapsMissingLocals(mappings)
-        // SRC1: per-mapping cursor. Walk every mapping first so cross-map remote moves stay
-        // visible to Apply; then Apply per mapping. Completing one mapping must not force an
-        // incomplete sibling walk from the map root.
-        for (mapping in mappings) {
-            coroutineContext.ensureActive()
-            try {
-                beginRootCursor(mapping)
-                bindActivity(mapping, MappedSyncPipelineStep.CloudMeta)
-                // AT-MHC: by-id hide prune first, then listing-omit prune after this mapping walk.
-                SyncMappedHidePrune.pruneHiddenMappedById(store, fs, remote, mapping)
-                if (!resume.resumeSkipsCloudWalk()) {
-                    resume.setStep(
-                        MappedSyncPipelineStep.CloudMeta,
-                        resume.active?.relativePath ?: ""
-                    )
-                    walkRemote(mapping, "", remoteLocated, progressiveDirty = progressiveDirty)
-                    SyncMappedHidePrune.pruneOmittedHiddenAfterWalk(store, fs, remote, mapping, remoteLocated)
-                    resume.setStep(MappedSyncPipelineStep.FileBytes, relativePath = "", item = "")
-                } else {
-                    reconstructRemoteFromStore(mapping, remoteLocated)
-                    emitWalkFolder(resume.active?.relativePath)
-                }
-            } catch (e: CancellationException) {
-                resume.flush()
-                throw e
-            } catch (e: Exception) {
-                resume.flush()
-                if (!SyncMissingLocalPath.isMissing(e)) throw e
-                SyncMissingLocalPath.log("ReconcileAll.WalkRemote", mapping.localRootPath, mapping.cloudFolderId, e)
+        val ordered = orderMappingsUnfinishedFirst(mappings)
+        val resumePass = ordered.any { resume.isUnsettled(it.id) }
+        rematerializeSmallMapsMissingLocals(ordered)
+        val byId = mappings.associateBy { it.id }
+        // SRC1: per-mapping cursor. Completed passes walk every mapping first so cross-map
+        // remote moves stay visible to Apply. Resume of an unfinished root finishes that
+        // root before a sibling local walk.
+        if (resumePass) {
+            for (mapping in ordered) {
+                reconstructRemoteFromStore(mapping, remoteLocated)
+            }
+            for (mapping in ordered) {
+                coroutineContext.ensureActive()
+                val wasUnsettled = resume.isUnsettled(mapping.id)
+                walkMappedRootForReconcile(mapping, remoteLocated, progressiveDirty)
+                val applied = applyMappedRootForReconcile(mapping, byId, remoteLocated, progressiveDirty)
+                localCount += applied.first
+                remoteCount += applied.second
+                if (wasUnsettled && resume.isUnsettled(mapping.id)) break
+            }
+        } else {
+            for (mapping in ordered) {
+                walkMappedRootForReconcile(mapping, remoteLocated, progressiveDirty)
+            }
+            for (mapping in ordered) {
+                val applied = applyMappedRootForReconcile(mapping, byId, remoteLocated, progressiveDirty)
+                localCount += applied.first
+                remoteCount += applied.second
             }
         }
+        return Result(localCount, remoteCount)
+    }
 
-        val byId = mappings.associateBy { it.id }
+    private fun orderMappingsUnfinishedFirst(mappings: List<SyncMapping>): List<SyncMapping> =
+        mappings.sortedBy { if (resume.isUnsettled(it.id)) 0 else 1 }
 
-        // Win ReconcileAll: per-mapping Compare→Remote→Local→LastSync (do not wait for sibling
-        // maps' Apply* before stamping). Cloud materialize before local upload (cloud-wins).
-        val enrichedRemote = remoteLocated
-        for (mapping in mappings) {
-            coroutineContext.ensureActive()
-            try {
+    private fun dropRemoteLocated(
+        mapping: SyncMapping,
+        remoteLocated: MutableList<RemoteChangeClassifier.RemoteLocated>
+    ) {
+        remoteLocated.removeAll { it.mappingId == mapping.id }
+    }
+
+    private suspend fun walkMappedRootForReconcile(
+        mapping: SyncMapping,
+        remoteLocated: MutableList<RemoteChangeClassifier.RemoteLocated>,
+        progressiveDirty: MutableSet<String>
+    ) {
+        coroutineContext.ensureActive()
+        try {
+            beginRootCursor(mapping)
+            bindActivity(mapping, MappedSyncPipelineStep.CloudMeta)
+            SyncMappedHidePrune.pruneHiddenMappedById(store, fs, remote, mapping)
+            dropRemoteLocated(mapping, remoteLocated)
+            if (!resume.resumeSkipsCloudWalk()) {
+                resume.setStep(
+                    MappedSyncPipelineStep.CloudMeta,
+                    resume.active?.relativePath ?: ""
+                )
+                walkRemote(mapping, "", remoteLocated, progressiveDirty = progressiveDirty)
+                SyncMappedHidePrune.pruneOmittedHiddenAfterWalk(store, fs, remote, mapping, remoteLocated)
+                resume.setStep(MappedSyncPipelineStep.FileBytes, relativePath = "", item = "")
+            } else {
+                reconstructRemoteFromStore(mapping, remoteLocated)
+                emitWalkFolder(resume.active?.relativePath)
+            }
+        } catch (e: CancellationException) {
+            resume.flush()
+            throw e
+        } catch (e: Exception) {
+            resume.flush()
+            if (!SyncMissingLocalPath.isMissing(e)) throw e
+            SyncMissingLocalPath.log("ReconcileAll.WalkRemote", mapping.localRootPath, mapping.cloudFolderId, e)
+        }
+    }
+
+    private suspend fun applyMappedRootForReconcile(
+        mapping: SyncMapping,
+        byId: Map<String, SyncMapping>,
+        enrichedRemote: MutableList<RemoteChangeClassifier.RemoteLocated>,
+        progressiveDirty: MutableSet<String>
+    ): Pair<Int, Int> {
+        coroutineContext.ensureActive()
+        var localCount = 0
+        var remoteCount = 0
+        try {
             beginRootCursor(mapping)
             if (resume.resumeSkipsLocalInventory()) {
                 bindActivity(mapping, resume.active?.step ?: MappedSyncPipelineStep.FileBytes)
@@ -367,8 +413,6 @@ class SyncEngine(
             } else {
                 bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
             }
-            // Seed dirty with Walk-progressive paths so SAF snapshot lag cannot Removed→DeleteEntity
-            // the same-pass download (ApplyRemote Added dirty guard parity).
             val dirty = progressiveDirty
                 .filter { norm ->
                     enrichedRemote.any {
@@ -386,12 +430,8 @@ class SyncEngine(
                 enrichedRemote,
                 dirty
             )
-            // CMS1 + MSR1: Transferring / sticky Failed meta still need getFile (Win Materialize parity).
             materializeTransferringFiles(mapping)
             val remoteForMapping = enrichedRemote.filter { it.mappingId == mapping.id }
-            // MSC3: ordinary Sync uploads every mapped path including Agents queues + docs.
-            // Wipe protect stays on ApplyRemote.Removed (isUnderAgentsTree / isForcePruneProtected).
-            // SFC1: bounded multi-pass settle-to-Both (missing-parent / listing-fail unlock).
             localCount += applyLocalUntilSettled(
                 mapping,
                 dirty,
@@ -401,16 +441,15 @@ class SyncEngine(
             resume.markComplete()
             val stamped = stampLastSyncIfSettled(mapping)
             if (stamped) resume.complete(mapping.id) else resume.markIncomplete()
-            } catch (e: CancellationException) {
-                resume.flush()
-                throw e
-            } catch (e: Exception) {
-                resume.flush()
-                if (!SyncMissingLocalPath.isMissing(e)) throw e
-                SyncMissingLocalPath.log("ReconcileAll.Apply", mapping.localRootPath, mapping.cloudFolderId, e)
-            }
+        } catch (e: CancellationException) {
+            resume.flush()
+            throw e
+        } catch (e: Exception) {
+            resume.flush()
+            if (!SyncMissingLocalPath.isMissing(e)) throw e
+            SyncMissingLocalPath.log("ReconcileAll.Apply", mapping.localRootPath, mapping.cloudFolderId, e)
         }
-        return Result(localCount, remoteCount)
+        return localCount to remoteCount
     }
 
     /**
@@ -442,11 +481,13 @@ class SyncEngine(
         if (needFull.isNotEmpty()) {
             reconcileAll(needFull)
         }
-        rematerializeSmallMapsMissingLocals(ready)
+        val orderedReady = orderMappingsUnfinishedFirst(ready)
+        rematerializeSmallMapsMissingLocals(orderedReady)
         var applied = 0
         val byId = mappings.associateBy { it.id }
-        for (mapping in ready) {
+        for (mapping in orderedReady) {
             coroutineContext.ensureActive()
+            val wasUnsettled = resume.isUnsettled(mapping.id)
             try {
             beginRootCursor(mapping)
             bindActivity(
@@ -473,6 +514,7 @@ class SyncEngine(
                 resume.flush()
                 throw e
             }
+            if (wasUnsettled && resume.isUnsettled(mapping.id)) break
         }
         return applied
     }
@@ -531,6 +573,7 @@ class SyncEngine(
     private suspend fun rematerializeSmallMapsMissingLocals(mappings: List<SyncMapping>) {
         for (mapping in mappings) {
             coroutineContext.ensureActive()
+            if (resume.isUnsettled(mapping.id)) beginRootCursor(mapping)
             bindActivity(mapping, MappedSyncPipelineStep.FileBytes)
             val bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
             if (bound.size > AUTOPUSH_MATERIALIZE_MAX_BOUND_ITEMS) continue

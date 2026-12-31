@@ -286,6 +286,116 @@ class MappedSyncResumeSrc1Test {
     }
 
     @Test
+    fun reconcile_fileBytesUpload_advancesCursorWhileLiveUploadMoves() = runTest {
+        val fx = Fixture("filebytes-upload")
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        try {
+            fx.remote.innerCloud.seedFolder("nest", fx.mapping.cloudFolderId, "notes-only")
+            fx.remote.innerCloud.seedFile("n1", "nest", "first.txt", "one".toByteArray())
+            fx.engine().reconcileAll(listOf(fx.mapping))
+            assertThat(MappedSyncResumeCursorStore.forDir(fx.cursorDir).tryGetUnsettled(fx.mapping.id)).isNull()
+
+            val leftover = "notes-only/first.txt"
+            MappedSyncResumeCursorStore.forDir(fx.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = fx.mapping.id,
+                    step = MappedSyncPipelineStep.FileBytes,
+                    relativePath = "",
+                    item = leftover,
+                    settledFolders = mutableListOf(""),
+                    settledItems = mutableListOf(leftover),
+                    complete = false
+                )
+            )
+            fx.fs.createDirectory(fx.localRoot, "at_src1_parent_test")
+            fx.fs.writeFile(fx.localRoot, "at_src1_parent_test/src1-a-test.txt", "aaa".toByteArray())
+            fx.fs.writeFile(fx.localRoot, "at_src1_parent_test/src1-b-test.txt", "bbb".toByteArray())
+            fx.meta.setLastSyncUtc(fx.mapping.id, Instant.parse("2026-12-31T15:49:14Z"))
+
+            val itemsDuringUpload = mutableListOf<String>()
+            SyncEngine(
+                fx.meta,
+                fx.fs,
+                fx.remote,
+                onLiveStatus = { live ->
+                    if (live.fileName?.contains("src1") == true) {
+                        val cursor = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
+                            .tryGetUnsettled(fx.mapping.id)
+                        if (cursor != null) itemsDuringUpload.add(cursor.item)
+                    }
+                },
+                resumeStore = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
+            ).reconcileAll(listOf(fx.mapping))
+
+            assertThat(itemsDuringUpload).isNotEmpty()
+            assertThat(itemsDuringUpload.any { it.contains("at_src1_parent_test") }).isTrue()
+            assertThat(itemsDuringUpload.none { it == leftover }).isTrue()
+            assertThat(fx.meta.getLastSyncUtc(fx.mapping.id)).isNotNull()
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+            fx.cleanup()
+        }
+    }
+
+    @Test
+    fun reconcile_resume_unfinishedRootFinishesBeforeSiblingLocal() = runTest {
+        val sibling = Fixture("atmap-first", mappingId = "ma", cloudRoot = "cloud-a")
+        val notes = Fixture(
+            "notes-second",
+            mappingId = "mb",
+            cloudRoot = "cloud-b",
+            sharedRemote = sibling.remote,
+            sharedMeta = sibling.meta,
+            sharedFs = sibling.fs,
+            sharedCursorDir = sibling.cursorDir
+        )
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        try {
+            sibling.engine().reconcileAll(listOf(sibling.mapping, notes.mapping))
+            assertThat(sibling.meta.getLastSyncUtc(notes.mapping.id)).isNotNull()
+
+            MappedSyncResumeCursorStore.forDir(sibling.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = notes.mapping.id,
+                    step = MappedSyncPipelineStep.FileBytes,
+                    relativePath = "",
+                    item = "films/index.html",
+                    settledFolders = mutableListOf(""),
+                    settledItems = mutableListOf("films/index.html"),
+                    complete = false
+                )
+            )
+            notes.fs.writeFile(notes.localRoot, "resume-notes-test.txt", "notes".toByteArray())
+            sibling.meta.setLastSyncUtc(notes.mapping.id, Instant.parse("2026-12-31T15:49:14Z"))
+
+            var siblingLocalWhileNotesUnsettled = false
+            SyncEngine(
+                sibling.meta,
+                sibling.fs,
+                sibling.remote,
+                onLiveStatus = { live ->
+                    val notesUnsettled = MappedSyncResumeCursorStore.forDir(sibling.cursorDir)
+                        .tryGetUnsettled(notes.mapping.id) != null
+                    if (notesUnsettled &&
+                        live.folderName == sibling.mapping.cloudFolderName &&
+                        live.step == MappedSyncPipelineStep.LocalStore
+                    ) {
+                        siblingLocalWhileNotesUnsettled = true
+                    }
+                },
+                resumeStore = MappedSyncResumeCursorStore.forDir(sibling.cursorDir)
+            ).reconcileAll(listOf(sibling.mapping, notes.mapping))
+
+            assertThat(siblingLocalWhileNotesUnsettled).isFalse()
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+            sibling.cleanup()
+        }
+    }
+
+    @Test
     fun source_reconcileResumesCursor_andKeepsDeferredFullCoalesce() {
         val engine = File(
             "src/main/java/ru/protolink/communicator/sync/engine/SyncEngine.kt"
