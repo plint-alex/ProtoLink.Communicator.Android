@@ -52,8 +52,7 @@ class SyncEngine(
         emitLive(mapping, step, fileName = null, MappedSyncByteDirection.None, relativePath = "")
     }
 
-    private fun emitWalkFolder(relativePath: String?) {
-        val mapping = activityMapping ?: return
+    private fun emitWalkFolder(mapping: SyncMapping, relativePath: String?) {
         emitLive(
             mapping,
             activityStep,
@@ -61,6 +60,11 @@ class SyncEngine(
             MappedSyncByteDirection.None,
             relativePath
         )
+    }
+
+    private fun emitWalkFolder(relativePath: String?) {
+        val mapping = activityMapping ?: return
+        emitWalkFolder(mapping, relativePath)
     }
 
     private fun reportByteActivity(relativePath: String, direction: MappedSyncByteDirection) {
@@ -154,7 +158,7 @@ class SyncEngine(
         mapping.localRootPath,
         computeContentHashes,
         skipRelativePath,
-        onVisitFolder = { emitWalkFolder(it) }
+        onVisitFolder = { emitWalkFolder(mapping, it) }
     )
 
     /** CDC1: honor Delete-confirm abort gate on getFile (soft-null; siblings continue). */
@@ -357,7 +361,12 @@ class SyncEngine(
             coroutineContext.ensureActive()
             try {
             beginRootCursor(mapping)
-            bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
+            if (resume.resumeSkipsLocalInventory()) {
+                bindActivity(mapping, resume.active?.step ?: MappedSyncPipelineStep.FileBytes)
+                emitWalkFolder(mapping, resume.active?.item?.ifBlank { resume.active?.relativePath })
+            } else {
+                bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
+            }
             // Seed dirty with Walk-progressive paths so SAF snapshot lag cannot Removed→DeleteEntity
             // the same-pass download (ApplyRemote Added dirty guard parity).
             val dirty = progressiveDirty
@@ -438,6 +447,12 @@ class SyncEngine(
         val byId = mappings.associateBy { it.id }
         for (mapping in ready) {
             coroutineContext.ensureActive()
+            try {
+            beginRootCursor(mapping)
+            bindActivity(
+                mapping,
+                resume.active?.step ?: MappedSyncPipelineStep.CloudMeta
+            )
             val dirty = mutableSetOf<String>()
             // Live mapped LastSync is often AutoPush. Cloud-only kids must land here.
             // Cloud-listed missing locals rematerialize before ApplyLocal so a gone
@@ -451,7 +466,13 @@ class SyncEngine(
                 skipSizeUpdates = false,
                 remoteInMapping = remoteLocated.filter { it.mappingId == mapping.id }
             )
-            stampLastSyncIfSettled(mapping)
+            resume.markComplete()
+            val stamped = stampLastSyncIfSettled(mapping)
+            if (stamped) resume.complete(mapping.id) else resume.markIncomplete()
+            } catch (e: CancellationException) {
+                resume.flush()
+                throw e
+            }
         }
         return applied
     }
@@ -473,7 +494,11 @@ class SyncEngine(
 
         val remoteLocated = mutableListOf<RemoteChangeClassifier.RemoteLocated>()
         try {
-            walkRemote(mapping, "", remoteLocated, progressiveMaterialize = true, progressiveDirty = dirty)
+            if (!resume.resumeSkipsCloudWalk()) {
+                walkRemote(mapping, "", remoteLocated, progressiveMaterialize = true, progressiveDirty = dirty)
+            } else {
+                reconstructRemoteFromStore(mapping, remoteLocated)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -506,6 +531,7 @@ class SyncEngine(
     private suspend fun rematerializeSmallMapsMissingLocals(mappings: List<SyncMapping>) {
         for (mapping in mappings) {
             coroutineContext.ensureActive()
+            bindActivity(mapping, MappedSyncPipelineStep.FileBytes)
             val bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
             if (bound.size > AUTOPUSH_MATERIALIZE_MAX_BOUND_ITEMS) continue
             val missing = bound.filter { row ->
@@ -584,15 +610,15 @@ class SyncEngine(
             if (located.mappingId != mapping.id) continue
             if (PathUtil.normalize(located.relativePath) != path) continue
 
-            if (resume.shouldSkipSettledItem(path)) continue
-            resume.markItemEntered(path)
+            if (resume.shouldSkipSettledItem(mapping.id, path)) continue
+            resume.markItemEntered(mapping.id, path)
 
             val localSize = fs.fileLengthBytes(mapping.localRootPath, path)
 
             // Missing local while meta exists = user deleted (or rename). Let structural
             // local phase handle Removed/Renamed — do not re-download here.
             if (localSize == null) {
-                resume.markItemSettled(path)
+                resume.markItemSettled(mapping.id, path)
                 continue
             }
 
@@ -619,7 +645,7 @@ class SyncEngine(
                     dirty.add(path)
                     reads++
                 }
-                resume.markItemSettled(path)
+                resume.markItemSettled(mapping.id, path)
                 continue
             }
 
@@ -632,7 +658,7 @@ class SyncEngine(
                     meta.remoteUpdateTime
                 )
             ) {
-                resume.markItemSettled(path)
+                resume.markItemSettled(mapping.id, path)
                 continue
             }
 
@@ -725,7 +751,7 @@ class SyncEngine(
                         )
                     }
                 }
-                resume.markItemSettled(path)
+                resume.markItemSettled(mapping.id, path)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (!trySoftFailMappedByteIo("ApplyComparePhase", path, e)) {
@@ -947,7 +973,11 @@ class SyncEngine(
         // MSC3: snapshot every mapped path (Agents queues + docs included).
         // Size/structure snapshot. Full Sync Compare owns content hashes.
         // Same-size local edits classify on the next ordinary Sync hash compare.
-        bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
+        if (!resume.resumeSkipsLocalInventory()) {
+            bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
+        } else {
+            bindActivity(mapping, resume.active?.step ?: MappedSyncPipelineStep.FileBytes)
+        }
         val snap = snapshotMappedFs(
             mapping,
             computeContentHashes = false
@@ -1702,6 +1732,8 @@ class SyncEngine(
                     fs.createDirectory(mapping.localRootPath, meta.relativePath)
                 }
             } else if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
+                val path = PathUtil.normalize(meta.relativePath)
+                resume.markItemEntered(mapping.id, path)
                 val bytes = downloadFile(meta.remoteId, meta.relativePath)
                 if (bytes == null) {
                     store.upsert(meta.copy(syncPhase = CloudItemSyncStatus.PhaseTransferring, contentHash = ""))
@@ -1714,6 +1746,7 @@ class SyncEngine(
                             syncPhase = CloudItemSyncStatus.PhaseSynced
                         )
                     )
+                    resume.markItemSettled(mapping.id, path)
                 }
             }
             dirty.add(PathUtil.normalize(meta.relativePath))
@@ -1757,6 +1790,7 @@ class SyncEngine(
         progressiveMaterialize: Boolean = true,
         progressiveDirty: MutableSet<String>? = null
     ) {
+        bindActivity(mapping, MappedSyncPipelineStep.CloudMeta)
         val visitedIds = mutableSetOf<String>()
         val seenPaths = mutableSetOf<String>()
         val gate = Mutex()
@@ -1891,8 +1925,8 @@ class SyncEngine(
     ) {
         coroutineContext.ensureActive()
         activityStep = MappedSyncPipelineStep.CloudMeta
-        emitWalkFolder(relativeParent)
-        if (resume.shouldSkipSettledWalkFolder(relativeParent)) {
+        emitWalkFolder(mapping, relativeParent)
+        if (resume.shouldSkipSettledWalkFolder(mapping.id, relativeParent)) {
             val settledKids = hydrateSettledWalkFolder(
                 mapping, folderId, relativeParent, out, visitedIds, seenPaths
             )
@@ -1918,7 +1952,7 @@ class SyncEngine(
             }
             return
         }
-        resume.markWalkFolderEntered(relativeParent)
+        resume.markWalkFolderEntered(mapping.id, relativeParent)
         // Cold (empty meta): IncludeValues listing per folder.
         // Warm reconcile: structure-only first; if every child is already in meta, reuse
         // RelativePath names. Any unknown child → one IncludeValues re-list for that folder.
@@ -2016,7 +2050,7 @@ class SyncEngine(
                 if (out.size > before) break
             }
         }
-        resume.markWalkFolderSettled(relativeParent)
+        resume.markWalkFolderSettled(mapping.id, relativeParent)
         if (subfolders.isEmpty()) return
         coroutineScope {
             subfolders.map { (id, rel) ->
@@ -2595,10 +2629,14 @@ class SyncEngine(
      * Win MaterializeTransferringFilesAsync parity.
      */
     private suspend fun materializeTransferringFiles(mapping: SyncMapping) {
+        bindActivity(mapping, resume.active?.step ?: MappedSyncPipelineStep.FileBytes)
         for (meta in store.getAll(mapping.id)) {
             coroutineContext.ensureActive()
             if (meta.isFolder) continue
             if (!CloudItemSyncStatus.isAwaitingLocalBytes(meta.syncPhase)) continue
+            val path = PathUtil.normalize(meta.relativePath)
+            if (resume.shouldSkipSettledItem(mapping.id, path)) continue
+            resume.markItemEntered(mapping.id, path)
             // Queue-move already placed the leaf under a sibling queue. Writing bytes
             // back to the old Cloud path rematerializes a local ghost and blocks bind.
             if (AgentsRoleQueuePaths.localSiblingQueueLeafExists(meta.relativePath) {
@@ -2640,6 +2678,7 @@ class SyncEngine(
                             syncPhase = CloudItemSyncStatus.PhaseSynced
                         )
                     )
+                    resume.markItemSettled(mapping.id, path)
                 }
                 continue
             }
@@ -2667,6 +2706,7 @@ class SyncEngine(
                         syncPhase = CloudItemSyncStatus.PhaseSynced
                     )
                 )
+                resume.markItemSettled(mapping.id, path)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (SyncLockedFile.isLocked(e)) {

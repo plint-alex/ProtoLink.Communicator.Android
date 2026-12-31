@@ -268,6 +268,16 @@ internal class MappedSyncResumeSession(
         return !cursor.complete && cursor.step.ordinal > MappedSyncPipelineStep.CloudMeta.ordinal
     }
 
+    /** FileBytes resume after apply started: do not rewind to LocalStore from the map root. */
+    fun resumeSkipsLocalInventory(): Boolean {
+        val cursor = active ?: return false
+        if (cursor.complete) return false
+        if (cursor.step != MappedSyncPipelineStep.FileBytes) return false
+        return cursor.item.isNotEmpty() || cursor.settledItems.isNotEmpty()
+    }
+
+    fun owns(mappingId: String): Boolean = active?.mappingId == mappingId
+
     fun persist() {
         val cursor = active ?: return
         store.save(cursor)
@@ -281,21 +291,24 @@ internal class MappedSyncResumeSession(
         persist()
     }
 
-    fun markWalkFolderEntered(relativeParent: String) {
+    fun markWalkFolderEntered(mappingId: String, relativeParent: String) {
+        if (!owns(mappingId)) return
         val cursor = active ?: return
         cursor.step = MappedSyncPipelineStep.CloudMeta
         cursor.relativePath = PathUtil.normalize(relativeParent)
         persist()
     }
 
-    fun markWalkFolderSettled(relativeParent: String) {
+    fun markWalkFolderSettled(mappingId: String, relativeParent: String) {
+        if (!owns(mappingId)) return
         val cursor = active ?: return
         val path = PathUtil.normalize(relativeParent)
         if (path !in cursor.settledFolders) cursor.settledFolders.add(path)
         persist()
     }
 
-    fun shouldSkipSettledWalkFolder(relativeParent: String): Boolean {
+    fun shouldSkipSettledWalkFolder(mappingId: String, relativeParent: String): Boolean {
+        if (!owns(mappingId)) return false
         val cursor = active ?: return false
         if (cursor.complete) return false
         if (cursor.step.ordinal < MappedSyncPipelineStep.CloudMeta.ordinal) return false
@@ -305,21 +318,24 @@ internal class MappedSyncResumeSession(
         return path != interrupted
     }
 
-    fun shouldSkipSettledItem(relativePath: String): Boolean {
+    fun shouldSkipSettledItem(mappingId: String, relativePath: String): Boolean {
+        if (!owns(mappingId)) return false
         val cursor = active ?: return false
         if (cursor.complete) return false
         if (cursor.step != MappedSyncPipelineStep.FileBytes) return false
         return PathUtil.normalize(relativePath) in cursor.settledItems
     }
 
-    fun markItemEntered(relativePath: String) {
+    fun markItemEntered(mappingId: String, relativePath: String) {
+        if (!owns(mappingId)) return
         val cursor = active ?: return
         cursor.step = MappedSyncPipelineStep.FileBytes
         cursor.item = PathUtil.normalize(relativePath)
         persist()
     }
 
-    fun markItemSettled(relativePath: String) {
+    fun markItemSettled(mappingId: String, relativePath: String) {
+        if (!owns(mappingId)) return
         val cursor = active ?: return
         val path = PathUtil.normalize(relativePath)
         if (path.isEmpty()) return

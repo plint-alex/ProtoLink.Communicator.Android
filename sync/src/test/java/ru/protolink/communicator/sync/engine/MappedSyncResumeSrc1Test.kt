@@ -193,6 +193,99 @@ class MappedSyncResumeSrc1Test {
     }
 
     @Test
+    fun pushLocalChanges_twoRoots_liveStatusFolderMatchesOwningMapping() = runTest {
+        val a = Fixture("atmap-a", mappingId = "ma", cloudRoot = "cloud-a")
+        val b = Fixture(
+            "notes-b",
+            mappingId = "mb",
+            cloudRoot = "cloud-b",
+            sharedRemote = a.remote,
+            sharedMeta = a.meta,
+            sharedFs = a.fs,
+            sharedCursorDir = a.cursorDir
+        )
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        try {
+            a.remote.innerCloud.seedFolder("nesta", a.mapping.cloudFolderId, "atmap-only")
+            a.remote.innerCloud.seedFile("fa", "nesta", "a-leaf.txt", "aaa".toByteArray())
+            b.remote.innerCloud.seedFolder("nestb", b.mapping.cloudFolderId, "notes-only")
+            b.remote.innerCloud.seedFile("fb", "nestb", "b-leaf.txt", "bbb".toByteArray())
+            a.engine().reconcileAll(listOf(a.mapping, b.mapping))
+
+            val live = mutableListOf<MappedSyncLiveStatus>()
+            SyncEngine(
+                a.meta,
+                a.fs,
+                a.remote,
+                onLiveStatus = { live.add(it) },
+                resumeStore = MappedSyncResumeCursorStore.forDir(a.cursorDir)
+            ).pushLocalChanges(listOf(a.mapping, b.mapping))
+
+            val notesWalk = live.filter { it.relativePath.contains("notes-only") }
+            assertThat(notesWalk).isNotEmpty()
+            assertThat(notesWalk.all { it.folderName == "notes-b" }).isTrue()
+            val atmapWalk = live.filter { it.relativePath.contains("atmap-only") }
+            assertThat(atmapWalk.all { it.folderName == "atmap-a" }).isTrue()
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+            a.cleanup()
+        }
+    }
+
+    @Test
+    fun reconcile_fileBytesResume_advancesCursorAndDoesNotRebindLocal() = runTest {
+        val fx = Fixture("filebytes-resume")
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        try {
+            fx.remote.innerCloud.seedFolder("nest", fx.mapping.cloudFolderId, "notes-only")
+            fx.remote.innerCloud.seedFile("n1", "nest", "first.txt", "one".toByteArray())
+            fx.remote.innerCloud.seedFile("n2", "nest", "second.txt", "two".toByteArray())
+            fx.engine().reconcileAll(listOf(fx.mapping))
+            assertThat(MappedSyncResumeCursorStore.forDir(fx.cursorDir).tryGetUnsettled(fx.mapping.id)).isNull()
+
+            MappedSyncResumeCursorStore.forDir(fx.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = fx.mapping.id,
+                    step = MappedSyncPipelineStep.FileBytes,
+                    relativePath = "",
+                    item = "notes-only/first.txt",
+                    settledFolders = mutableListOf(""),
+                    settledItems = mutableListOf("notes-only/first.txt"),
+                    complete = false
+                )
+            )
+            fx.meta.setLastSyncUtc(fx.mapping.id, Instant.parse("2026-12-31T15:49:14Z"))
+
+            val live = mutableListOf<MappedSyncLiveStatus>()
+            SyncEngine(
+                fx.meta,
+                fx.fs,
+                fx.remote,
+                onLiveStatus = { live.add(it) },
+                resumeStore = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
+            ).reconcileAll(listOf(fx.mapping))
+
+            assertThat(live.none { it.step == MappedSyncPipelineStep.LocalStore }).isTrue()
+            val notesLive = live.filter { it.relativePath.contains("notes-only") || it.fileName == "second.txt" }
+            assertThat(notesLive.all { it.folderName == fx.mapping.cloudFolderName }).isTrue()
+
+            val after = MappedSyncResumeCursorStore.forDir(fx.cursorDir).tryGetUnsettled(fx.mapping.id)
+            if (after != null) {
+                val advanced = after.item != "notes-only/first.txt" ||
+                    after.settledItems.any { it != "notes-only/first.txt" } ||
+                    after.step != MappedSyncPipelineStep.FileBytes
+                assertThat(advanced).isTrue()
+                assertThat(fx.meta.getLastSyncUtc(fx.mapping.id)).isEqualTo(Instant.parse("2026-12-31T15:49:14Z"))
+            }
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+            fx.cleanup()
+        }
+    }
+
+    @Test
     fun source_reconcileResumesCursor_andKeepsDeferredFullCoalesce() {
         val engine = File(
             "src/main/java/ru/protolink/communicator/sync/engine/SyncEngine.kt"
