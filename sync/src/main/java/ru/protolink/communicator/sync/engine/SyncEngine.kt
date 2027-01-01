@@ -186,6 +186,39 @@ class SyncEngine(
         return true
     }
 
+    /**
+     * AT-SLK1-2: a present 0 B dest with non-empty meta is unfinished download.
+     * AutoPush rematerialize used to skip it because the empty file still exists.
+     */
+    private suspend fun restoreEmptyMappedDestsIfNeeded(
+        mapping: SyncMapping,
+        dirty: MutableSet<String>
+    ): Int {
+        var restored = 0
+        for (meta in store.getAll(mapping.id)) {
+            coroutineContext.ensureActive()
+            if (meta.isFolder || meta.sizeBytes <= 0L) continue
+            if (!SyncMetaRemoteIdUniqueness.isBound(meta.remoteId)) continue
+            if (!fs.exists(mapping.localRootPath, meta.relativePath)) continue
+            val path = PathUtil.normalize(meta.relativePath)
+            val len = try {
+                fs.fileLengthBytes(mapping.localRootPath, meta.relativePath)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (trySoftFailMappedByteIo("RestoreEmptyMappedDest", path, e)) continue
+                throw e
+            }
+            if (len != 0L) continue
+            try {
+                if (restoreEmptyMappedDest(mapping, meta, path, dirty)) restored++
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (!trySoftFailMappedByteIo("RestoreEmptyMappedDest", path, e)) throw e
+            }
+        }
+        return restored
+    }
+
     /** CDC1: honor Delete-confirm abort gate on getFile (soft-null; siblings continue). */
     private suspend fun downloadFile(entityId: String, relativePath: String = ""): ByteArray? {
         reportByteActivity(relativePath, MappedSyncByteDirection.Download)
@@ -605,25 +638,29 @@ class SyncEngine(
                 !row.syncPhase.equals(CloudItemSyncStatus.PhaseFailed, ignoreCase = true) &&
                     !fs.exists(mapping.localRootPath, row.relativePath)
             }
-            if (missing.isEmpty()) continue
-            val visible = try {
-                SyncMappedVisibleConfirm.loadVisibleIds(remote, missing.map { it.remoteId })
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                SyncRemoteDownload.logMaterializeFailed(
-                    "RematerializeSmallMaps.VisibleConfirm",
-                    mapping.localRootPath,
-                    mapping.cloudFolderId,
-                    e.message ?: e.javaClass.simpleName
-                )
-                continue
-            }
             val dirty = mutableSetOf<String>()
-            for (row in missing) {
-                if (row.remoteId !in visible) continue
-                rematerializeMappedLocal(mapping, row, dirty)
+            if (missing.isNotEmpty()) {
+                val visible = try {
+                    SyncMappedVisibleConfirm.loadVisibleIds(remote, missing.map { it.remoteId })
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    SyncRemoteDownload.logMaterializeFailed(
+                        "RematerializeSmallMaps.VisibleConfirm",
+                        mapping.localRootPath,
+                        mapping.cloudFolderId,
+                        e.message ?: e.javaClass.simpleName
+                    )
+                    restoreEmptyMappedDestsIfNeeded(mapping, dirty)
+                    continue
+                }
+                for (row in missing) {
+                    if (row.remoteId !in visible) continue
+                    rematerializeMappedLocal(mapping, row, dirty)
+                }
             }
-            materializeTransferringFiles(mapping)
+            // Present 0 B dest with non-empty meta is unfinished — same pass as true-missing.
+            restoreEmptyMappedDestsIfNeeded(mapping, dirty)
+            if (missing.isNotEmpty()) materializeTransferringFiles(mapping)
         }
     }
 
@@ -1072,6 +1109,7 @@ class SyncEngine(
         } else {
             bindActivity(mapping, resume.active?.step ?: MappedSyncPipelineStep.FileBytes)
         }
+        restoreEmptyMappedDestsIfNeeded(mapping, dirty)
         val snap = snapshotMappedFs(
             mapping,
             computeContentHashes = false
@@ -1864,6 +1902,15 @@ class SyncEngine(
                     )
                     resume.markItemSettled(mapping.id, path)
                 }
+            } else if (meta.sizeBytes > 0L &&
+                fs.fileLengthBytes(mapping.localRootPath, meta.relativePath) == 0L
+            ) {
+                restoreEmptyMappedDest(
+                    mapping,
+                    meta,
+                    PathUtil.normalize(meta.relativePath),
+                    dirty
+                )
             }
             dirty.add(PathUtil.normalize(meta.relativePath))
         } catch (e: Exception) {

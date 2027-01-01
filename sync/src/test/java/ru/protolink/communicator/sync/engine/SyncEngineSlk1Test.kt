@@ -7,6 +7,7 @@ import org.junit.Test
 import ru.protolink.communicator.sync.fakes.InMemoryFileSystem
 import ru.protolink.communicator.sync.fakes.InMemoryMetadataStore
 import ru.protolink.communicator.sync.fakes.InMemoryRemoteCloud
+import ru.protolink.communicator.sync.model.FsEntry
 import ru.protolink.communicator.sync.model.SyncItemMeta
 import ru.protolink.communicator.sync.model.SyncMapping
 import ru.protolink.communicator.sync.ports.LocalFileSystem
@@ -461,6 +462,63 @@ class SyncEngineSlk1Test {
             assertThat(String(inner.readFile(root, "slk1-download-retry-test.bin")))
                 .isEqualTo("cloud-180-bytes!!")
             assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun pushLocal_emptyDest_staleSnapshotSize_restoresCloudBytes() = runTest {
+        MappedLockedFileRetry.sleepMs = { }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("locked", "cloud-root", "slk1-download-retry-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-download-retry-test.bin", ByteArray(0))
+        store.upsert(
+            meta(
+                "locked",
+                "slk1-download-retry-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17
+            )
+        )
+        val staleSnap = object : LocalFileSystem by inner {
+            private fun stale(entries: List<FsEntry>) =
+                entries.map { entry ->
+                    if (!entry.isFolder && entry.relativePath == "slk1-download-retry-test.bin") {
+                        entry.copy(sizeBytes = 17)
+                    } else {
+                        entry
+                    }
+                }
+
+            override fun snapshot(
+                rootPath: String,
+                computeContentHashes: Boolean,
+                skipRelativePath: ((String) -> Boolean)?
+            ) = stale(inner.snapshot(rootPath, computeContentHashes, skipRelativePath))
+
+            override fun snapshot(
+                rootPath: String,
+                computeContentHashes: Boolean,
+                skipRelativePath: ((String) -> Boolean)?,
+                onVisitFolder: ((String) -> Unit)?
+            ) = stale(inner.snapshot(rootPath, computeContentHashes, skipRelativePath, onVisitFolder))
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+        }
+        try {
+            SyncEngine(store, staleSnap, remote).pushLocalChanges(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-download-retry-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
+            assertThat(store.getAll("m1").first { it.relativePath == "slk1-download-retry-test.bin" }.sizeBytes)
+                .isEqualTo(17)
         } finally {
             SyncEngine.mapRootRelistLagMs = prevLag
         }
