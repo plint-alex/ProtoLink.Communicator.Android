@@ -341,6 +341,7 @@ internal class MappedSyncResumeSession(
         val cursor = active ?: return
         cursor.step = MappedSyncPipelineStep.FileBytes
         cursor.relativePath = PathUtil.normalize(relativePath)
+        dropItemIfOffRelativePath(cursor)
         persist()
     }
 
@@ -372,7 +373,23 @@ internal class MappedSyncResumeSession(
             cursor.settledItems.addAll(keptItems)
             changed = true
         }
+        if (dropItemIfOffRelativePath(cursor)) changed = true
         if (changed) persist()
+    }
+
+    /** FileBytes item must stay under that mapping's current relativePath. */
+    private fun dropItemIfOffRelativePath(cursor: MappedSyncResumeCursor): Boolean {
+        if (cursor.item.isEmpty()) return false
+        if (itemUnderRelativePath(cursor.item, cursor.relativePath)) return false
+        cursor.item = ""
+        return true
+    }
+
+    private fun itemUnderRelativePath(item: String, relativePath: String): Boolean {
+        val path = PathUtil.normalize(item)
+        val parent = PathUtil.normalize(relativePath)
+        if (path.isEmpty() || parent.isEmpty()) return true
+        return path == parent || path.startsWith("$parent/")
     }
 
     fun markItemSettled(mappingId: String, relativePath: String) {

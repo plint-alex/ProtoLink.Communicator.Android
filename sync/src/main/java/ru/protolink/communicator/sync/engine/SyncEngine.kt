@@ -492,7 +492,12 @@ class SyncEngine(
             beginRootCursor(mapping)
             if (resume.resumeSkipsLocalInventory()) {
                 bindActivity(mapping, resume.active?.step ?: MappedSyncPipelineStep.FileBytes)
-                emitWalkFolder(mapping, resume.active?.item?.ifBlank { resume.active?.relativePath })
+                val storedItem = resume.active?.item.orEmpty()
+                val storedRel = resume.active?.relativePath.orEmpty()
+                emitWalkFolder(
+                    mapping,
+                    storedRel.ifBlank { PathUtil.parentOf(storedItem) }
+                )
             } else {
                 bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
             }
