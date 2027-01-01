@@ -60,17 +60,59 @@ object SafPrimaryPath {
     }
 
     /**
+     * Dest still on media. Os.stat sees chmod 000 when File.exists and listing are blind.
+     * ENOENT is media-absent — do not treat a later open EACCES as present.
+     */
+    fun mappedDestPresent(file: File): Boolean {
+        if (destPresentForWrite(file)) return true
+        return osStatPresent(file) == true
+    }
+
+    /** Present dest that the app cannot read is SLK1 lock, not missing-path. */
+    fun mappedDestUnreadableLock(file: File): Boolean {
+        if (!mappedDestPresent(file) || file.isDirectory) return false
+        if (file.exists() && file.canRead()) return false
+        return true
+    }
+
+    private fun osStatPresent(file: File): Boolean? {
+        val path = file.absolutePath.replace('\\', '/')
+        // JVM unit tests use Temp folders. Os.stat is the Android media probe.
+        if (!path.contains("/storage/emulated/") && !path.contains("/data/media/")) return null
+        return try {
+            val os = Class.forName("android.system.Os")
+            os.getMethod("stat", String::class.java).invoke(null, file.absolutePath)
+            true
+        } catch (_: ClassNotFoundException) {
+            null
+        } catch (_: Exception) {
+            // chmod 000 still stats. Failed stat is media-absent, not a lock.
+            false
+        }
+    }
+
+    /**
      * Primary mapped write after a shell rm can hit MediaProvider EEXIST while File is
      * already gone. Overwrite or recreate — rematerialize must land Cloud bytes, not
      * fall through to DeleteEntity.
      */
     fun writeBytesOverwrite(file: File, bytes: ByteArray) {
         file.parentFile?.mkdirs()
+        if (mappedDestUnreadableLock(file)) {
+            throw java.io.FileNotFoundException(
+                "${file.absolutePath}: open failed: EACCES (Permission denied)"
+            )
+        }
         try {
             file.writeBytes(bytes)
             return
         } catch (e: Exception) {
-            if (isAccessDenied(e) && destPresentForWrite(file)) {
+            if (isAccessDenied(e) && mappedDestUnreadableLock(file)) throw e
+            if (isAccessDenied(e) && mappedDestPresent(file)) {
+                rematerializeAfterDeniedWrite(file, bytes)
+                return
+            }
+            if (isAccessDenied(e) && !mappedDestPresent(file)) {
                 rematerializeAfterDeniedWrite(file, bytes)
                 return
             }

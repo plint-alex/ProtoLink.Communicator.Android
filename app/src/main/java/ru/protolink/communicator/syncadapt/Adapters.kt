@@ -643,6 +643,20 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                 SafPrimaryPath.writeBytesOverwrite(primary, bytes)
             } catch (e: Exception) {
                 if (!SafPrimaryPath.isAccessDenied(e)) throw e
+                if (SafPrimaryPath.mappedDestUnreadableLock(primary)) throw e
+                if (!SafPrimaryPath.mappedDestPresent(primary)) {
+                    // Media-absent dest: rematerialize create; leftover EACCES is not lock.
+                    try {
+                        SafPrimaryPath.writeBytesOverwrite(primary, bytes)
+                    } catch (missingWrite: Exception) {
+                        if (!SafPrimaryPath.isAccessDenied(missingWrite)) throw missingWrite
+                        throw java.io.FileNotFoundException("Missing $relativePath")
+                    }
+                    SafPrimaryPath.flushListing(
+                        context, tree, parent, waitMs = SafPrimaryPath.FLUSH_WAIT_NESTED_MS
+                    )
+                    return
+                }
                 // File.delete rematerialize can leave a MediaProvider-denied dest listed.
                 delete(rootPath, relativePath, false)
                 SafPrimaryPath.writeBytesOverwrite(primary, bytes)
@@ -846,7 +860,9 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             // guessed document id — stale MediaProvider ids after shell rm false-positive and
             // can hide LocalChange.Removed (LOCAL_DELETE_NOT_REMOTE_DELETE).
             if (SafPrimaryPath.tryResolveExisting(tree, n) != null) return@runCatching true
-            // chmod 000: app-uid File.exists is false while the parent still lists the name.
+            // chmod 000: app-uid File.exists is false while the dest is still on media.
+            val primary = SafPrimaryPath.tryResolve(tree, n)
+            if (primary != null && SafPrimaryPath.mappedDestPresent(primary)) return@runCatching true
             if (primaryListedName(tree, n)) return@runCatching true
             find(rootPath, n) != null
         }.getOrDefault(false)
@@ -859,7 +875,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             // Prefer primary File.length (Win FileInfo) before any SAF open.
             if (primary != null && primary.isFile) {
                 primary.length()
-            } else if (primary != null && primaryListedName(tree, n) && !primary.canRead()) {
+            } else if (primary != null && SafPrimaryPath.mappedDestUnreadableLock(primary)) {
                 throw java.io.FileNotFoundException(
                     "${primary.absolutePath}: open failed: EACCES (Permission denied)"
                 )
@@ -881,8 +897,8 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             val primary = SafPrimaryPath.tryResolve(tree, n) ?: return@runCatching true
             if (primary.isDirectory) return@runCatching true
             if (primary.exists()) return@runCatching primary.canRead()
-            // Listed but File.exists false is the chmod 000 / FUSE class — not missing.
-            !primaryListedName(tree, n)
+            // Present but File.exists false is the chmod 000 / FUSE class — not missing.
+            !SafPrimaryPath.mappedDestPresent(primary)
         }.getOrDefault(true)
 
     /** Parent Os.listdir still names a chmod 000 child when File.exists is false. */

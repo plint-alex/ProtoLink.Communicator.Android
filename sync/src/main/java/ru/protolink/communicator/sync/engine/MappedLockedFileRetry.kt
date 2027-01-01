@@ -19,13 +19,14 @@ object MappedLockedFileRetry {
     fun <T> run(
         relativePath: String,
         onWait: ((String, Int) -> Unit)? = waitHook,
+        isRetryableLock: (Exception) -> Boolean = { SyncLockedFile.isLocked(it) },
         io: () -> T
     ): T {
         for (attempt in 0..lockSleepsMs.size) {
             try {
                 return io()
             } catch (e: Exception) {
-                if (!SyncLockedFile.isLocked(e) || attempt >= lockSleepsMs.size) throw e
+                if (!isRetryableLock(e) || attempt >= lockSleepsMs.size) throw e
                 val sleep = lockSleepsMs[attempt]
                 SyncLockedFile.logWait(relativePath, sleep)
                 onWait?.invoke(relativePath, sleep)
@@ -41,22 +42,44 @@ class MappedLockedRetryingFs(
     private val inner: LocalFileSystem,
     private val onWait: (String, Int) -> Unit
 ) : LocalFileSystem by inner {
+    /**
+     * Present dest (exists, or unreadable chmod 000) is lock. Media-absent dest is
+     * NFR-SYNC-1 even when a later open reports EACCES.
+     */
+    private fun isPresentMappedLock(rootPath: String, relativePath: String, e: Exception): Boolean {
+        if (!SyncLockedFile.isLocked(e)) return false
+        return inner.exists(rootPath, relativePath) ||
+            !inner.canReadMappedFile(rootPath, relativePath)
+    }
+
     override fun readFile(rootPath: String, relativePath: String): ByteArray =
-        MappedLockedFileRetry.run(relativePath, onWait) { inner.readFile(rootPath, relativePath) }
+        MappedLockedFileRetry.run(
+            relativePath,
+            onWait,
+            isRetryableLock = { isPresentMappedLock(rootPath, relativePath, it) }
+        ) { inner.readFile(rootPath, relativePath) }
 
     override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
-        MappedLockedFileRetry.run(relativePath, onWait) {
+        MappedLockedFileRetry.run(
+            relativePath,
+            onWait,
+            isRetryableLock = { isPresentMappedLock(rootPath, relativePath, it) }
+        ) {
             inner.writeFile(rootPath, relativePath, bytes)
         }
     }
 
     override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
         try {
-            MappedLockedFileRetry.run(relativePath, onWait) {
+            MappedLockedFileRetry.run(
+                relativePath,
+                onWait,
+                isRetryableLock = { isPresentMappedLock(rootPath, relativePath, it) }
+            ) {
                 inner.fileLengthBytes(rootPath, relativePath)
             }
         } catch (e: Exception) {
-            if (SyncLockedFile.isLocked(e)) throw e
+            if (isPresentMappedLock(rootPath, relativePath, e)) throw e
             null
         }
 

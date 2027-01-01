@@ -87,6 +87,24 @@ class SafPrimaryPathTest {
     }
 
     @Test
+    fun writeBytesOverwrite_presentUnreadableDest_throwsLockWithoutReplace() {
+        val file = tmp.newFile("slk1-download-retry-test.bin")
+        file.writeBytes(ByteArray(0))
+        file.setReadable(false, false)
+        file.setWritable(false, false)
+        val thrown = runCatching {
+            SafPrimaryPath.writeBytesOverwrite(file, "cloud-180-bytes!!".toByteArray())
+        }.exceptionOrNull()
+        if (!file.canRead()) {
+            assertThat(thrown).isNotNull()
+            assertThat(SafPrimaryPath.isAccessDenied(thrown!!)).isTrue()
+            assertThat(file.length()).isEqualTo(0L)
+        }
+        file.setReadable(true, false)
+        file.setWritable(true, false)
+    }
+
+    @Test
     fun writeBytesOverwrite_recreatesAfterGoneLocal() {
         val file = tmp.newFile("kid_cloudonly_test.txt")
         file.writeText("old")

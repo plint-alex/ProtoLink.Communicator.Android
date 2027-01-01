@@ -598,6 +598,180 @@ class SyncEngineSlk1Test {
     }
 
     @Test
+    fun pushLocal_chmod000PresentDest_doesNotRematerializeWhileLocked() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("locked", "cloud-root", "slk1-download-retry-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-download-retry-test.bin", ByteArray(0))
+        store.upsert(
+            meta(
+                "locked",
+                "slk1-download-retry-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17
+            )
+        )
+        var destDeletes = 0
+        val lockedPresent = object : LocalFileSystem by inner {
+            override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+                if (relativePath == "slk1-download-retry-test.bin" &&
+                    inner.exists(rootPath, relativePath)
+                ) {
+                    throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                }
+                inner.writeFile(rootPath, relativePath, bytes)
+            }
+
+            override fun delete(rootPath: String, relativePath: String, isFolder: Boolean) {
+                if (relativePath == "slk1-download-retry-test.bin") destDeletes++
+                inner.delete(rootPath, relativePath, isFolder)
+            }
+
+            override fun exists(rootPath: String, relativePath: String): Boolean =
+                inner.exists(rootPath, relativePath)
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? {
+                if (relativePath == "slk1-download-retry-test.bin") {
+                    throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                }
+                return inner.fileLengthBytes(rootPath, relativePath)
+            }
+
+            override fun canReadMappedFile(rootPath: String, relativePath: String): Boolean {
+                if (relativePath == "slk1-download-retry-test.bin") return false
+                return inner.canReadMappedFile(rootPath, relativePath)
+            }
+        }
+        try {
+            SyncEngine(store, lockedPresent, remote).pushLocalChanges(listOf(mapping))
+            assertThat(inner.fileLengthBytes(root, "slk1-download-retry-test.bin")).isEqualTo(0L)
+            assertThat(destDeletes).isEqualTo(0)
+            assertThat(slept).contains(250L)
+            assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun pushLocal_chmod000ExistsFalseUnreadable_doesNotRematerializeWhileLocked() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("locked", "cloud-root", "slk1-download-retry-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-download-retry-test.bin", ByteArray(0))
+        store.upsert(
+            meta(
+                "locked",
+                "slk1-download-retry-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17
+            )
+        )
+        val hiddenLock = object : LocalFileSystem by inner {
+            override fun exists(rootPath: String, relativePath: String): Boolean {
+                if (relativePath == "slk1-download-retry-test.bin") return false
+                return inner.exists(rootPath, relativePath)
+            }
+
+            override fun canReadMappedFile(rootPath: String, relativePath: String): Boolean {
+                if (relativePath == "slk1-download-retry-test.bin") return false
+                return inner.canReadMappedFile(rootPath, relativePath)
+            }
+
+            override fun readFile(rootPath: String, relativePath: String): ByteArray {
+                if (relativePath == "slk1-download-retry-test.bin") {
+                    throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                }
+                return inner.readFile(rootPath, relativePath)
+            }
+
+            override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+                if (relativePath == "slk1-download-retry-test.bin") {
+                    throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                }
+                inner.writeFile(rootPath, relativePath, bytes)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? {
+                if (relativePath == "slk1-download-retry-test.bin") return 0L
+                return inner.fileLengthBytes(rootPath, relativePath)
+            }
+        }
+        try {
+            SyncEngine(store, hiddenLock, remote).pushLocalChanges(listOf(mapping))
+            assertThat(inner.fileLengthBytes(root, "slk1-download-retry-test.bin")).isEqualTo(0L)
+            assertThat(slept).contains(250L)
+            assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun pushLocal_missingDest_writeEacces_rematerializesWithoutLockSleep() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("gone", "cloud-root", "slk1-miss-path-test.bin", "cloud-180-bytes!!".toByteArray())
+        store.upsert(
+            meta(
+                "gone",
+                "slk1-miss-path-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17
+            )
+        )
+        var missWrites = 0
+        val missingThenEacces = object : LocalFileSystem by inner {
+            override fun exists(rootPath: String, relativePath: String): Boolean =
+                inner.exists(rootPath, relativePath)
+
+            override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+                if (relativePath == "slk1-miss-path-test.bin" &&
+                    !inner.exists(rootPath, relativePath)
+                ) {
+                    missWrites++
+                    if (missWrites == 1) {
+                        throw FileNotFoundException(
+                            "/map/slk1-miss-path-test.bin: open failed: EACCES (Permission denied)"
+                        )
+                    }
+                }
+                inner.writeFile(rootPath, relativePath, bytes)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+        }
+        try {
+            SyncEngine(store, missingThenEacces, remote).pushLocalChanges(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-miss-path-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(slept).isEmpty()
+            assertThat(remote.get("gone")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
     fun reconcile_missingLocalDuringCompare_softFailsAndDoesNotSleepAsLock() = runTest {
         val slept = mutableListOf<Long>()
         MappedLockedFileRetry.sleepMs = { slept.add(it) }

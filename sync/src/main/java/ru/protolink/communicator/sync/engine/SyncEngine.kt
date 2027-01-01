@@ -196,6 +196,8 @@ class SyncEngine(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (!SyncLockedFile.isLocked(e)) throw e
+            // chmod 000 dest still on media is lock — do not rematerialize while locked.
+            if (!fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)) throw e
             // MediaProvider can still deny the existing dest document after chmod 660.
             // True-missing rematerialize lands because the leaf is gone — delete then create.
             fs.delete(mapping.localRootPath, meta.relativePath, false)
@@ -1916,6 +1918,22 @@ class SyncEngine(
                 if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
                     fs.createDirectory(mapping.localRootPath, meta.relativePath)
                 }
+            } else if (!fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)) {
+                // chmod 000 dest still on media is lock even when File.exists is false.
+                val path = PathUtil.normalize(meta.relativePath)
+                resume.markItemEntered(mapping.id, path)
+                try {
+                    fs.readFile(mapping.localRootPath, meta.relativePath)
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (SyncLockedFile.isLocked(e) ||
+                        !fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)
+                    ) {
+                        deferLockedMappedFile("ApplyRemotePhase.Rematerialize", meta.relativePath, e)
+                        return
+                    }
+                    throw e
+                }
             } else if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
                 val path = PathUtil.normalize(meta.relativePath)
                 resume.markItemEntered(mapping.id, path)
@@ -1923,7 +1941,20 @@ class SyncEngine(
                 if (bytes == null) {
                     store.upsert(meta.copy(syncPhase = CloudItemSyncStatus.PhaseTransferring, contentHash = ""))
                 } else {
-                    fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
+                    try {
+                        fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        // Media-absent dest stays missing-path even when open reports EACCES.
+                        if (SyncLockedFile.isLocked(e) &&
+                            fs.exists(mapping.localRootPath, meta.relativePath).not() &&
+                            fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)
+                        ) {
+                            fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
+                        } else {
+                            throw e
+                        }
+                    }
                     store.upsert(
                         meta.copy(
                             sizeBytes = bytes.size.toLong(),
@@ -1946,7 +1977,10 @@ class SyncEngine(
             dirty.add(PathUtil.normalize(meta.relativePath))
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            if (SyncLockedFile.isLocked(e)) {
+            val missingDest = !meta.isFolder &&
+                !fs.exists(mapping.localRootPath, meta.relativePath) &&
+                fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)
+            if (SyncLockedFile.isLocked(e) && !missingDest) {
                 deferLockedMappedFile("ApplyRemotePhase.Rematerialize", meta.relativePath, e)
             }
             SyncRemoteDownload.logMaterializeFailed(
