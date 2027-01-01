@@ -571,6 +571,86 @@ class MappedSyncResumeSrc1Test {
     }
 
     @Test
+    fun reconcile_resume_unfinishedNotesFinishesBeforeSiblingCloudMetaOrLocal() = runTest {
+        val sibling = Fixture("atmap-live", mappingId = "ma", cloudRoot = "cloud-a")
+        val notes = Fixture(
+            "notes-live",
+            mappingId = "mb",
+            cloudRoot = "cloud-b",
+            sharedRemote = sibling.remote,
+            sharedMeta = sibling.meta,
+            sharedFs = sibling.fs,
+            sharedCursorDir = sibling.cursorDir
+        )
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        try {
+            sibling.engine().reconcileAll(listOf(sibling.mapping, notes.mapping))
+            assertThat(sibling.meta.getLastSyncUtc(notes.mapping.id)).isNotNull()
+
+            MappedSyncResumeCursorStore.forDir(sibling.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = notes.mapping.id,
+                    step = MappedSyncPipelineStep.FileBytes,
+                    relativePath = "",
+                    item = "films/index.html",
+                    settledFolders = mutableListOf(""),
+                    settledItems = mutableListOf("films/index.html"),
+                    complete = false
+                )
+            )
+            MappedSyncResumeCursorStore.forDir(sibling.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = sibling.mapping.id,
+                    step = MappedSyncPipelineStep.CloudMeta,
+                    relativePath = "",
+                    item = "",
+                    complete = false
+                )
+            )
+            notes.fs.writeFile(notes.localRoot, "resume-notes-live-test.txt", "notes".toByteArray())
+            sibling.meta.setLastSyncUtc(notes.mapping.id, Instant.parse("2026-12-31T15:49:14Z"))
+
+            var notesFileBytesResumeFinished = false
+            var siblingBeforeNotesFileBytesFinished = false
+            val liveEngine = SyncEngine(
+                sibling.meta,
+                sibling.fs,
+                sibling.remote,
+                onLiveStatus = { live ->
+                    val notesCursor = MappedSyncResumeCursorStore.forDir(sibling.cursorDir)
+                        .tryGetUnsettled(notes.mapping.id)
+                    if (notesCursor == null) {
+                        notesFileBytesResumeFinished = true
+                    }
+                    if (!notesFileBytesResumeFinished &&
+                        live.folderName == sibling.mapping.cloudFolderName &&
+                        (live.step == MappedSyncPipelineStep.LocalStore ||
+                            live.step == MappedSyncPipelineStep.CloudMeta)
+                    ) {
+                        siblingBeforeNotesFileBytesFinished = true
+                    }
+                },
+                resumeStore = MappedSyncResumeCursorStore.forDir(sibling.cursorDir)
+            )
+            liveEngine.pushLocalChanges(listOf(sibling.mapping, notes.mapping))
+            liveEngine.reconcileAll(listOf(sibling.mapping, notes.mapping))
+
+            assertThat(siblingBeforeNotesFileBytesFinished).isFalse()
+            val notesAfter = MappedSyncResumeCursorStore.forDir(sibling.cursorDir)
+                .tryGetUnsettled(notes.mapping.id)
+            if (notesAfter != null) {
+                assertThat(notesAfter.step).isEqualTo(MappedSyncPipelineStep.FileBytes)
+                assertThat(sibling.meta.getLastSyncUtc(notes.mapping.id))
+                    .isEqualTo(Instant.parse("2026-12-31T15:49:14Z"))
+            }
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+            sibling.cleanup()
+        }
+    }
+
+    @Test
     fun source_reconcileResumesCursor_andKeepsDeferredFullCoalesce() {
         val engine = File(
             "src/main/java/ru/protolink/communicator/sync/engine/SyncEngine.kt"
@@ -583,6 +663,8 @@ class MappedSyncResumeSrc1Test {
         assertThat(text).contains("resumeSkipsCloudWalk")
         assertThat(text).contains("walkRemote(mapping, \"\"")
         assertThat(text).contains("flushResumeCursor")
+        assertThat(text).contains("shouldDeferSiblingWhileFileBytesUnfinished")
+        assertThat(text).contains("isFileBytesUnsettled")
 
         val vm = File(
             "../app/src/main/java/ru/protolink/communicator/ui/MainViewModel.kt"

@@ -383,8 +383,10 @@ class SyncEngine(
         var localCount = 0
         var remoteCount = 0
 
-        for (mapping in mappings) {
+        val bootstrapOrder = orderMappingsUnfinishedFirst(mappings)
+        for (mapping in bootstrapOrder) {
             coroutineContext.ensureActive()
+            if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
             try {
                 bindActivity(mapping, MappedSyncPipelineStep.CloudMeta)
                 val meta = store.getAll(mapping.id)
@@ -410,14 +412,16 @@ class SyncEngine(
         rematerializeSmallMapsMissingLocals(ordered)
         val byId = mappings.associateBy { it.id }
         // SRC1: per-mapping cursor. Completed passes walk every mapping first so cross-map
-        // remote moves stay visible to Apply. Resume of an unfinished root finishes that
-        // root before a sibling local walk.
+        // remote moves stay visible to Apply. Resume of an unfinished FileBytes root finishes
+        // that root before a sibling cloud meta or local walk.
         if (resumePass) {
             for (mapping in ordered) {
+                if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
                 reconstructRemoteFromStore(mapping, remoteLocated)
             }
             for (mapping in ordered) {
                 coroutineContext.ensureActive()
+                if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
                 val wasUnsettled = resume.isUnsettled(mapping.id)
                 walkMappedRootForReconcile(mapping, remoteLocated, progressiveDirty)
                 val applied = applyMappedRootForReconcile(mapping, byId, remoteLocated, progressiveDirty)
@@ -439,7 +443,24 @@ class SyncEngine(
     }
 
     private fun orderMappingsUnfinishedFirst(mappings: List<SyncMapping>): List<SyncMapping> =
-        mappings.sortedBy { if (resume.isUnsettled(it.id)) 0 else 1 }
+        mappings.sortedBy { mapping ->
+            when {
+                isFileBytesUnsettled(mapping.id) -> 0
+                resume.isUnsettled(mapping.id) -> 1
+                else -> 2
+            }
+        }
+
+    private fun isFileBytesUnsettled(mappingId: String): Boolean =
+        resume.store.tryGetUnsettled(mappingId)?.step == MappedSyncPipelineStep.FileBytes
+
+    private fun shouldDeferSiblingWhileFileBytesUnfinished(
+        mapping: SyncMapping,
+        mappings: List<SyncMapping>
+    ): Boolean {
+        if (isFileBytesUnsettled(mapping.id)) return false
+        return mappings.any { isFileBytesUnsettled(it.id) }
+    }
 
     private fun dropRemoteLocated(
         mapping: SyncMapping,
@@ -577,6 +598,7 @@ class SyncEngine(
         val byId = mappings.associateBy { it.id }
         for (mapping in orderedReady) {
             coroutineContext.ensureActive()
+            if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
             val wasUnsettled = resume.isUnsettled(mapping.id)
             try {
             beginRootCursor(mapping)
@@ -663,6 +685,7 @@ class SyncEngine(
     private suspend fun rematerializeSmallMapsMissingLocals(mappings: List<SyncMapping>) {
         for (mapping in mappings) {
             coroutineContext.ensureActive()
+            if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
             if (resume.isUnsettled(mapping.id)) beginRootCursor(mapping)
             bindActivity(mapping, MappedSyncPipelineStep.FileBytes)
             val bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
