@@ -67,6 +67,8 @@ internal object SyncMappedHidePrune {
 
         for (meta in candidates) {
             if (meta.remoteId in stillVisible) continue
+            val rebound = SyncMappedHiddenRemoteRebind.rebindIfHiddenLeftover(store, remote, mapping, meta)
+            if (rebound.remoteId != meta.remoteId) continue
             if (isLocalDirty(fs, mapping, meta)) continue
             tryDeleteLocalAndDropMeta(store, fs, mapping, meta)
         }

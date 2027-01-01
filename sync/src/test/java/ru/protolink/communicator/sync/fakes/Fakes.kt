@@ -217,6 +217,7 @@ class InMemoryRemoteCloud : RemoteCloud {
     )
 
     private val nodes = ConcurrentHashMap<String, Node>()
+    private val hidden = ConcurrentHashMap.newKeySet<String>()
 
     fun seedFolder(id: String, parentId: String, name: String) {
         nodes[id] = Node(id, parentId, name, true)
@@ -226,9 +227,15 @@ class InMemoryRemoteCloud : RemoteCloud {
         nodes[id] = Node(id, parentId, name, false, bytes)
     }
 
+    /** Prod GetEntities ids showHidden=false and parent listing omit this id. */
+    fun hide(id: String) {
+        hidden.add(id)
+    }
+
     fun get(id: String): Node? = nodes[id]
 
-    fun childrenOf(parentId: String): List<Node> = nodes.values.filter { it.parentId == parentId }
+    fun childrenOf(parentId: String): List<Node> =
+        nodes.values.filter { it.parentId == parentId && it.id !in hidden }
 
     override suspend fun listChildrenPaged(parentId: String, includeValues: Boolean): List<RemoteEntry> =
         childrenOf(parentId).map {
@@ -244,6 +251,7 @@ class InMemoryRemoteCloud : RemoteCloud {
 
     override suspend fun getEntitiesByIds(ids: List<String>, includeValues: Boolean): List<RemoteEntry> =
         ids.mapNotNull { id ->
+            if (id in hidden) return@mapNotNull null
             val n = nodes[id] ?: return@mapNotNull null
             RemoteEntry(
                 id = n.id,

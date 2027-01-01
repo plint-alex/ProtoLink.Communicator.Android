@@ -735,8 +735,12 @@ class SyncEngine(
             if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
             if (resume.isUnsettled(mapping.id)) beginRootCursor(mapping)
             bindActivity(mapping, MappedSyncPipelineStep.FileBytes)
-            val bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
+            var bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
             if (bound.size > AUTOPUSH_MATERIALIZE_MAX_BOUND_ITEMS) continue
+            for (row in bound) {
+                SyncMappedHiddenRemoteRebind.rebindIfHiddenLeftover(store, remote, mapping, row)
+            }
+            bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
             val missing = bound.filter { row ->
                 !row.syncPhase.equals(CloudItemSyncStatus.PhaseFailed, ignoreCase = true) &&
                     !fs.exists(mapping.localRootPath, row.relativePath)
@@ -3263,8 +3267,11 @@ class SyncEngine(
             throw SyncException("Local file missing for conflict resolve.", relativePath = path)
         }
         val bytes = fs.readFile(mapping.localRootPath, path)
-        val existing = store.getAll(mapping.id)
+        val existingRaw = store.getAll(mapping.id)
             .firstOrNull { PathUtil.normalize(it.relativePath) == path && !it.isFolder }
+        val existing = existingRaw?.let {
+            SyncMappedHiddenRemoteRebind.rebindIfHiddenLeftover(store, remote, mapping, it)
+        }
         if (restoreEmptyDestInsteadOfForceZero(mapping, path, existing, bytes)) return
         val hash = ContentHashUtil.sha256Hex(bytes)
         val parentPath = PathUtil.parentOf(path)
@@ -3276,8 +3283,11 @@ class SyncEngine(
         )
         val name = PathUtil.nameOf(path)
         val siblingCache = mutableMapOf<String, List<RemoteEntry>>()
-        val remoteId = if (existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) {
-            uploadFile(existing.remoteId, name, bytes, mimeOf(name), path)
+        val boundVisible = existing != null &&
+            SyncMetaRemoteIdUniqueness.isBound(existing.remoteId) &&
+            cloudStillVisible(existing.remoteId)
+        val remoteId = if (boundVisible) {
+            uploadFile(existing!!.remoteId, name, bytes, mimeOf(name), path)
             existing.remoteId
         } else {
             val (reuse, listingOk) = resolveExistingSibling(
@@ -3385,8 +3395,11 @@ class SyncEngine(
                 coroutineContext.ensureActive()
                 val path = PathUtil.normalize(entry.relativePath)
                 val name = PathUtil.nameOf(path)
-                val existing = store.getAll(mapping.id)
+                val existingRaw = store.getAll(mapping.id)
                     .firstOrNull { PathUtil.normalize(it.relativePath) == path }
+                val existing = existingRaw?.let {
+                    SyncMappedHiddenRemoteRebind.rebindIfHiddenLeftover(store, remote, mapping, it)
+                }
                 if (unsetOnly && existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) continue
 
                 val parentPath = PathUtil.parentOf(path)
@@ -3467,9 +3480,12 @@ class SyncEngine(
                 }
                 val hash = ContentHashUtil.sha256Hex(bytes)
                 val wasUnset = existing == null || !SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)
+                val boundVisible = existing != null &&
+                    SyncMetaRemoteIdUniqueness.isBound(existing.remoteId) &&
+                    cloudStillVisible(existing.remoteId)
                 val remoteId = try {
-                    if (existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) {
-                        uploadFile(existing.remoteId, name, bytes, mimeOf(name), path)
+                    if (boundVisible) {
+                        uploadFile(existing!!.remoteId, name, bytes, mimeOf(name), path)
                         existing.remoteId
                     } else {
                         val (reuseFile, fileListingOk) = resolveExistingSibling(

@@ -862,6 +862,81 @@ class SyncEngineSlk1Test {
     }
 
     @Test
+    fun pushLocal_missingDest_hiddenLeftoverRemote_rematerializesLiveKidWithoutLockSleep() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("leftover-hid", "cloud-root", "slk1-miss-path-test.bin", "old-hidden-bytes!".toByteArray())
+        remote.hide("leftover-hid")
+        remote.seedFile("live-kid", "cloud-root", "slk1-miss-path-test.bin", "cloud-180-bytes!!".toByteArray())
+        store.upsert(
+            meta(
+                "leftover-hid",
+                "slk1-miss-path-test.bin",
+                ContentHashUtil.sha256Hex("old-hidden-bytes!".toByteArray()),
+                17
+            )
+        )
+        // FileBytes resume reconstructs Cloud from sqlite leftover id, so AutoPush walk
+        // cannot heal via live-kid Added. rematerializeSmallMaps is the healer.
+        val resumeStore = MappedSyncResumeCursorStore.memory()
+        resumeStore.save(
+            MappedSyncResumeCursor(
+                mappingId = "m1",
+                step = MappedSyncPipelineStep.FileBytes,
+                complete = false
+            )
+        )
+        try {
+            SyncEngine(store, inner, remote, resumeStore = resumeStore)
+                .pushLocalChanges(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-miss-path-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(slept).isEmpty()
+            assertThat(store.getAll("m1").first { it.relativePath == "slk1-miss-path-test.bin" }.remoteId)
+                .isEqualTo("live-kid")
+            assertThat(remote.get("live-kid")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun forcePush_presentFixture_rebindsHiddenLeftoverRemoteToLiveKid() = runTest {
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("leftover-hid", "cloud-root", "slk1-miss-path-test.bin", "old-hidden-bytes!".toByteArray())
+        remote.hide("leftover-hid")
+        remote.seedFile("live-kid", "cloud-root", "slk1-miss-path-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-miss-path-test.bin", "local-fixture-180!".toByteArray())
+        store.upsert(
+            meta(
+                "leftover-hid",
+                "slk1-miss-path-test.bin",
+                ContentHashUtil.sha256Hex("local-fixture-180!".toByteArray()),
+                18
+            )
+        )
+        try {
+            SyncEngine(store, inner, remote).forcePushMapping(mapping)
+            assertThat(store.getAll("m1").first { it.relativePath == "slk1-miss-path-test.bin" }.remoteId)
+                .isEqualTo("live-kid")
+            assertThat(String(remote.get("live-kid")!!.bytes!!)).isEqualTo("local-fixture-180!")
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
     fun reconcile_missingLocalDuringCompare_softFailsAndDoesNotSleepAsLock() = runTest {
         val slept = mutableListOf<Long>()
         MappedLockedFileRetry.sleepMs = { slept.add(it) }
