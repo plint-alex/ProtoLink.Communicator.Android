@@ -40,6 +40,8 @@ class SyncEngine(
     private var activityMapping: SyncMapping? = null
     private var activityStep: MappedSyncPipelineStep = MappedSyncPipelineStep.LocalStore
     private val resume = MappedSyncResumeSession(resumeStore)
+    /** Full mapping list for this Sync/AutoPush pass so subset needFull/rematerialize still sees FileBytes siblings. */
+    private var syncPassMappings: List<SyncMapping> = emptyList()
 
     /** SRC1: flush the in-flight mapped-root cursor (shutdown / Cancel / Force). */
     fun flushResumeCursor() = resume.flush()
@@ -426,6 +428,8 @@ class SyncEngine(
     suspend fun reconcileAll(
         mappings: List<SyncMapping>
     ): Result {
+        val ownsPass = beginSyncPass(mappings)
+        try {
         beginLockedIoPass()
         var localCount = 0
         var remoteCount = 0
@@ -455,12 +459,15 @@ class SyncEngine(
         val remoteLocated = mutableListOf<RemoteChangeClassifier.RemoteLocated>()
         val progressiveDirty = mutableSetOf<String>()
         val ordered = orderMappingsUnfinishedFirst(mappings)
-        val resumePass = ordered.any { resume.isUnsettled(it.id) }
+        val resumeUniverse = if (syncPassMappings.isNotEmpty()) syncPassMappings else mappings
+        val resumePass = resumeUniverse.any { resume.isUnsettled(it.id) }
         rematerializeSmallMapsMissingLocals(ordered)
         val byId = mappings.associateBy { it.id }
         // SRC1: per-mapping cursor. Completed passes walk every mapping first so cross-map
         // remote moves stay visible to Apply. Resume of an unfinished FileBytes root finishes
-        // that root before a sibling cloud meta or local walk.
+        // that root before a sibling cloud meta or local walk. Subset needFull still uses the
+        // pass universe so a folders-only sibling cannot walk while ProtoLinkNotes FileBytes
+        // stays unfinished.
         if (resumePass) {
             for (mapping in ordered) {
                 if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
@@ -487,6 +494,9 @@ class SyncEngine(
             }
         }
         return Result(localCount, remoteCount)
+        } finally {
+            endSyncPass(ownsPass)
+        }
     }
 
     private fun orderMappingsUnfinishedFirst(mappings: List<SyncMapping>): List<SyncMapping> =
@@ -501,12 +511,23 @@ class SyncEngine(
     private fun isFileBytesUnsettled(mappingId: String): Boolean =
         resume.store.tryGetUnsettled(mappingId)?.step == MappedSyncPipelineStep.FileBytes
 
+    private fun beginSyncPass(mappings: List<SyncMapping>): Boolean {
+        if (syncPassMappings.isNotEmpty()) return false
+        syncPassMappings = mappings
+        return true
+    }
+
+    private fun endSyncPass(owned: Boolean) {
+        if (owned) syncPassMappings = emptyList()
+    }
+
     private fun shouldDeferSiblingWhileFileBytesUnfinished(
         mapping: SyncMapping,
         mappings: List<SyncMapping>
     ): Boolean {
         if (isFileBytesUnsettled(mapping.id)) return false
-        return mappings.any { isFileBytesUnsettled(it.id) }
+        val universe = if (syncPassMappings.isNotEmpty()) syncPassMappings else mappings
+        return universe.any { isFileBytesUnsettled(it.id) }
     }
 
     private fun dropRemoteLocated(
@@ -626,6 +647,8 @@ class SyncEngine(
      * Mappings with empty metadata are fully reconciled first (never blind-create remote entities).
      */
     suspend fun pushLocalChanges(mappings: List<SyncMapping>): Int {
+        val ownsPass = beginSyncPass(mappings)
+        try {
         beginLockedIoPass()
         // Empty OR folders-only (partial mkdir bootstrap) → full reconcile before push.
         val needFull = mappings.filter {
@@ -676,6 +699,9 @@ class SyncEngine(
             if (wasUnsettled && resume.isUnsettled(mapping.id)) break
         }
         return applied
+        } finally {
+            endSyncPass(ownsPass)
+        }
     }
 
     /**

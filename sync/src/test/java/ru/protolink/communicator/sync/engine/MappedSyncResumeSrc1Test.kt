@@ -651,6 +651,100 @@ class MappedSyncResumeSrc1Test {
     }
 
     @Test
+    fun autopush_needFullSibling_doesNotWalkBeforeUnfinishedNotesFileBytes() = runTest {
+        val sibling = Fixture("atmap-needfull", mappingId = "ma", cloudRoot = "cloud-a")
+        val notes = Fixture(
+            "notes-needfull",
+            mappingId = "mb",
+            cloudRoot = "cloud-b",
+            sharedRemote = sibling.remote,
+            sharedMeta = sibling.meta,
+            sharedFs = sibling.fs,
+            sharedCursorDir = sibling.cursorDir
+        )
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        try {
+            sibling.engine().reconcileAll(listOf(sibling.mapping, notes.mapping))
+            assertThat(sibling.meta.getLastSyncUtc(notes.mapping.id)).isNotNull()
+
+            MappedSyncResumeCursorStore.forDir(sibling.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = notes.mapping.id,
+                    step = MappedSyncPipelineStep.FileBytes,
+                    relativePath = "films",
+                    item = "films/index.html",
+                    settledFolders = mutableListOf(""),
+                    settledItems = mutableListOf("films/index.html"),
+                    complete = false
+                )
+            )
+            MappedSyncResumeCursorStore.forDir(sibling.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = sibling.mapping.id,
+                    step = MappedSyncPipelineStep.FileBytes,
+                    relativePath = "films",
+                    item = "films/index.html",
+                    complete = true
+                )
+            )
+            sibling.meta.getAll(sibling.mapping.id)
+                .filter { !it.isFolder }
+                .forEach { sibling.meta.delete(sibling.mapping.id, it.relativePath) }
+            sibling.meta.upsert(
+                SyncItemMeta(
+                    mappingId = sibling.mapping.id,
+                    remoteId = sibling.filmsId,
+                    parentRemoteId = sibling.mapping.cloudFolderId,
+                    relativePath = "films",
+                    isFolder = true,
+                    sizeBytes = 0,
+                    remoteUpdateTime = Instant.parse("2026-12-31T05:00:00Z")
+                )
+            )
+            notes.fs.writeFile(notes.localRoot, "resume-notes-needfull-test.txt", "notes".toByteArray())
+            sibling.meta.setLastSyncUtc(notes.mapping.id, Instant.parse("2026-12-31T15:49:14Z"))
+
+            var notesFileBytesResumeFinished = false
+            var siblingBeforeNotesFileBytesFinished = false
+            val liveEngine = SyncEngine(
+                sibling.meta,
+                sibling.fs,
+                sibling.remote,
+                onLiveStatus = { live ->
+                    val notesCursor = MappedSyncResumeCursorStore.forDir(sibling.cursorDir)
+                        .tryGetUnsettled(notes.mapping.id)
+                    if (notesCursor == null) {
+                        notesFileBytesResumeFinished = true
+                    }
+                    if (!notesFileBytesResumeFinished &&
+                        live.folderName == sibling.mapping.cloudFolderName &&
+                        (live.step == MappedSyncPipelineStep.LocalStore ||
+                            live.step == MappedSyncPipelineStep.CloudMeta)
+                    ) {
+                        siblingBeforeNotesFileBytesFinished = true
+                    }
+                },
+                resumeStore = MappedSyncResumeCursorStore.forDir(sibling.cursorDir)
+            )
+            liveEngine.pushLocalChanges(listOf(sibling.mapping, notes.mapping))
+            liveEngine.reconcileAll(listOf(sibling.mapping, notes.mapping))
+
+            assertThat(siblingBeforeNotesFileBytesFinished).isFalse()
+            val notesAfter = MappedSyncResumeCursorStore.forDir(sibling.cursorDir)
+                .tryGetUnsettled(notes.mapping.id)
+            if (notesAfter != null) {
+                assertThat(notesAfter.step).isEqualTo(MappedSyncPipelineStep.FileBytes)
+                assertThat(sibling.meta.getLastSyncUtc(notes.mapping.id))
+                    .isEqualTo(Instant.parse("2026-12-31T15:49:14Z"))
+            }
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+            sibling.cleanup()
+        }
+    }
+
+    @Test
     fun reconcile_fileBytesResume_keepsNestedRelativePathAndCursorFollows() = runTest {
         val fx = Fixture("filebytes-nested-follow")
         val prevLag = SyncEngine.mapRootRelistLagMs
@@ -759,6 +853,7 @@ class MappedSyncResumeSrc1Test {
         assertThat(text).contains("shouldDeferSiblingWhileFileBytesUnfinished")
         assertThat(text).contains("isFileBytesUnsettled")
         assertThat(text).contains("fileBytesResumeRelativePath")
+        assertThat(text).contains("syncPassMappings")
 
         val vm = File(
             "../app/src/main/java/ru/protolink/communicator/ui/MainViewModel.kt"
