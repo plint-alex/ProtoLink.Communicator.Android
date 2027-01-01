@@ -341,7 +341,11 @@ class SyncEngineSlk1Test {
         var locked = true
         val locking = object : LocalFileSystem by inner {
             override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
-                if (locked && relativePath == "slk1-download-retry-test.bin") {
+                // MediaProvider deny is on the existing dest document. Create after delete still lands.
+                if (locked &&
+                    relativePath == "slk1-download-retry-test.bin" &&
+                    inner.exists(rootPath, relativePath)
+                ) {
                     throw FileNotFoundException("open failed: EACCES (Permission denied)")
                 }
                 inner.writeFile(rootPath, relativePath, bytes)
@@ -352,7 +356,6 @@ class SyncEngineSlk1Test {
         }
         try {
             SyncEngine(store, locking, remote).reconcileAll(listOf(mapping))
-            assertThat(inner.readFile(root, "slk1-download-retry-test.bin").size).isEqualTo(0)
             locked = false
             SyncEngine(store, locking, remote).reconcileAll(listOf(mapping))
             assertThat(String(inner.readFile(root, "slk1-download-retry-test.bin")))
@@ -519,6 +522,48 @@ class SyncEngineSlk1Test {
             assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
             assertThat(store.getAll("m1").first { it.relativePath == "slk1-download-retry-test.bin" }.sizeBytes)
                 .isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun pushLocal_emptyDest_writeEaccesOnExisting_restoresCloudBytes() = runTest {
+        MappedLockedFileRetry.sleepMs = { }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("locked", "cloud-root", "slk1-download-retry-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-download-retry-test.bin", ByteArray(0))
+        store.upsert(
+            meta(
+                "locked",
+                "slk1-download-retry-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17
+            )
+        )
+        val denyingExistingWrite = object : LocalFileSystem by inner {
+            override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+                if (relativePath == "slk1-download-retry-test.bin" &&
+                    inner.exists(rootPath, relativePath)
+                ) {
+                    throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                }
+                inner.writeFile(rootPath, relativePath, bytes)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+        }
+        try {
+            SyncEngine(store, denyingExistingWrite, remote).pushLocalChanges(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-download-retry-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
         } finally {
             SyncEngine.mapRootRelistLagMs = prevLag
         }

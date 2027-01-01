@@ -191,7 +191,16 @@ class SyncEngine(
     ): Boolean {
         val cloud = downloadFile(meta.remoteId, meta.relativePath)
         if (cloud == null || cloud.isEmpty()) return false
-        fs.writeFile(mapping.localRootPath, meta.relativePath, cloud)
+        try {
+            fs.writeFile(mapping.localRootPath, meta.relativePath, cloud)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (!SyncLockedFile.isLocked(e)) throw e
+            // MediaProvider can still deny the existing dest document after chmod 660.
+            // True-missing rematerialize lands because the leaf is gone — delete then create.
+            fs.delete(mapping.localRootPath, meta.relativePath, false)
+            fs.writeFile(mapping.localRootPath, meta.relativePath, cloud)
+        }
         store.upsert(
             meta.copy(
                 sizeBytes = cloud.size.toLong(),

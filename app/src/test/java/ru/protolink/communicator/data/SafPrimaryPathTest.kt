@@ -78,6 +78,15 @@ class SafPrimaryPathTest {
     }
 
     @Test
+    fun destPresentForWrite_listedNameCountsWhenExists() {
+        val file = tmp.newFile("listed-empty-dest.bin")
+        file.writeBytes(ByteArray(0))
+        assertThat(SafPrimaryPath.destPresentForWrite(file)).isTrue()
+        file.delete()
+        assertThat(SafPrimaryPath.destPresentForWrite(file)).isFalse()
+    }
+
+    @Test
     fun writeBytesOverwrite_recreatesAfterGoneLocal() {
         val file = tmp.newFile("kid_cloudonly_test.txt")
         file.writeText("old")

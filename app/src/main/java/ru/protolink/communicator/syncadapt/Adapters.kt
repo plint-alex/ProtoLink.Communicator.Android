@@ -639,7 +639,14 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         // landed under SAF/File while Sync stayed Syncing (1.0.115 reverify FAIL).
         val primary = SafPrimaryPath.tryResolve(tree, n)
         if (primary != null) {
-            SafPrimaryPath.writeBytesOverwrite(primary, bytes)
+            try {
+                SafPrimaryPath.writeBytesOverwrite(primary, bytes)
+            } catch (e: Exception) {
+                if (!SafPrimaryPath.isAccessDenied(e)) throw e
+                // File.delete rematerialize can leave a MediaProvider-denied dest listed.
+                delete(rootPath, relativePath, false)
+                SafPrimaryPath.writeBytesOverwrite(primary, bytes)
+            }
             SafPrimaryPath.flushListing(
                 context, tree, parent, waitMs = SafPrimaryPath.FLUSH_WAIT_NESTED_MS
             )

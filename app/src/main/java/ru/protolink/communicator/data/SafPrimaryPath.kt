@@ -51,6 +51,14 @@ object SafPrimaryPath {
     fun tryResolveExisting(treeUri: Uri, relativePath: String = ""): File? =
         tryResolve(treeUri, relativePath)?.takeIf { it.exists() }
 
+    /** Present dest: File.exists or parent still lists the name after FUSE hide. */
+    fun destPresentForWrite(file: File): Boolean {
+        if (file.exists()) return true
+        val parent = file.parentFile ?: return false
+        val want = file.name
+        return listChildNames(parent).any { it.equals(want, ignoreCase = true) }
+    }
+
     /**
      * Primary mapped write after a shell rm can hit MediaProvider EEXIST while File is
      * already gone. Overwrite or recreate — rematerialize must land Cloud bytes, not
@@ -62,13 +70,13 @@ object SafPrimaryPath {
             file.writeBytes(bytes)
             return
         } catch (e: Exception) {
-            if (isAccessDenied(e) && file.exists()) {
+            if (isAccessDenied(e) && destPresentForWrite(file)) {
                 rematerializeAfterDeniedWrite(file, bytes)
                 return
             }
             if (!isAlreadyExists(e)) throw e
         }
-        if (file.exists()) {
+        if (destPresentForWrite(file)) {
             try {
                 file.outputStream().use { out ->
                     out.write(bytes)
@@ -95,7 +103,13 @@ object SafPrimaryPath {
      */
     private fun rematerializeAfterDeniedWrite(file: File, bytes: ByteArray) {
         runCatching { file.delete() }
-        if (file.exists()) {
+        if (destPresentForWrite(file)) {
+            runCatching {
+                val os = Class.forName("android.system.Os")
+                os.getMethod("remove", String::class.java).invoke(null, file.absolutePath)
+            }
+        }
+        if (destPresentForWrite(file)) {
             throw java.io.FileNotFoundException(
                 "${file.absolutePath}: open failed: EACCES (Permission denied)"
             )
