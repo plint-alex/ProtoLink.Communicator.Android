@@ -314,6 +314,7 @@ class MappedSyncResumeSrc1Test {
             fx.meta.setLastSyncUtc(fx.mapping.id, Instant.parse("2026-12-31T15:49:14Z"))
 
             val itemsDuringUpload = mutableListOf<String>()
+            val relsDuringUpload = mutableListOf<String>()
             SyncEngine(
                 fx.meta,
                 fx.fs,
@@ -322,7 +323,10 @@ class MappedSyncResumeSrc1Test {
                     if (live.fileName?.contains("src1") == true) {
                         val cursor = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
                             .tryGetUnsettled(fx.mapping.id)
-                        if (cursor != null) itemsDuringUpload.add(cursor.item)
+                        if (cursor != null) {
+                            itemsDuringUpload.add(cursor.item)
+                            relsDuringUpload.add(cursor.relativePath)
+                        }
                     }
                 },
                 resumeStore = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
@@ -330,8 +334,90 @@ class MappedSyncResumeSrc1Test {
 
             assertThat(itemsDuringUpload).isNotEmpty()
             assertThat(itemsDuringUpload.any { it.contains("at_src1_parent_test") }).isTrue()
+            assertThat(relsDuringUpload.any { it.contains("at_src1_parent_test") }).isTrue()
             assertThat(itemsDuringUpload.none { it == leftover }).isTrue()
             assertThat(fx.meta.getLastSyncUtc(fx.mapping.id)).isNotNull()
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+            fx.cleanup()
+        }
+    }
+
+    @Test
+    fun reconcile_fileBytesLiveStatus_persistsRelativePathAndDropsGoneLeftover() = runTest {
+        val fx = Fixture("filebytes-relpath")
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        try {
+            fx.engine().reconcileAll(listOf(fx.mapping))
+            assertThat(MappedSyncResumeCursorStore.forDir(fx.cursorDir).tryGetUnsettled(fx.mapping.id)).isNull()
+
+            val leftoverGone = "at_src1_parent_test/at_src1_child_a_test/at_src1_grand_test"
+            val leftoverItem = "films/index.html"
+            MappedSyncResumeCursorStore.forDir(fx.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = fx.mapping.id,
+                    step = MappedSyncPipelineStep.FileBytes,
+                    relativePath = leftoverGone,
+                    item = leftoverItem,
+                    settledFolders = mutableListOf(""),
+                    settledItems = mutableListOf(leftoverItem),
+                    complete = false
+                )
+            )
+            fx.fs.createDirectory(fx.localRoot, "at_src1_1283_parent_test")
+            fx.fs.createDirectory(fx.localRoot, "at_src1_1283_parent_test/at_src1_child_c_test")
+            fx.fs.writeFile(
+                fx.localRoot,
+                "at_src1_1283_parent_test/at_src1_child_c_test/src1-c-01-test.txt",
+                "ccc".toByteArray()
+            )
+            fx.meta.setLastSyncUtc(fx.mapping.id, Instant.parse("2026-12-31T15:49:14Z"))
+
+            val liveRels = mutableListOf<String>()
+            val cursorRelsDuringLive = mutableListOf<String>()
+            val cursorItemsDuringFile = mutableListOf<String>()
+            var sawGoneOnCursor = false
+
+            SyncEngine(
+                fx.meta,
+                fx.fs,
+                fx.remote,
+                onLiveStatus = { live ->
+                    if (live.folderName == fx.mapping.cloudFolderName &&
+                        live.step == MappedSyncPipelineStep.FileBytes &&
+                        live.relativePath.contains("at_src1_1283")
+                    ) {
+                        liveRels.add(live.relativePath)
+                        val cursor = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
+                            .tryGetUnsettled(fx.mapping.id)
+                        if (cursor != null) {
+                            cursorRelsDuringLive.add(cursor.relativePath)
+                            if (live.fileName?.contains("src1") == true) {
+                                cursorItemsDuringFile.add(cursor.item)
+                            }
+                            if (cursor.relativePath.contains("at_src1_parent_test")) {
+                                sawGoneOnCursor = true
+                            }
+                        }
+                    }
+                },
+                resumeStore = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
+            ).reconcileAll(listOf(fx.mapping))
+
+            assertThat(liveRels).isNotEmpty()
+            assertThat(sawGoneOnCursor).isFalse()
+            assertThat(cursorRelsDuringLive).isNotEmpty()
+            assertThat(cursorRelsDuringLive.any { it.contains("at_src1_1283") }).isTrue()
+            assertThat(cursorRelsDuringLive.none { it.contains("at_src1_parent_test") }).isTrue()
+            assertThat(cursorItemsDuringFile).isNotEmpty()
+            assertThat(cursorItemsDuringFile.any { it.contains("at_src1_1283") }).isTrue()
+            assertThat(cursorItemsDuringFile.none { it == leftoverItem }).isTrue()
+            val after = MappedSyncResumeCursorStore.forDir(fx.cursorDir).tryGetUnsettled(fx.mapping.id)
+            if (after != null) {
+                assertThat(after.relativePath.contains("at_src1_parent_test")).isFalse()
+                assertThat(fx.meta.getLastSyncUtc(fx.mapping.id)).isEqualTo(Instant.parse("2026-12-31T15:49:14Z"))
+            }
         } finally {
             SyncEngine.mapRootRelistLagMs = prevLag
             fx.cleanup()

@@ -329,9 +329,50 @@ internal class MappedSyncResumeSession(
     fun markItemEntered(mappingId: String, relativePath: String) {
         if (!owns(mappingId)) return
         val cursor = active ?: return
+        val path = PathUtil.normalize(relativePath)
         cursor.step = MappedSyncPipelineStep.FileBytes
-        cursor.item = PathUtil.normalize(relativePath)
+        cursor.item = path
+        cursor.relativePath = PathUtil.parentOf(path)
         persist()
+    }
+
+    fun markFileBytesRelativePath(mappingId: String, relativePath: String) {
+        if (!owns(mappingId)) return
+        val cursor = active ?: return
+        cursor.step = MappedSyncPipelineStep.FileBytes
+        cursor.relativePath = PathUtil.normalize(relativePath)
+        persist()
+    }
+
+    fun dropGonePaths(belongs: (String) -> Boolean) {
+        val cursor = active ?: return
+        if (cursor.complete) return
+        var changed = false
+        if (cursor.relativePath.isNotEmpty() && !belongs(cursor.relativePath)) {
+            cursor.relativePath =
+                if (cursor.item.isNotEmpty() && belongs(cursor.item)) PathUtil.parentOf(cursor.item) else ""
+            if (cursor.relativePath.isNotEmpty() && !belongs(cursor.relativePath)) {
+                cursor.relativePath = ""
+            }
+            changed = true
+        }
+        if (cursor.item.isNotEmpty() && !belongs(cursor.item)) {
+            cursor.item = ""
+            changed = true
+        }
+        val keptFolders = cursor.settledFolders.filter { it.isEmpty() || belongs(it) }
+        if (keptFolders.size != cursor.settledFolders.size) {
+            cursor.settledFolders.clear()
+            cursor.settledFolders.addAll(keptFolders)
+            changed = true
+        }
+        val keptItems = cursor.settledItems.filter { belongs(it) }
+        if (keptItems.size != cursor.settledItems.size) {
+            cursor.settledItems.clear()
+            cursor.settledItems.addAll(keptItems)
+            changed = true
+        }
+        if (changed) persist()
     }
 
     fun markItemSettled(mappingId: String, relativePath: String) {

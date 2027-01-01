@@ -44,7 +44,21 @@ class SyncEngine(
     /** SRC1: flush the in-flight mapped-root cursor (shutdown / Cancel / Force). */
     fun flushResumeCursor() = resume.flush()
 
-    private fun beginRootCursor(mapping: SyncMapping) = resume.begin(mapping.id)
+    private fun beginRootCursor(mapping: SyncMapping) {
+        resume.begin(mapping.id)
+        resume.dropGonePaths { cursorPathBelongsToMapping(mapping, it) }
+    }
+
+    private fun cursorPathBelongsToMapping(mapping: SyncMapping, relativePath: String): Boolean {
+        val path = PathUtil.normalize(relativePath)
+        if (path.isEmpty()) return true
+        if (fs.exists(mapping.localRootPath, path)) return true
+        val prefix = "$path/"
+        return store.getAll(mapping.id).any {
+            val rel = PathUtil.normalize(it.relativePath)
+            rel == path || rel.startsWith(prefix)
+        }
+    }
 
     private fun bindActivity(mapping: SyncMapping, step: MappedSyncPipelineStep) {
         activityMapping = mapping
@@ -53,6 +67,9 @@ class SyncEngine(
     }
 
     private fun emitWalkFolder(mapping: SyncMapping, relativePath: String?) {
+        if (activityStep == MappedSyncPipelineStep.FileBytes) {
+            resume.markFileBytesRelativePath(mapping.id, relativePath ?: "")
+        }
         emitLive(
             mapping,
             activityStep,
@@ -75,8 +92,8 @@ class SyncEngine(
         val fileName = if (slash < 0) trimmed else trimmed.substring(slash + 1)
         val parent = if (slash < 0) "" else trimmed.substring(0, slash)
         activityStep = MappedSyncPipelineStep.FileBytes
-        emitLive(mapping, MappedSyncPipelineStep.FileBytes, fileName, direction, parent)
         resume.markItemEntered(mapping.id, trimmed)
+        emitLive(mapping, MappedSyncPipelineStep.FileBytes, fileName, direction, parent)
     }
 
     private fun emitLive(
