@@ -60,22 +60,48 @@ class SyncEngine(
         }
     }
 
+    private fun fileBytesResumeRelativePath(mapping: SyncMapping): String {
+        val cursor = if (resume.owns(mapping.id)) {
+            resume.active
+        } else {
+            resume.store.tryGetUnsettled(mapping.id)
+        } ?: return ""
+        if (cursor.complete || cursor.step != MappedSyncPipelineStep.FileBytes) return ""
+        val rel = PathUtil.normalize(cursor.relativePath)
+        if (rel.isNotEmpty()) return rel
+        return PathUtil.parentOf(cursor.item)
+    }
+
     private fun bindActivity(mapping: SyncMapping, step: MappedSyncPipelineStep) {
         activityMapping = mapping
         activityStep = step
-        emitLive(mapping, step, fileName = null, MappedSyncByteDirection.None, relativePath = "")
+        val relativePath = if (step == MappedSyncPipelineStep.FileBytes) {
+            fileBytesResumeRelativePath(mapping)
+        } else {
+            ""
+        }
+        if (step == MappedSyncPipelineStep.FileBytes && relativePath.isNotEmpty()) {
+            resume.markFileBytesRelativePath(mapping.id, relativePath)
+        }
+        emitLive(mapping, step, fileName = null, MappedSyncByteDirection.None, relativePath)
     }
 
     private fun emitWalkFolder(mapping: SyncMapping, relativePath: String?) {
+        val incoming = PathUtil.normalize(relativePath ?: "")
+        val painted = if (activityStep == MappedSyncPipelineStep.FileBytes && incoming.isEmpty()) {
+            fileBytesResumeRelativePath(mapping).ifBlank { incoming }
+        } else {
+            relativePath
+        }
         if (activityStep == MappedSyncPipelineStep.FileBytes) {
-            resume.markFileBytesRelativePath(mapping.id, relativePath ?: "")
+            resume.markFileBytesRelativePath(mapping.id, painted ?: "")
         }
         emitLive(
             mapping,
             activityStep,
             fileName = null,
             MappedSyncByteDirection.None,
-            relativePath
+            painted
         )
     }
 
@@ -230,6 +256,11 @@ class SyncEngine(
             if (!SyncMetaRemoteIdUniqueness.isBound(meta.remoteId)) continue
             if (!fs.exists(mapping.localRootPath, meta.relativePath)) continue
             val path = PathUtil.normalize(meta.relativePath)
+            if (activityStep == MappedSyncPipelineStep.FileBytes &&
+                resume.active?.step == MappedSyncPipelineStep.FileBytes
+            ) {
+                emitWalkFolder(mapping, PathUtil.parentOf(path))
+            }
             val len = try {
                 fs.fileLengthBytes(mapping.localRootPath, meta.relativePath)
             } catch (e: Exception) {

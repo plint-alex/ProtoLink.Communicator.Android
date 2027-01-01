@@ -651,6 +651,99 @@ class MappedSyncResumeSrc1Test {
     }
 
     @Test
+    fun reconcile_fileBytesResume_keepsNestedRelativePathAndCursorFollows() = runTest {
+        val fx = Fixture("filebytes-nested-follow")
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        try {
+            fx.remote.innerCloud.seedFolder("nest", fx.mapping.cloudFolderId, "notes-only")
+            fx.remote.innerCloud.seedFile("n1", "nest", "first.txt", "one".toByteArray())
+            fx.engine().reconcileAll(listOf(fx.mapping))
+            assertThat(MappedSyncResumeCursorStore.forDir(fx.cursorDir).tryGetUnsettled(fx.mapping.id)).isNull()
+
+            val storedRel = "notes-only"
+            val storedItem = "notes-only/first.txt"
+            MappedSyncResumeCursorStore.forDir(fx.cursorDir).save(
+                MappedSyncResumeCursor(
+                    mappingId = fx.mapping.id,
+                    step = MappedSyncPipelineStep.FileBytes,
+                    relativePath = storedRel,
+                    item = storedItem,
+                    settledFolders = mutableListOf(""),
+                    settledItems = mutableListOf(storedItem),
+                    complete = false
+                )
+            )
+            fx.fs.createDirectory(fx.localRoot, "at_src1_1290_parent_test")
+            fx.fs.writeFile(
+                fx.localRoot,
+                "at_src1_1290_parent_test/src1-nested-follow-test.txt",
+                "nnn".toByteArray()
+            )
+            fx.meta.setLastSyncUtc(fx.mapping.id, Instant.parse("2026-12-31T15:49:14Z"))
+
+            val cursorFile = File(fx.cursorDir, MappedSyncResumeCursorStore.FILE_NAME)
+            val lastWriteBefore = cursorFile.lastModified()
+            val live = mutableListOf<MappedSyncLiveStatus>()
+            var sawNestedFileBytes = false
+            var sawEmptyFileBytesAfterNested = false
+            var cursorFollowedNested = false
+
+            SyncEngine(
+                fx.meta,
+                fx.fs,
+                fx.remote,
+                onLiveStatus = { status ->
+                    live.add(status)
+                    if (status.folderName != fx.mapping.cloudFolderName) return@SyncEngine
+                    if (status.step != MappedSyncPipelineStep.FileBytes) return@SyncEngine
+                    val rel = status.relativePath
+                    if (rel.contains(storedRel) || rel.contains("at_src1_1290")) {
+                        sawNestedFileBytes = true
+                        val cursor = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
+                            .tryGetUnsettled(fx.mapping.id)
+                        val itemUnderLive = cursor != null &&
+                            (cursor.item.isEmpty() ||
+                                cursor.relativePath.isEmpty() ||
+                                cursor.item == cursor.relativePath ||
+                                cursor.item.startsWith(cursor.relativePath + "/"))
+                        if (cursor != null &&
+                            cursorFile.lastModified() >= lastWriteBefore &&
+                            cursor.relativePath.isNotEmpty() &&
+                            itemUnderLive
+                        ) {
+                            cursorFollowedNested = true
+                        }
+                    } else if (sawNestedFileBytes &&
+                        rel.isEmpty() &&
+                        status.fileName.isNullOrBlank()
+                    ) {
+                        val cursor = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
+                            .tryGetUnsettled(fx.mapping.id)
+                        if (cursor != null && cursor.relativePath.isNotEmpty()) {
+                            sawEmptyFileBytesAfterNested = true
+                        }
+                    }
+                },
+                resumeStore = MappedSyncResumeCursorStore.forDir(fx.cursorDir)
+            ).reconcileAll(listOf(fx.mapping))
+
+            assertThat(live.any { it.step == MappedSyncPipelineStep.LocalStore }).isFalse()
+            assertThat(sawNestedFileBytes).isTrue()
+            assertThat(sawEmptyFileBytesAfterNested).isFalse()
+            assertThat(cursorFollowedNested).isTrue()
+            val after = MappedSyncResumeCursorStore.forDir(fx.cursorDir).tryGetUnsettled(fx.mapping.id)
+            if (after != null) {
+                assertThat(after.relativePath).isNotEmpty()
+                assertThat(fx.meta.getLastSyncUtc(fx.mapping.id)).isEqualTo(Instant.parse("2026-12-31T15:49:14Z"))
+            }
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+            fx.cleanup()
+        }
+    }
+
+    @Test
     fun source_reconcileResumesCursor_andKeepsDeferredFullCoalesce() {
         val engine = File(
             "src/main/java/ru/protolink/communicator/sync/engine/SyncEngine.kt"
@@ -665,6 +758,7 @@ class MappedSyncResumeSrc1Test {
         assertThat(text).contains("flushResumeCursor")
         assertThat(text).contains("shouldDeferSiblingWhileFileBytesUnfinished")
         assertThat(text).contains("isFileBytesUnsettled")
+        assertThat(text).contains("fileBytesResumeRelativePath")
 
         val vm = File(
             "../app/src/main/java/ru/protolink/communicator/ui/MainViewModel.kt"
