@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import android.util.Log
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.stream.Collectors
@@ -68,11 +69,50 @@ object SafPrimaryPath {
         return osStatPresent(file) == true
     }
 
-    /** Present dest that the app cannot read is SLK1 lock, not missing-path. */
+    /**
+     * Present dest that the app cannot read is SLK1 lock only when mode is chmod 000.
+     * Leftover-owner chmod 660 can fail File.canRead while mode bits stay non-zero —
+     * that dest rematerializes, it is not a lock.
+     */
     fun mappedDestUnreadableLock(file: File): Boolean {
         if (!mappedDestPresent(file) || file.isDirectory) return false
         if (file.exists() && file.canRead()) return false
+        val mode = destModeBits(file)
+        if (mode != null && (mode and 0x1FF) != 0) return false
         return true
+    }
+
+    /** POSIX mode bits from Os.stat on media, else NIO; null when the FS hides them. */
+    fun destModeBits(file: File): Int? {
+        val path = file.absolutePath.replace('\\', '/')
+        if (path.contains("/storage/emulated/") || path.contains("/data/media/")) {
+            return try {
+                val os = Class.forName("android.system.Os")
+                val stat = os.getMethod("stat", String::class.java).invoke(null, file.absolutePath)
+                stat.javaClass.getField("st_mode").getInt(stat)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return try {
+            posixModeBits(Files.getPosixFilePermissions(file.toPath()))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun posixModeBits(perms: Set<PosixFilePermission>): Int {
+        var mode = 0
+        if (PosixFilePermission.OWNER_READ in perms) mode = mode or 0x100
+        if (PosixFilePermission.OWNER_WRITE in perms) mode = mode or 0x080
+        if (PosixFilePermission.OWNER_EXECUTE in perms) mode = mode or 0x040
+        if (PosixFilePermission.GROUP_READ in perms) mode = mode or 0x020
+        if (PosixFilePermission.GROUP_WRITE in perms) mode = mode or 0x010
+        if (PosixFilePermission.GROUP_EXECUTE in perms) mode = mode or 0x008
+        if (PosixFilePermission.OTHERS_READ in perms) mode = mode or 0x004
+        if (PosixFilePermission.OTHERS_WRITE in perms) mode = mode or 0x002
+        if (PosixFilePermission.OTHERS_EXECUTE in perms) mode = mode or 0x001
+        return mode
     }
 
     private fun osStatPresent(file: File): Boolean? {

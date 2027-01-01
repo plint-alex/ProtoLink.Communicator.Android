@@ -197,7 +197,8 @@ class SyncEngine(
             if (e is CancellationException) throw e
             if (!SyncLockedFile.isLocked(e)) throw e
             // chmod 000 dest still on media is lock — do not rematerialize while locked.
-            if (!fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)) throw e
+            // Leftover-owner chmod 660 can fail canRead while length stays 0 — rematerialize.
+            if (isMappedDestChmod000Lock(mapping, meta.relativePath)) throw e
             // MediaProvider can still deny the existing dest document after chmod 660.
             // True-missing rematerialize lands because the leaf is gone — delete then create.
             fs.delete(mapping.localRootPath, meta.relativePath, false)
@@ -245,6 +246,21 @@ class SyncEngine(
             }
         }
         return restored
+    }
+
+    /**
+     * chmod 000 dest still on media: length throws or dest is unreadable and not a
+     * present 0 B leftover-owner file. Present empty dest after chmod 660 is restore.
+     */
+    private fun isMappedDestChmod000Lock(mapping: SyncMapping, relativePath: String): Boolean {
+        return try {
+            val len = fs.fileLengthBytes(mapping.localRootPath, relativePath)
+            if (len == 0L && fs.exists(mapping.localRootPath, relativePath)) return false
+            !fs.canReadMappedFile(mapping.localRootPath, relativePath)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            SyncLockedFile.isLocked(e)
+        }
     }
 
     /** CDC1: honor Delete-confirm abort gate on getFile (soft-null; siblings continue). */
@@ -809,6 +825,19 @@ class SyncEngine(
                 (localReadable &&
                     (mappedSize == 0L || (mappedSize < 64L && (located.entry.sizeBytes ?: 0L) > mappedSize)))
             ) {
+                if (emptyDestNeedsCloud) {
+                    try {
+                        if (restoreEmptyMappedDest(mapping, meta, path, dirty)) reads++
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (trySoftFailMappedByteIo("ApplyComparePhase", path, e)) {
+                            continue
+                        }
+                        throw e
+                    }
+                    resume.markItemSettled(mapping.id, path)
+                    continue
+                }
                 val bytes = downloadFile(meta.remoteId, meta.relativePath)
                 if (bytes != null && bytes.isNotEmpty()) {
                     try {
@@ -1943,19 +1972,36 @@ class SyncEngine(
                 }
             } else if (!fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)) {
                 // chmod 000 dest still on media is lock even when File.exists is false.
+                // Present 0 B leftover-owner dest restores; do not treat that as lock.
                 val path = PathUtil.normalize(meta.relativePath)
-                resume.markItemEntered(mapping.id, path)
-                try {
-                    fs.readFile(mapping.localRootPath, meta.relativePath)
+                val emptyDest = try {
+                    meta.sizeBytes > 0L &&
+                        fs.exists(mapping.localRootPath, meta.relativePath) &&
+                        fs.fileLengthBytes(mapping.localRootPath, meta.relativePath) == 0L
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
-                    if (SyncLockedFile.isLocked(e) ||
-                        !fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)
-                    ) {
+                    if (SyncLockedFile.isLocked(e)) {
                         deferLockedMappedFile("ApplyRemotePhase.Rematerialize", meta.relativePath, e)
                         return
                     }
                     throw e
+                }
+                if (emptyDest) {
+                    restoreEmptyMappedDest(mapping, meta, path, dirty)
+                } else {
+                    resume.markItemEntered(mapping.id, path)
+                    try {
+                        fs.readFile(mapping.localRootPath, meta.relativePath)
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        if (SyncLockedFile.isLocked(e) ||
+                            !fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)
+                        ) {
+                            deferLockedMappedFile("ApplyRemotePhase.Rematerialize", meta.relativePath, e)
+                            return
+                        }
+                        throw e
+                    }
                 }
             } else if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
                 val path = PathUtil.normalize(meta.relativePath)
@@ -3162,6 +3208,23 @@ class SyncEngine(
         else -> "application/octet-stream"
     }
 
+    /**
+     * AT-SLK1-2: Force of a present 0 B dest with non-empty meta/cloud restores dest
+     * and must not stamp sqlite sizeBytes 0 or upload 0 B over the cloud blob.
+     */
+    private suspend fun restoreEmptyDestInsteadOfForceZero(
+        mapping: SyncMapping,
+        path: String,
+        existing: SyncItemMeta?,
+        bytes: ByteArray
+    ): Boolean {
+        if (bytes.isNotEmpty()) return false
+        if (existing == null || existing.isFolder || existing.sizeBytes <= 0L) return false
+        if (!SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) return false
+        restoreEmptyMappedDest(mapping, existing, path, mutableSetOf())
+        return true
+    }
+
     /** Overwrite server with one local file; meta follows local. */
     suspend fun forcePushPath(mapping: SyncMapping, relativePath: String) {
         val path = PathUtil.normalize(relativePath)
@@ -3169,6 +3232,9 @@ class SyncEngine(
             throw SyncException("Local file missing for conflict resolve.", relativePath = path)
         }
         val bytes = fs.readFile(mapping.localRootPath, path)
+        val existing = store.getAll(mapping.id)
+            .firstOrNull { PathUtil.normalize(it.relativePath) == path && !it.isFolder }
+        if (restoreEmptyDestInsteadOfForceZero(mapping, path, existing, bytes)) return
         val hash = ContentHashUtil.sha256Hex(bytes)
         val parentPath = PathUtil.parentOf(path)
         val parentId = SyncMetaRemoteIdUniqueness.resolveCreateParentId(
@@ -3178,8 +3244,6 @@ class SyncEngine(
             relativePath = path
         )
         val name = PathUtil.nameOf(path)
-        val existing = store.getAll(mapping.id)
-            .firstOrNull { PathUtil.normalize(it.relativePath) == path && !it.isFolder }
         val siblingCache = mutableMapOf<String, List<RemoteEntry>>()
         val remoteId = if (existing != null && SyncMetaRemoteIdUniqueness.isBound(existing.remoteId)) {
             uploadFile(existing.remoteId, name, bytes, mimeOf(name), path)
@@ -3361,6 +3425,13 @@ class SyncEngine(
                     if (trySoftFailMappedByteIo("ForcePush", path, e)) {
                         continue
                     }
+                    throw e
+                }
+                try {
+                    if (restoreEmptyDestInsteadOfForceZero(mapping, path, existing, bytes)) continue
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (trySoftFailMappedByteIo("ForcePush", path, e)) continue
                     throw e
                 }
                 val hash = ContentHashUtil.sha256Hex(bytes)

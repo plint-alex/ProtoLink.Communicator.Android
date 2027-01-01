@@ -570,6 +570,96 @@ class SyncEngineSlk1Test {
     }
 
     @Test
+    fun pushLocal_emptyDest_leftoverOwnerUnreadableEacces_restoresCloudBytes() = runTest {
+        MappedLockedFileRetry.sleepMs = { }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("locked", "cloud-root", "slk1-download-retry-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-download-retry-test.bin", ByteArray(0))
+        store.upsert(
+            meta(
+                "locked",
+                "slk1-download-retry-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17
+            )
+        )
+        val leftoverOwner = object : LocalFileSystem by inner {
+            private fun destStillEmpty(rootPath: String, relativePath: String): Boolean =
+                relativePath == "slk1-download-retry-test.bin" &&
+                    inner.exists(rootPath, relativePath) &&
+                    inner.fileLengthBytes(rootPath, relativePath) == 0L
+
+            override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+                if (destStillEmpty(rootPath, relativePath)) {
+                    throw FileNotFoundException("open failed: EACCES (Permission denied)")
+                }
+                inner.writeFile(rootPath, relativePath, bytes)
+            }
+
+            override fun delete(rootPath: String, relativePath: String, isFolder: Boolean) {
+                inner.delete(rootPath, relativePath, isFolder)
+            }
+
+            override fun exists(rootPath: String, relativePath: String): Boolean =
+                inner.exists(rootPath, relativePath)
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+
+            override fun canReadMappedFile(rootPath: String, relativePath: String): Boolean {
+                if (destStillEmpty(rootPath, relativePath)) return false
+                return inner.canReadMappedFile(rootPath, relativePath)
+            }
+        }
+        try {
+            SyncEngine(store, leftoverOwner, remote).pushLocalChanges(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-download-retry-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(store.getAll("m1").first { it.relativePath == "slk1-download-retry-test.bin" }.sizeBytes)
+                .isEqualTo(17)
+            assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun forcePush_emptyDest_doesNotStampMetaZero() = runTest {
+        MappedLockedFileRetry.sleepMs = { }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("locked", "cloud-root", "slk1-download-retry-test.bin", "cloud-180-bytes!!".toByteArray())
+        inner.writeFile(root, "slk1-download-retry-test.bin", ByteArray(0))
+        store.upsert(
+            meta(
+                "locked",
+                "slk1-download-retry-test.bin",
+                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                17
+            )
+        )
+        try {
+            SyncEngine(store, inner, remote).forcePushMapping(mapping)
+            val row = store.getAll("m1").first { it.relativePath == "slk1-download-retry-test.bin" }
+            assertThat(row.sizeBytes).isEqualTo(17)
+            assertThat(inner.fileLengthBytes(root, "slk1-download-retry-test.bin")).isEqualTo(17)
+            assertThat(remote.get("locked")!!.bytes!!.size).isEqualTo(17)
+            assertThat(String(remote.get("locked")!!.bytes!!)).isEqualTo("cloud-180-bytes!!")
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
     fun pushLocal_emptyDest_doesNotUploadZeroOverNonEmptyRemote() = runTest {
         MappedLockedFileRetry.sleepMs = { }
         val prevLag = SyncEngine.mapRootRelistLagMs

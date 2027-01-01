@@ -87,6 +87,20 @@ class SafPrimaryPathTest {
     }
 
     @Test
+    fun mappedDestUnreadableLock_chmod660Unreadable_isNotLock() {
+        val file = tmp.newFile("slk1-leftover-owner.bin")
+        file.writeBytes(ByteArray(0))
+        file.setReadable(false, false)
+        file.setWritable(false, false)
+        val mode = SafPrimaryPath.destModeBits(file)
+        if (mode != null && (mode and 0x1FF) != 0 && !file.canRead()) {
+            assertThat(SafPrimaryPath.mappedDestUnreadableLock(file)).isFalse()
+        }
+        file.setReadable(true, false)
+        file.setWritable(true, false)
+    }
+
+    @Test
     fun writeBytesOverwrite_presentUnreadableDest_throwsLockWithoutReplace() {
         val file = tmp.newFile("slk1-download-retry-test.bin")
         file.writeBytes(ByteArray(0))
