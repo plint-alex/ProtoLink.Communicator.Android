@@ -1539,6 +1539,13 @@ fun CloudScreen(
                     .background(igSurface)
             ) {
                 FolderLookTabs()
+                // FTI1 / AT-FTI1-3: open treeMenuId stays until dismiss or that row is gone.
+                LaunchedEffect(state.cloudFolderTree, treeMenuId) {
+                    val openId = treeMenuId ?: return@LaunchedEffect
+                    if (state.cloudFolderTree.none { it.id.equals(openId, ignoreCase = true) }) {
+                        treeMenuId = null
+                    }
+                }
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -1550,6 +1557,8 @@ fun CloudScreen(
                         // reliably open the folder (AT-CE3) and chevron still toggles (AT-CE9…11).
                         // E9h: name/row open switches narrow panel; chevron expand does not.
                         // QFR1: long-press name → Rename (writable folders).
+                        // FTI1: key(row.id) keeps the row composition (and open DropdownMenu) across Sync paints.
+                        key(row.id) {
                         val treeMenuOpen = treeMenuId == row.id
                         val canRenameTree = vm.canRenameCloudFolder(
                             row.id,
@@ -1763,6 +1772,7 @@ fun CloudScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }

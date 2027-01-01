@@ -69,6 +69,7 @@ import ru.protolink.communicator.util.CombinedFolderDedupe
 import ru.protolink.communicator.util.CloudInteractiveListing
 import ru.protolink.communicator.util.CloudLookFilter
 import ru.protolink.communicator.util.FolderLookMode
+import ru.protolink.communicator.util.FolderTreeRowPatch
 import ru.protolink.communicator.util.FolderTreeStatusCadence
 import ru.protolink.communicator.util.CloudListingStatus
 import ru.protolink.communicator.util.CloudMainParent
@@ -4890,32 +4891,33 @@ class MainViewModel @Inject constructor(
                 )
         }
         val attention = CloudInteractiveListing.applySyncAttentionRollup(depths, selfAttention)
-        _state.update { s ->
-            s.copy(
-                cloudFolderTree = stamped.mapIndexed { i, triple ->
-                    val row = triple.first
-                    val resolved = baseChrome[i]
-                    val painted = rolled[i]
-                    CloudFolderTreeRow(
-                        id = row.id,
-                        name = row.name,
-                        depth = row.depth,
-                        selected = row.selected,
-                        isExpanded = row.isExpanded,
-                        canExpand = row.canExpand,
-                        isLoading = row.isLoading,
-                        presence = triple.second,
-                        underSyncMap = underPropagated[i],
-                        chromeRollup = if (painted != resolved) painted else null,
-                        folderContentKind = resolveFolderTreeContentKind(row.id),
-                        // LNA1: Local chrome ⇒ never bang (gate after debt/rollup).
-                        showSyncAttention = CloudInteractiveListing.showSyncAttentionForResolvedChrome(
-                            painted,
-                            attention[i]
-                        )
-                    )
-                }
+        val nextRows = stamped.mapIndexed { i, triple ->
+            val row = triple.first
+            val resolved = baseChrome[i]
+            val painted = rolled[i]
+            CloudFolderTreeRow(
+                id = row.id,
+                name = row.name,
+                depth = row.depth,
+                selected = row.selected,
+                isExpanded = row.isExpanded,
+                canExpand = row.canExpand,
+                isLoading = row.isLoading,
+                presence = triple.second,
+                underSyncMap = underPropagated[i],
+                chromeRollup = if (painted != resolved) painted else null,
+                folderContentKind = resolveFolderTreeContentKind(row.id),
+                // LNA1: Local chrome ⇒ never bang (gate after debt/rollup).
+                showSyncAttention = CloudInteractiveListing.showSyncAttentionForResolvedChrome(
+                    painted,
+                    attention[i]
+                )
             )
+        }
+        // FTI1: patch add/remove/change; keep unchanged row identity; skip emit when nothing moved.
+        _state.update { s ->
+            val patched = FolderTreeRowPatch.reconcileById(s.cloudFolderTree, nextRows) { it.id }
+            if (patched === s.cloudFolderTree) s else s.copy(cloudFolderTree = patched)
         }
     }
 
