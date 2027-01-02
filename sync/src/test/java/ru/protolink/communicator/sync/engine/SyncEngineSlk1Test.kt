@@ -907,6 +907,83 @@ class SyncEngineSlk1Test {
     }
 
     @Test
+    fun pushLocal_missingDest_hiddenLeftover_siblingFileBytesUnfinished_rematerializesLiveKidWithoutLockSleep() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val notesRoot = "/local/notes"
+        val notes = SyncMapping("m-notes", "cloud-notes", notesRoot, "ProtoLinkNotes")
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-notes", "user", "ProtoLinkNotes")
+        remote.seedFile("notes-lock", "cloud-notes", "notes-lock.html", "notes-v1".toByteArray())
+        inner.writeFile(notesRoot, "notes-lock.html", "notes-v2-longer".toByteArray())
+        store.upsert(
+            SyncItemMeta(
+                mappingId = notes.id,
+                remoteId = "notes-lock",
+                parentRemoteId = "cloud-notes",
+                relativePath = "notes-lock.html",
+                isFolder = false,
+                sizeBytes = 16,
+                contentHash = ContentHashUtil.sha256Hex("notes-v2-longer".toByteArray()),
+                remoteUpdateTime = Instant.parse("2026-12-31T15:49:14Z")
+            )
+        )
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("leftover-hid", "cloud-root", "slk1-miss-path-test.bin", "old-hidden-bytes!".toByteArray())
+        remote.hide("leftover-hid")
+        remote.seedFile("live-kid", "cloud-root", "slk1-miss-path-test.bin", "cloud-180-bytes!!".toByteArray())
+        store.upsert(
+            meta(
+                "leftover-hid",
+                "slk1-miss-path-test.bin",
+                ContentHashUtil.sha256Hex("old-hidden-bytes!".toByteArray()),
+                17
+            )
+        )
+        val resumeStore = MappedSyncResumeCursorStore.memory()
+        resumeStore.save(
+            MappedSyncResumeCursor(
+                mappingId = notes.id,
+                step = MappedSyncPipelineStep.FileBytes,
+                complete = false
+            )
+        )
+        var notesReads = 0
+        val lockingNotes = object : LocalFileSystem by inner {
+            override fun readFile(rootPath: String, relativePath: String): ByteArray {
+                if (rootPath == notesRoot && relativePath == "notes-lock.html") {
+                    notesReads++
+                    throw IOException("file busy")
+                }
+                return inner.readFile(rootPath, relativePath)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+        }
+        try {
+            SyncEngine(store, lockingNotes, remote, resumeStore = resumeStore)
+                .pushLocalChanges(listOf(mapping, notes))
+            assertThat(String(inner.readFile(root, "slk1-miss-path-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(inner.exists(root, "slk1-miss-path-test.bin")).isTrue()
+            assertThat(store.getAll("m1").first { it.relativePath == "slk1-miss-path-test.bin" }.remoteId)
+                .isEqualTo("live-kid")
+            assertThat(remote.get("live-kid")!!.bytes!!.size).isEqualTo(17)
+            assertThat(resumeStore.tryGetUnsettled(notes.id)?.step)
+                .isEqualTo(MappedSyncPipelineStep.FileBytes)
+            assertThat(notesReads).isAtLeast(1)
+            assertThat(slept).isNotEmpty()
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
     fun forcePush_presentFixture_rebindsHiddenLeftoverRemoteToLiveKid() = runTest {
         val prevLag = SyncEngine.mapRootRelistLagMs
         SyncEngine.mapRootRelistLagMs = 0L

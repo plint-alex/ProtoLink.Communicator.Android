@@ -752,13 +752,13 @@ class SyncEngine(
 
     /**
      * Bound Cloud-visible kids whose local bytes are gone rematerialize even when a
-     * sibling large-map walk holds the Sync lane. Failed unrestorable rows stay on
-     * the owning root pass.
+     * sibling large-map FileBytes walk holds the Sync lane. SRC1 still defers the
+     * sibling cloud-meta / local walk. Failed unrestorable rows stay on the owning
+     * root pass.
      */
     private suspend fun rematerializeSmallMapsMissingLocals(mappings: List<SyncMapping>) {
         for (mapping in mappings) {
             coroutineContext.ensureActive()
-            if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
             if (resume.isUnsettled(mapping.id)) beginRootCursor(mapping)
             bindActivity(mapping, MappedSyncPipelineStep.FileBytes)
             var bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
