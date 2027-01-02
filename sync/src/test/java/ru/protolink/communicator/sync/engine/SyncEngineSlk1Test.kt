@@ -824,9 +824,9 @@ class SyncEngineSlk1Test {
             meta(
                 "gone",
                 "slk1-miss-path-test.bin",
-                ContentHashUtil.sha256Hex("cloud-180-bytes!!".toByteArray()),
+                "",
                 17
-            )
+            ).copy(syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseTransferring)
         )
         var missWrites = 0
         val missingThenEacces = object : LocalFileSystem by inner {
@@ -878,9 +878,9 @@ class SyncEngineSlk1Test {
             meta(
                 "leftover-hid",
                 "slk1-miss-path-test.bin",
-                ContentHashUtil.sha256Hex("old-hidden-bytes!".toByteArray()),
+                "",
                 17
-            )
+            ).copy(syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseTransferring)
         )
         // FileBytes resume reconstructs Cloud from sqlite leftover id, so AutoPush walk
         // cannot heal via live-kid Added. rematerializeSmallMaps is the healer.
@@ -940,9 +940,9 @@ class SyncEngineSlk1Test {
             meta(
                 "leftover-hid",
                 "slk1-miss-path-test.bin",
-                ContentHashUtil.sha256Hex("old-hidden-bytes!".toByteArray()),
+                "",
                 17
-            )
+            ).copy(syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseTransferring)
         )
         val resumeStore = MappedSyncResumeCursorStore.memory()
         resumeStore.save(

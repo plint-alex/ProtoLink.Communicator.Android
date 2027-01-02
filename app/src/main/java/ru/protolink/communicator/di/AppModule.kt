@@ -19,8 +19,10 @@ import ru.protolink.communicator.data.TokenStore
 import ru.protolink.communicator.data.api.ProtoLinkApi
 import ru.protolink.communicator.data.db.AppDatabase
 import ru.protolink.communicator.data.db.MIGRATION_1_2
+import ru.protolink.communicator.data.db.MIGRATION_2_3
 import ru.protolink.communicator.data.db.RoomMetadataStore
 import ru.protolink.communicator.data.db.SyncMetaDao
+import ru.protolink.communicator.data.db.SyncTombstoneDao
 import ru.protolink.communicator.sync.ports.MetadataStore
 import ru.protolink.communicator.syncadapt.ApiRemoteCloud
 import ru.protolink.communicator.syncadapt.SafLocalFileSystem
@@ -33,14 +35,17 @@ object AppModule {
     @Provides @Singleton
     fun db(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "protolink.db")
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .fallbackToDestructiveMigration()
             .build()
 
     @Provides fun dao(db: AppDatabase): SyncMetaDao = db.syncMetaDao()
 
+    @Provides fun tombstoneDao(db: AppDatabase): SyncTombstoneDao = db.syncTombstoneDao()
+
     @Provides @Singleton
-    fun metadataStore(dao: SyncMetaDao): MetadataStore = RoomMetadataStore(dao)
+    fun metadataStore(dao: SyncMetaDao, tombstoneDao: SyncTombstoneDao): MetadataStore =
+        RoomMetadataStore(dao, tombstoneDao)
 
     @Provides @Singleton
     fun okHttp(

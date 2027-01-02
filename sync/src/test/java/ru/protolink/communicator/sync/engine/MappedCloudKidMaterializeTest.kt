@@ -28,22 +28,20 @@ class MappedCloudKidMaterializeTest {
     }
 
     @Test
-    fun reconcile_localGone_cloudStillListsKid_rematerializes_notDelete() = runTest {
+    fun reconcile_localGone_cloudStillListsKid_ndr1StaysDeleted() = runTest {
         val (store, fs, inner) = seedWarmMappedKeeper(kidOnDisk = true, kidInMeta = true)
         fs.delete(root, "at_nbp1_note_test/index.html", false)
-        var deletes = 0
         val remote = object : RemoteCloud by inner {
             override suspend fun delete(entityId: String) {
-                deletes++
-                inner.delete(entityId)
+                // Cloud still lists — NDR1 tombstone must block rematerialize.
             }
         }
 
         SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
 
-        assertThat(fs.exists(root, "at_nbp1_note_test/index.html")).isTrue()
-        assertThat(deletes).isEqualTo(0)
-        assertThat(inner.get("kid-file")).isNotNull()
+        assertThat(fs.exists(root, "at_nbp1_note_test/index.html")).isFalse()
+        assertThat(store.getAll("m1").none { it.remoteId == "kid-file" }).isTrue()
+        assertThat(store.tombstones.contains("m1", "at_nbp1_note_test/index.html", "kid-file")).isTrue()
     }
 
     @Test
@@ -99,30 +97,29 @@ class MappedCloudKidMaterializeTest {
     }
 
     @Test
-    fun autoPush_localGone_cloudStillListsKid_rematerializes_notDelete() = runTest {
+    fun autoPush_localGone_cloudStillListsKid_ndr1StaysDeleted() = runTest {
         val (store, fs, inner) = seedWarmMappedKeeper(kidOnDisk = true, kidInMeta = true)
         fs.delete(root, "at_nbp1_note_test/index.html", false)
-        var deletes = 0
         val remote = object : RemoteCloud by inner {
             override suspend fun delete(entityId: String) {
-                deletes++
-                inner.delete(entityId)
+                // Cloud still lists — NDR1 tombstone must block rematerialize.
             }
         }
 
         SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
 
-        assertThat(fs.exists(root, "at_nbp1_note_test/index.html")).isTrue()
-        assertThat(String(fs.readFile(root, "at_nbp1_note_test/index.html"))).isEqualTo("cloud-only-kid-body")
-        assertThat(deletes).isEqualTo(0)
-        assertThat(inner.get("kid-file")).isNotNull()
-        assertThat(store.getAll("m1").any { it.remoteId == "kid-file" }).isTrue()
+        assertThat(fs.exists(root, "at_nbp1_note_test/index.html")).isFalse()
+        assertThat(store.tombstones.contains("m1", "at_nbp1_note_test/index.html", "kid-file")).isTrue()
+        assertThat(store.getAll("m1").none { it.remoteId == "kid-file" }).isTrue()
     }
 
     @Test
-    fun autoPush_localGone_eexistWrite_rematerializes_notDelete() = runTest {
-        val (store, innerFs, inner) = seedWarmMappedKeeper(kidOnDisk = true, kidInMeta = true)
-        innerFs.delete(root, "at_nbp1_note_test/index.html", false)
+    fun autoPush_neverLanded_eexistWrite_rematerializes_notDelete() = runTest {
+        val (store, innerFs, inner) = seedWarmMappedKeeper(
+            kidOnDisk = false,
+            kidInMeta = true,
+            kidPhase = CloudItemSyncStatus.PhaseTransferring
+        )
         var writes = 0
         val fs = object : ru.protolink.communicator.sync.ports.LocalFileSystem by innerFs {
             override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
@@ -150,9 +147,12 @@ class MappedCloudKidMaterializeTest {
     }
 
     @Test
-    fun autoPush_localGone_eexistStuck_doesNotDeleteEntity() = runTest {
-        val (store, innerFs, inner) = seedWarmMappedKeeper(kidOnDisk = true, kidInMeta = true)
-        innerFs.delete(root, "at_nbp1_note_test/index.html", false)
+    fun autoPush_neverLanded_eexistStuck_doesNotDeleteEntity() = runTest {
+        val (store, innerFs, inner) = seedWarmMappedKeeper(
+            kidOnDisk = false,
+            kidInMeta = true,
+            kidPhase = CloudItemSyncStatus.PhaseTransferring
+        )
         val fs = object : ru.protolink.communicator.sync.ports.LocalFileSystem by innerFs {
             override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
                 if (relativePath.endsWith("index.html")) {

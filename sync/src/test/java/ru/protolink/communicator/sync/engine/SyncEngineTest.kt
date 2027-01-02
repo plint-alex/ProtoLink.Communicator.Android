@@ -410,11 +410,10 @@ class SyncEngineTest {
     }
 
     /**
-     * Mapped Cloud-visible kids rematerialize after local bytes go missing.
-     * Progressive Walk must not treat gone local as DeleteEntity while Cloud still lists the kid.
+     * NDR1: previously landed mapped folder delete stays deleted while Cloud still lists.
      */
     @Test
-    fun reconcile_progressiveWalk_localGone_rematerializesCloudVisible() = runTest {
+    fun reconcile_progressiveWalk_localGone_ndr1StaysDeleted() = runTest {
         val (store, fs, remote) = harness()
         val keepBytes = "keep-body".toByteArray()
         remote.seedFile("keep-f", "cloud-root", "keep.txt", keepBytes)
@@ -432,26 +431,26 @@ class SyncEngineTest {
 
         fs.delete(root, "at-sync-threeway-delete-test", true)
         SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
-        assertThat(remote.get(deleteId)).isNotNull()
-        assertThat(fs.exists(root, "at-sync-threeway-delete-test")).isTrue()
+        assertThat(fs.exists(root, "at-sync-threeway-delete-test")).isFalse()
         assertThat(
-            store.getAll("m1").any {
+            store.getAll("m1").none {
                 PathUtil.normalize(it.relativePath) == "at-sync-threeway-delete-test"
             }
         ).isTrue()
+        assertThat(store.tombstones.contains("m1", "at-sync-threeway-delete-test", deleteId)).isTrue()
     }
 
     @Test
-    fun localGone_cloudStillLists_rematerializes() = runTest {
+    fun localGone_cloudStillLists_ndr1StaysDeleted() = runTest {
         val (store, fs, remote) = harness()
         fs.writeFile(root, "x.txt", "abc".toByteArray())
         SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
+        val id = store.getAll("m1").first { it.relativePath == "x.txt" }.remoteId
         fs.delete(root, "x.txt", false)
         SyncEngine(store, fs, remote).reconcileAll(listOf(mapping))
-        assertThat(fs.exists(root, "x.txt")).isTrue()
-        assertThat(String(fs.readFile(root, "x.txt"))).isEqualTo("abc")
-        assertThat(store.getAll("m1").any { it.relativePath == "x.txt" }).isTrue()
-        assertThat(remote.childrenOf("cloud-root").any { it.name == "x.txt" }).isTrue()
+        assertThat(fs.exists(root, "x.txt")).isFalse()
+        assertThat(store.getAll("m1").none { it.relativePath == "x.txt" }).isTrue()
+        assertThat(store.tombstones.contains("m1", "x.txt", id)).isTrue()
     }
 
     @Test
@@ -1107,7 +1106,7 @@ class SyncEngineTest {
 
     @Test
     fun pushLocal_deleteFixture_notBlockedByAgentsChurn() = runTest {
-        // Cloud-listed missing local folder rematerializes; Agents churn must not DeleteEntity it.
+        // Never-landed Cloud-only folder first-materializes; Agents churn must not DeleteEntity it.
         val (store, fs, remote) = harness()
         remote.seedFolder("del-f", "cloud-root", "at-sync-threeway-delete-test")
         fs.createDirectory(root, "notes")
@@ -1136,17 +1135,6 @@ class SyncEngineTest {
                 contentHash = ContentHashUtil.sha256Hex("stable".toByteArray())
             )
         )
-        store.upsert(
-            SyncItemMeta(
-                mappingId = "m1",
-                remoteId = "del-f",
-                parentRemoteId = "cloud-root",
-                relativePath = "at-sync-threeway-delete-test",
-                isFolder = true,
-                sizeBytes = 0
-            )
-        )
-        // Local gone while Cloud still lists the folder — rematerialize, not DeleteEntity.
         fs.writeFile(root, agentsTask, "churn-v2".toByteArray())
         val applied = SyncEngine(store, fs, remote).pushLocalChanges(listOf(mapping))
         assertThat(applied).isAtLeast(1)
@@ -1183,7 +1171,7 @@ class SyncEngineTest {
         val agentsLocal = "Agents/roles/frontend-developer/todo/P0-churn-shell/index.html"
         fs.createDirectory(root, PathUtil.parentOf(agentsLocal))
         fs.writeFile(root, agentsLocal, "agents-local".toByteArray())
-        // Cloud-listed folder with meta and no local path rematerializes.
+        // Never-landed Cloud-only folder first-materializes (no present bind yet).
         store.upsert(
             SyncItemMeta(
                 mappingId = "m1",
@@ -1193,16 +1181,6 @@ class SyncEngineTest {
                 isFolder = false,
                 sizeBytes = keepBytes.size.toLong(),
                 contentHash = ContentHashUtil.sha256Hex(keepBytes)
-            )
-        )
-        store.upsert(
-            SyncItemMeta(
-                mappingId = "m1",
-                remoteId = "del-f",
-                parentRemoteId = "cloud-root",
-                relativePath = "at-sync-threeway-delete-test",
-                isFolder = true,
-                sizeBytes = 0
             )
         )
         store.upsert(
@@ -1268,16 +1246,6 @@ class SyncEngineTest {
                 isFolder = false,
                 sizeBytes = keepBytes.size.toLong(),
                 contentHash = ContentHashUtil.sha256Hex(keepBytes)
-            )
-        )
-        store.upsert(
-            SyncItemMeta(
-                mappingId = "m1",
-                remoteId = "del-f",
-                parentRemoteId = "cloud-root",
-                relativePath = "at-sync-threeway-delete-test",
-                isFolder = true,
-                sizeBytes = 0
             )
         )
         store.upsert(

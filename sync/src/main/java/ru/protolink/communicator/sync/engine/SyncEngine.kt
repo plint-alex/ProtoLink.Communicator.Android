@@ -769,7 +769,10 @@ class SyncEngine(
             bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
             val missing = bound.filter { row ->
                 !row.syncPhase.equals(CloudItemSyncStatus.PhaseFailed, ignoreCase = true) &&
-                    !fs.exists(mapping.localRootPath, row.relativePath)
+                    !fs.exists(mapping.localRootPath, row.relativePath) &&
+                    !SyncEngineNdr1.shouldSkipLandedMissingRematerialize(
+                        fs, store, mapping, row, listingStillHasKid = true
+                    )
             }
             val dirty = mutableSetOf<String>()
             if (missing.isNotEmpty()) {
@@ -1051,8 +1054,23 @@ class SyncEngine(
         // the bootstrap body below — inventory only here (includeValues via empty meta).
         walkRemote(mapping, "", located, progressiveMaterialize = false)
         val enriched = enrichRemoteSizes(located)
+        val boundAtBootstrap = store.getAll(mapping.id)
         for (loc in enriched.sortedBy { it.relativePath.count { c -> c == '/' } }) {
             coroutineContext.ensureActive()
+            if (store.tombstones.isUnderTombstone(mapping.id, loc.relativePath) ||
+                store.tombstones.contains(mapping.id, loc.relativePath, loc.entry.id)
+            ) {
+                continue
+            }
+            val boundRow = boundAtBootstrap.firstOrNull { row ->
+                row.remoteId == loc.entry.id ||
+                    PathUtil.normalize(row.relativePath) == PathUtil.normalize(loc.relativePath)
+            }
+            // Folders-only bootstrap must not rematerialize a previously landed missing
+            // bind — leave it gone so ApplyLocal can persist NDR1.
+            if (boundRow != null && SyncEngineNdr1.isLandedMissingLocal(fs, mapping, boundRow)) {
+                continue
+            }
             var fileBytes: ByteArray
             try {
                 if (loc.entry.isFolder) {
@@ -1323,6 +1341,7 @@ class SyncEngine(
             val path = PathUtil.normalize(a.entry.relativePath)
             // AT-MHC-2: leftover disk after mapped CloudFile hide must not AddEntity.
             if (MappedHideLocalTombstones.isTombstoned(mapping.id, path)) continue
+            if (store.tombstones.blocksAddEntity(mapping.id, path)) continue
             val existingRemote = remoteByPath[path]
             // PreferExisting/path matched a sibling, but meta already maps that RemoteId
             // elsewhere — refuse create (null-and-fallthrough minted same-name siblings).
@@ -1719,9 +1738,17 @@ class SyncEngine(
                 dirty.add(removedPath)
                 continue
             }
-            if (remoteInMapping.any { it.entry.id == rm.meta.remoteId } ||
+            if (SyncEngineNdr1.hasSamePassRenameDest(changes, rm)) {
+                // Pairing-failure same-pass dest is not NDR1 delete.
+                continue
+            }
+            val cloudStillLists = remoteInMapping.any { it.entry.id == rm.meta.remoteId } ||
                 cloudStillVisible(rm.meta.remoteId)
+            if (SyncEngineNdr1.isLandedMissingLocal(fs, mapping, rm.meta) ||
+                SyncEngineNdr1.isDurableTombstoned(store, mapping, rm.meta.relativePath, rm.meta.remoteId)
             ) {
+                SyncEngineNdr1.persistDeleteThenDropBind(store, mapping, rm.meta, dropDescendants = rm.meta.isFolder)
+            } else if (cloudStillLists) {
                 rematerializeMappedLocal(mapping, rm.meta, dirty)
                 continue
             }
@@ -1788,7 +1815,9 @@ class SyncEngine(
         for (c in changes) {
             when (c) {
                 is RemoteChange.Removed -> if (c.meta.mappingId == mapping.id) confirmIds.add(c.meta.remoteId)
-                is RemoteChange.Added -> if (MappedHideLocalTombstones.isTombstoned(mapping.id, c.relativePath)) {
+                is RemoteChange.Added -> if (MappedHideLocalTombstones.isTombstoned(mapping.id, c.relativePath) ||
+                    store.tombstones.isUnderTombstone(mapping.id, c.relativePath)
+                ) {
                     confirmIds.add(c.remote.id)
                 }
                 else -> {}
@@ -1871,6 +1900,17 @@ class SyncEngine(
                     if (MappedHideLocalTombstones.isTombstoned(mapping.id, c.relativePath) &&
                         c.remote.id !in stillVisible
                     ) continue
+                    if (SyncEngineNdr1.isDurableTombstoned(store, mapping, c.relativePath, c.remote.id) &&
+                        !SyncEngineNdr1.allowsStillVisibleRematerialize(
+                            store, mapping, c.relativePath, c.remote.id
+                        )
+                    ) continue
+                    if (SyncEngineNdr1.allowsStillVisibleRematerialize(
+                            store, mapping, c.relativePath, c.remote.id
+                        ) && c.remote.id in stillVisible
+                    ) {
+                        store.tombstones.liftRemoteId(c.remote.id)
+                    }
                     try {
                         if (c.remote.isFolder) {
                             fs.createDirectory(mapping.localRootPath, c.relativePath)
@@ -2007,9 +2047,23 @@ class SyncEngine(
     ) {
         for (row in store.getAll(mapping.id)) {
             if (fs.exists(mapping.localRootPath, row.relativePath)) continue
-            val listed = cross.any { it.mappingId == mapping.id && it.entry.id == row.remoteId } ||
-                row.remoteId in stillVisible
+            val listedByWalk = cross.any { it.mappingId == mapping.id && it.entry.id == row.remoteId }
+            val listed = listedByWalk || row.remoteId in stillVisible
             if (!listed) continue
+            if (SyncEngineNdr1.isDurableTombstoned(store, mapping, row.relativePath, row.remoteId)) {
+                if (!(SyncEngineNdr1.allowsStillVisibleRematerialize(
+                        store, mapping, row.relativePath, row.remoteId
+                    ) && row.remoteId in stillVisible && !listedByWalk)
+                ) {
+                    continue
+                }
+                store.tombstones.liftRemoteId(row.remoteId)
+            } else if (SyncEngineNdr1.shouldSkipLandedMissingRematerialize(
+                    fs, store, mapping, row, listingStillHasKid = listed
+                )
+            ) {
+                continue
+            }
             rematerializeMappedLocal(mapping, row, dirty)
         }
     }
@@ -2026,6 +2080,22 @@ class SyncEngine(
                 fs.exists(mapping.localRootPath, it)
             }
         ) return
+        if (SyncEngineNdr1.isDurableTombstoned(store, mapping, meta.relativePath, meta.remoteId) &&
+            !SyncEngineNdr1.allowsStillVisibleRematerialize(
+                store, mapping, meta.relativePath, meta.remoteId
+            )
+        ) {
+            return
+        }
+        // Previously landed missing local is NDR1 delete — leave it gone so ApplyLocal
+        // can persist the tombstone. Never-landed / Transferring first-materialize stays.
+        if (SyncEngineNdr1.isLandedMissingLocal(fs, mapping, meta) &&
+            !SyncEngineNdr1.allowsStillVisibleRematerialize(
+                store, mapping, meta.relativePath, meta.remoteId
+            )
+        ) {
+            return
+        }
         try {
             if (meta.isFolder) {
                 if (!fs.exists(mapping.localRootPath, meta.relativePath)) {
@@ -2185,13 +2255,21 @@ class SyncEngine(
     ) {
         val path = PathUtil.normalize(located.relativePath)
         if (metaByRemoteId.containsKey(located.entry.id)) return
-        if (MappedHideLocalTombstones.isTombstoned(mapping.id, path)) {
+        if (MappedHideLocalTombstones.isTombstoned(mapping.id, path) ||
+            store.tombstones.isUnderTombstone(mapping.id, path)
+        ) {
             val visible = try {
                 SyncMappedVisibleConfirm.loadVisibleIds(remote, listOf(located.entry.id))
             } catch (_: Exception) {
                 emptySet()
             }
             if (located.entry.id !in visible) return
+            if (!store.tombstones.isHideTombstone(mapping.id, path, located.entry.id) &&
+                store.tombstones.isUnderTombstone(mapping.id, path)
+            ) {
+                return
+            }
+            store.tombstones.liftRemoteId(located.entry.id)
         }
         try {
             val upserted = if (located.entry.isFolder) {
@@ -2992,6 +3070,11 @@ class SyncEngine(
             coroutineContext.ensureActive()
             if (meta.isFolder) continue
             if (!CloudItemSyncStatus.isAwaitingLocalBytes(meta.syncPhase)) continue
+            if (store.tombstones.isUnderTombstone(mapping.id, meta.relativePath) ||
+                store.tombstones.contains(mapping.id, meta.relativePath, meta.remoteId)
+            ) {
+                continue
+            }
             val path = PathUtil.normalize(meta.relativePath)
             if (resume.shouldSkipSettledItem(mapping.id, path)) continue
             resume.markItemEntered(mapping.id, path)

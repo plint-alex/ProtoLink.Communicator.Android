@@ -11,7 +11,10 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import ru.protolink.communicator.sync.model.SyncItemMeta
+import ru.protolink.communicator.sync.engine.PathUtil
 import ru.protolink.communicator.sync.ports.MetadataStore
+import ru.protolink.communicator.sync.ports.SyncTombstone
+import ru.protolink.communicator.sync.ports.SyncTombstoneStore
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,6 +36,15 @@ data class SyncMetaEntity(
 data class SyncRootEntity(
     @PrimaryKey val mappingId: String,
     val lastSyncEpochMs: Long
+)
+
+@Entity(tableName = "sync_tombstone", primaryKeys = ["mappingId", "relativePath"])
+data class SyncTombstoneEntity(
+    val mappingId: String,
+    val relativePath: String,
+    val remoteId: String,
+    val isFolder: Boolean,
+    val kind: String
 )
 
 @Dao
@@ -68,21 +80,67 @@ interface SyncMetaDao {
     suspend fun upsertRoot(entity: SyncRootEntity)
 }
 
+@Dao
+interface SyncTombstoneDao {
+    @Query("SELECT * FROM sync_tombstone")
+    suspend fun getAll(): List<SyncTombstoneEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SyncTombstoneEntity)
+
+    @Query("DELETE FROM sync_tombstone WHERE mappingId = :mappingId AND relativePath = :relativePath")
+    suspend fun deletePath(mappingId: String, relativePath: String)
+
+    @Query("DELETE FROM sync_tombstone WHERE lower(replace(remoteId, '-', '')) = :normalizedId")
+    suspend fun deleteRemoteId(normalizedId: String)
+
+    @Query("DELETE FROM sync_tombstone WHERE mappingId = :mappingId")
+    suspend fun clearMapping(mappingId: String)
+
+    @Query(
+        "DELETE FROM sync_tombstone WHERE mappingId = :mappingId AND (" +
+            "relativePath = :relativePath OR lower(replace(remoteId, '-', '')) = :normalizedId)"
+    )
+    suspend fun deletePathOrRemote(mappingId: String, relativePath: String, normalizedId: String)
+}
+
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE sync_meta ADD COLUMN contentHash TEXT NOT NULL DEFAULT ''")
     }
 }
 
-@Database(entities = [SyncMetaEntity::class, SyncRootEntity::class], version = 2, exportSchema = false)
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS sync_tombstone (" +
+                "mappingId TEXT NOT NULL, " +
+                "relativePath TEXT NOT NULL, " +
+                "remoteId TEXT NOT NULL, " +
+                "isFolder INTEGER NOT NULL, " +
+                "kind TEXT NOT NULL, " +
+                "PRIMARY KEY(mappingId, relativePath))"
+        )
+    }
+}
+
+@Database(
+    entities = [SyncMetaEntity::class, SyncRootEntity::class, SyncTombstoneEntity::class],
+    version = 3,
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun syncMetaDao(): SyncMetaDao
+    abstract fun syncTombstoneDao(): SyncTombstoneDao
 }
 
 @Singleton
 class RoomMetadataStore @Inject constructor(
-    private val dao: SyncMetaDao
+    private val dao: SyncMetaDao,
+    tombstoneDao: SyncTombstoneDao
 ) : MetadataStore {
+    override val tombstones: SyncTombstoneStore = RoomSyncTombstoneStore(tombstoneDao)
+
     private fun key(mappingId: String, path: String) = "$mappingId|$path"
 
     override fun getAll(mappingId: String): List<SyncItemMeta> =
@@ -154,6 +212,7 @@ class RoomMetadataStore @Inject constructor(
 
     override fun clearMapping(mappingId: String) {
         kotlinx.coroutines.runBlocking { dao.clearMapping(mappingId) }
+        tombstones.clearMapping(mappingId)
     }
 
     private fun SyncMetaEntity.toModel() = SyncItemMeta(
@@ -166,4 +225,101 @@ class RoomMetadataStore @Inject constructor(
         remoteUpdateTime = remoteUpdateTimeEpochMs?.let { Instant.ofEpochMilli(it) },
         contentHash = contentHash
     )
+}
+
+class RoomSyncTombstoneStore(
+    private val dao: SyncTombstoneDao
+) : SyncTombstoneStore {
+    override fun persistDelete(mappingId: String, relativePath: String, remoteId: String, isFolder: Boolean) =
+        persist(mappingId, relativePath, remoteId, isFolder, SyncTombstone.KIND_DELETE)
+
+    override fun persistHide(mappingId: String, relativePath: String, remoteId: String, isFolder: Boolean) =
+        persist(mappingId, relativePath, remoteId, isFolder, SyncTombstone.KIND_HIDE)
+
+    override fun persistNoResurrect(mappingId: String, relativePath: String, remoteId: String, isFolder: Boolean) =
+        persist(mappingId, relativePath, remoteId, isFolder, SyncTombstone.KIND_NO_RESURRECT)
+
+    override fun contains(mappingId: String, relativePath: String?, remoteId: String): Boolean =
+        find(mappingId, relativePath, remoteId) != null
+
+    override fun isUnderTombstone(mappingId: String, relativePath: String?): Boolean {
+        val path = PathUtil.normalize(relativePath ?: "")
+        return kotlinx.coroutines.runBlocking {
+            dao.getAll().any { row ->
+                row.mappingId.equals(mappingId, ignoreCase = true) && run {
+                    val root = PathUtil.normalize(row.relativePath)
+                    path.equals(root, ignoreCase = true) ||
+                        (root.isNotEmpty() && path.startsWith("$root/", ignoreCase = true))
+                }
+            }
+        }
+    }
+
+    override fun kindOf(mappingId: String, relativePath: String?, remoteId: String): String? =
+        find(mappingId, relativePath, remoteId)?.kind
+
+    override fun isHideTombstone(mappingId: String, relativePath: String?, remoteId: String): Boolean =
+        kindOf(mappingId, relativePath, remoteId).equals(SyncTombstone.KIND_HIDE, ignoreCase = true)
+
+    override fun blocksAddEntity(mappingId: String, relativePath: String?): Boolean =
+        contains(mappingId, relativePath, "") || isUnderTombstone(mappingId, relativePath)
+
+    override fun liftPath(mappingId: String, relativePath: String?) {
+        kotlinx.coroutines.runBlocking {
+            dao.deletePath(mappingId, PathUtil.normalize(relativePath ?: ""))
+        }
+    }
+
+    override fun liftRemoteId(remoteId: String) {
+        if (remoteId.isBlank()) return
+        kotlinx.coroutines.runBlocking {
+            dao.deleteRemoteId(remoteId.replace("-", "").lowercase())
+        }
+    }
+
+    override fun clearMapping(mappingId: String) {
+        if (mappingId.isBlank()) return
+        kotlinx.coroutines.runBlocking { dao.clearMapping(mappingId) }
+    }
+
+    override fun snapshot(): List<SyncTombstone> =
+        kotlinx.coroutines.runBlocking {
+            dao.getAll().map {
+                SyncTombstone(it.mappingId, it.relativePath, it.remoteId, it.isFolder, it.kind)
+            }
+        }
+
+    private fun persist(
+        mappingId: String,
+        relativePath: String,
+        remoteId: String,
+        isFolder: Boolean,
+        kind: String
+    ) {
+        if (remoteId.isBlank() && relativePath.isBlank()) return
+        val path = PathUtil.normalize(relativePath)
+        kotlinx.coroutines.runBlocking {
+            dao.deletePathOrRemote(mappingId, path, remoteId.replace("-", "").lowercase())
+            dao.upsert(SyncTombstoneEntity(mappingId, path, remoteId, isFolder, kind))
+        }
+    }
+
+    private fun find(mappingId: String, relativePath: String?, remoteId: String): SyncTombstoneEntity? {
+        val path = PathUtil.normalize(relativePath ?: "")
+        return kotlinx.coroutines.runBlocking {
+            val rows = dao.getAll()
+            rows.firstOrNull {
+                it.mappingId.equals(mappingId, ignoreCase = true) &&
+                    PathUtil.normalize(it.relativePath).equals(path, ignoreCase = true)
+            } ?: if (remoteId.isBlank()) {
+                null
+            } else {
+                val want = remoteId.replace("-", "").lowercase()
+                rows.firstOrNull {
+                    it.mappingId.equals(mappingId, ignoreCase = true) &&
+                        it.remoteId.replace("-", "").lowercase() == want
+                }
+            }
+        }
+    }
 }

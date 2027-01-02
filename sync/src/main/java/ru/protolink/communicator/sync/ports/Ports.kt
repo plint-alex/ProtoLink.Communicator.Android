@@ -29,6 +29,41 @@ interface MetadataStore {
     fun getLastSyncUtc(mappingId: String): Instant?
     fun setLastSyncUtc(mappingId: String, time: Instant)
     fun clearMapping(mappingId: String)
+    /** NDR1 durable tombstones. Present binds stay [getAll] / sync_meta. */
+    val tombstones: SyncTombstoneStore
+}
+
+/**
+ * NDR1 durable tombstone collection. Android persist is Room `sync_tombstone`.
+ * Session [ru.protolink.communicator.sync.engine.MappedHideLocalTombstones] is not this store.
+ */
+interface SyncTombstoneStore {
+    fun persistDelete(mappingId: String, relativePath: String, remoteId: String, isFolder: Boolean)
+    fun persistHide(mappingId: String, relativePath: String, remoteId: String, isFolder: Boolean)
+    fun persistNoResurrect(mappingId: String, relativePath: String, remoteId: String, isFolder: Boolean)
+    fun contains(mappingId: String, relativePath: String?, remoteId: String): Boolean
+    fun isUnderTombstone(mappingId: String, relativePath: String?): Boolean
+    fun kindOf(mappingId: String, relativePath: String?, remoteId: String): String?
+    fun isHideTombstone(mappingId: String, relativePath: String?, remoteId: String): Boolean
+    fun blocksAddEntity(mappingId: String, relativePath: String?): Boolean
+    fun liftPath(mappingId: String, relativePath: String?)
+    fun liftRemoteId(remoteId: String)
+    fun clearMapping(mappingId: String)
+    fun snapshot(): List<SyncTombstone>
+}
+
+data class SyncTombstone(
+    val mappingId: String,
+    val relativePath: String,
+    val remoteId: String,
+    val isFolder: Boolean,
+    val kind: String
+) {
+    companion object {
+        const val KIND_DELETE = "delete"
+        const val KIND_HIDE = "hide"
+        const val KIND_NO_RESURRECT = "no-resurrect"
+    }
 }
 
 interface LocalFileSystem {

@@ -50,6 +50,8 @@ class MappedHideLocalConvergeTest {
 
         assertThat(fs.exists(root, "at_fic1_leaf_files_only_test/readme_test.txt")).isFalse()
         assertThat(store.getAll("m1").none { it.remoteId == "hidden-file" }).isTrue()
+        assertThat(store.tombstones.kindOf("m1", "at_fic1_leaf_files_only_test/readme_test.txt", "hidden-file"))
+            .isEqualTo(ru.protolink.communicator.sync.ports.SyncTombstone.KIND_HIDE)
         assertThat(fs.exists(root, "at_fic1_leaf_files_only_test")).isTrue()
         assertThat(store.getAll("m1").any { it.remoteId == "parent-folder" && it.isFolder }).isTrue()
         assertThat(fs.exists(root, "keep.txt")).isTrue()
@@ -171,26 +173,24 @@ class MappedHideLocalConvergeTest {
     }
 
     @Test
-    fun reconcile_missingLocalCloudVisibleFolder_rematerializesWithoutForce() = runTest {
+    fun reconcile_missingLocalCloudVisibleFolder_ndr1StaysDeleted() = runTest {
         val store = InMemoryMetadataStore()
         val fs = InMemoryFileSystem()
         val remote = InMemoryRemoteCloud()
         seedMappedHideFixture(store, fs, remote, writeHiddenLocal = false)
         fs.delete(root, "at_fic1_leaf_files_only_test", true)
         fs.delete(root, "keep.txt", false)
-        var deletes = 0
         val wrapped = object : RemoteCloud by remote {
             override suspend fun delete(entityId: String) {
-                deletes++
-                remote.delete(entityId)
+                // Cloud still lists — NDR1 tombstone must block rematerialize.
             }
         }
 
         SyncEngine(store, fs, wrapped).reconcileAll(listOf(mapping))
 
-        assertThat(fs.exists(root, "at_fic1_leaf_files_only_test")).isTrue()
-        assertThat(fs.exists(root, "keep.txt")).isTrue()
-        assertThat(deletes).isEqualTo(0)
+        assertThat(fs.exists(root, "at_fic1_leaf_files_only_test")).isFalse()
+        assertThat(fs.exists(root, "keep.txt")).isFalse()
+        assertThat(store.tombstones.contains("m1", "at_fic1_leaf_files_only_test", "parent-folder")).isTrue()
     }
 
     @Test
@@ -282,6 +282,8 @@ class MappedHideLocalConvergeTest {
 
         assertThat(fs.exists(root, "at-mhc-hide-test/mhc_prune_test.txt")).isFalse()
         assertThat(store.getAll("m1").none { it.remoteId == "prune-file" }).isTrue()
+        assertThat(store.tombstones.kindOf("m1", "at-mhc-hide-test/mhc_prune_test.txt", "prune-file"))
+            .isEqualTo(ru.protolink.communicator.sync.ports.SyncTombstone.KIND_HIDE)
         assertThat(fs.exists(root, "keep.txt")).isTrue()
         assertThat(fs.exists(root, "at-mhc-hide-test")).isTrue()
     }

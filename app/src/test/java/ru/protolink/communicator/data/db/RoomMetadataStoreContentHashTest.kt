@@ -23,7 +23,7 @@ class RoomMetadataStoreContentHashTest {
         db = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        store = RoomMetadataStore(db.syncMetaDao())
+        store = RoomMetadataStore(db.syncMetaDao(), db.syncTombstoneDao())
     }
 
     @After
@@ -49,5 +49,26 @@ class RoomMetadataStoreContentHashTest {
         val loaded = store.getAll("m1").single()
         assertThat(loaded.contentHash).isEqualTo(hash)
         assertThat(loaded.relativePath).isEqualTo("films/index.html")
+    }
+
+    @Test
+    fun tombstone_persistsOutsideSyncMeta_andSurvivesReload() {
+        store.tombstones.persistDelete("m1", "gone_test/folder", "rid-1", isFolder = true)
+        store.upsert(
+            SyncItemMeta(
+                mappingId = "m1",
+                remoteId = "keep",
+                parentRemoteId = "root",
+                relativePath = "keep.txt",
+                isFolder = false,
+                sizeBytes = 1
+            )
+        )
+        assertThat(store.getAll("m1").none { it.relativePath == "gone_test/folder" }).isTrue()
+        assertThat(store.tombstones.contains("m1", "gone_test/folder", "rid-1")).isTrue()
+
+        val restarted = RoomMetadataStore(db.syncMetaDao(), db.syncTombstoneDao())
+        assertThat(restarted.tombstones.contains("m1", "gone_test/folder", "rid-1")).isTrue()
+        assertThat(restarted.getAll("m1").single().relativePath).isEqualTo("keep.txt")
     }
 }

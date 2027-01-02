@@ -5,10 +5,12 @@ import ru.protolink.communicator.sync.engine.PathUtil
 import ru.protolink.communicator.sync.model.FsEntry
 import ru.protolink.communicator.sync.model.RemoteEntry
 import ru.protolink.communicator.sync.model.SyncItemMeta
+import ru.protolink.communicator.sync.engine.InMemorySyncTombstoneStore
 import ru.protolink.communicator.sync.ports.LocalFileSystem
 import ru.protolink.communicator.sync.ports.MetadataStore
 import ru.protolink.communicator.sync.ports.RemoteCloud
 import ru.protolink.communicator.sync.ports.RemoteCreateItem
+import ru.protolink.communicator.sync.ports.SyncTombstoneStore
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -16,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 class InMemoryMetadataStore : MetadataStore {
     private val items = ConcurrentHashMap<String, SyncItemMeta>() // key mappingId|path
     private val lastSync = ConcurrentHashMap<String, Instant>()
+    override val tombstones: SyncTombstoneStore = InMemorySyncTombstoneStore()
 
     private fun key(mappingId: String, path: String) = "$mappingId|${PathUtil.normalize(path)}"
 
@@ -69,6 +72,7 @@ class InMemoryMetadataStore : MetadataStore {
     override fun clearMapping(mappingId: String) {
         items.entries.removeIf { it.value.mappingId == mappingId }
         lastSync.remove(mappingId)
+        tombstones.clearMapping(mappingId)
     }
 }
 

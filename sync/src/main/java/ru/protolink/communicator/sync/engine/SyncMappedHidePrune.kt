@@ -98,6 +98,7 @@ internal object SyncMappedHidePrune {
                 )
                 false
             } else {
+                store.tombstones.persistHide(mapping.id, meta.relativePath, meta.remoteId, meta.isFolder)
                 MappedHideLocalTombstones.remember(mapping.id, meta.relativePath)
                 store.delete(mapping.id, meta.relativePath)
                 true

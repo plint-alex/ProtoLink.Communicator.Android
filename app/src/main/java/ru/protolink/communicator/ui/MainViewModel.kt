@@ -8386,14 +8386,49 @@ class MainViewModel @Inject constructor(
             deletedIds.addAll(knownIds)
             outboundShareRootIds.remove(id.lowercase())
 
+            // NDR1: persist durable tombstones before dropping present binds.
+            for (gone in deletedIds) {
+                val bound = runCatching { metadataStore.findByRemoteId(gone) }.getOrNull() ?: continue
+                runCatching {
+                    metadataStore.tombstones.persistDelete(
+                        bound.mappingId,
+                        bound.relativePath,
+                        bound.remoteId,
+                        bound.isFolder
+                    )
+                }
+            }
+            if (!wasMappedRoot && mirror != null && mirror.relativePath.isNotBlank()) {
+                val mapping = mappings.firstOrNull { it.localPath == mirror.rootUri }
+                val mappingId = mapping?.cloudFolderId?.replace("-", "")
+                if (mappingId != null) {
+                    runCatching {
+                        val prefix = mirror.relativePath.trim('/').lowercase()
+                        metadataStore.getAll(mappingId)
+                            .filter {
+                                val rel = it.relativePath.replace('\\', '/').trim('/').lowercase()
+                                rel == prefix || (prefix.isNotEmpty() && rel.startsWith("$prefix/"))
+                            }
+                            .forEach { row ->
+                                metadataStore.tombstones.persistDelete(
+                                    mappingId,
+                                    row.relativePath,
+                                    row.remoteId,
+                                    row.isFolder
+                                )
+                            }
+                    }
+                }
+            }
             // Soft Ready paints sync-meta when GetEntities empty — purge all cascade ids (Win).
             runCatching { metadataStore.removeByRemoteIds(deletedIds) }
             if (wasMappedRoot) {
                 unmapFolderQuiet(id)
             } else if (mirror != null && mirror.relativePath.isNotBlank()) {
-                val mappingId = mappings.firstOrNull {
+                val mapping = mappings.firstOrNull {
                     it.localPath == mirror.rootUri
-                }?.cloudFolderId?.replace("-", "")
+                }
+                val mappingId = mapping?.cloudFolderId?.replace("-", "")
                 if (mappingId != null) {
                     runCatching { metadataStore.delete(mappingId, mirror.relativePath) }
                     // Drop descendant meta under the deleted folder path (prefix).
