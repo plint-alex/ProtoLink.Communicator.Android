@@ -76,4 +76,24 @@ class CloudListingDiskCacheTest {
         assertThat(cache.hasSavedListing(folder)).isTrue()
         assertThat(cache.tryLoad(folder)).isEmpty()
     }
+
+    @Test
+    fun removeRemoteIds_dropsDeletedFromParentAndDeletesFolderCache() {
+        val parent = UUID.randomUUID().toString()
+        val gone = UUID.randomUUID().toString()
+        val keep = UUID.randomUUID().toString()
+        cache.saveAsap(
+            parent,
+            listOf(
+                CloudListingDiskCache.CachedListingItem(gone, "gone_test", true),
+                CloudListingDiskCache.CachedListingItem(keep, "keep_test", true)
+            )
+        )
+        cache.saveAsap(gone, listOf(CloudListingDiskCache.CachedListingItem(keep, "nested", false)))
+
+        val touched = cache.removeRemoteIds(listOf(gone))
+        assertThat(touched).isGreaterThan(0)
+        assertThat(cache.tryLoad(parent).map { it.id }).containsExactly(keep)
+        assertThat(cache.hasSavedListing(gone)).isFalse()
+    }
 }

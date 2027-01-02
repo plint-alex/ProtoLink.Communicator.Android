@@ -46,6 +46,55 @@ class CloudListingDiskCache(
         }
     }
 
+    /**
+     * After NDR1 / Cloud delete: drop deleted ids from every cached parent listing and
+     * remove listing files for deleted folders so Soft Ready / last-open cannot paint Both.
+     */
+    fun removeRemoteIds(remoteIds: Collection<String>): Int {
+        val set = remoteIds
+            .map { it.replace("-", "").lowercase() }
+            .filter { it.isNotEmpty() }
+            .toHashSet()
+        if (set.isEmpty()) return 0
+        synchronized(io) {
+            var touched = 0
+            try {
+                if (!root.isDirectory) return 0
+                for (id in remoteIds) {
+                    if (id.isBlank()) continue
+                    val folderPath = pathFor(id)
+                    if (folderPath.isFile && folderPath.delete()) touched++
+                }
+                val files = root.listFiles { file -> file.name.startsWith("listing-") && file.name.endsWith(".json") }
+                    ?: return touched
+                for (file in files) {
+                    try {
+                        val dto = gson.fromJson(file.readText(), ListingFile::class.java) ?: continue
+                        val items = dto.items.orEmpty()
+                        if (items.isEmpty()) continue
+                        val kept = items.filter { it.id.replace("-", "").lowercase() !in set }
+                        if (kept.size == items.size) continue
+                        touched += items.size - kept.size
+                        if (kept.isEmpty()) {
+                            file.delete()
+                        } else {
+                            val next = dto.copy(
+                                savedUtcMillis = System.currentTimeMillis(),
+                                items = kept
+                            )
+                            file.writeText(gson.toJson(next))
+                        }
+                    } catch (_: Exception) {
+                        // Best-effort NFR-SYNC-1.
+                    }
+                }
+            } catch (_: Exception) {
+                // Best-effort.
+            }
+            return touched
+        }
+    }
+
     fun saveAsap(folderId: String, items: Iterable<CachedListingItem>) {
         if (folderId.isBlank()) return
         if (!PreferOnlineUiCache.shouldWriteCacheAsap(onlineFetchSucceeded = true)) return

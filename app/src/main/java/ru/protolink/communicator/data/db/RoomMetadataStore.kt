@@ -12,6 +12,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import ru.protolink.communicator.sync.model.SyncItemMeta
 import ru.protolink.communicator.sync.engine.PathUtil
+import ru.protolink.communicator.data.CloudListingDiskCache
 import ru.protolink.communicator.sync.ports.MetadataStore
 import ru.protolink.communicator.sync.ports.SyncTombstone
 import ru.protolink.communicator.sync.ports.SyncTombstoneStore
@@ -137,8 +138,11 @@ abstract class AppDatabase : RoomDatabase() {
 @Singleton
 class RoomMetadataStore @Inject constructor(
     private val dao: SyncMetaDao,
-    tombstoneDao: SyncTombstoneDao
+    tombstoneDao: SyncTombstoneDao,
+    private val listingCache: CloudListingDiskCache?
 ) : MetadataStore {
+    constructor(dao: SyncMetaDao, tombstoneDao: SyncTombstoneDao) : this(dao, tombstoneDao, null)
+
     override val tombstones: SyncTombstoneStore = RoomSyncTombstoneStore(tombstoneDao)
 
     private fun key(mappingId: String, path: String) = "$mappingId|$path"
@@ -213,6 +217,10 @@ class RoomMetadataStore @Inject constructor(
     override fun clearMapping(mappingId: String) {
         kotlinx.coroutines.runBlocking { dao.clearMapping(mappingId) }
         tombstones.clearMapping(mappingId)
+    }
+
+    override fun dropListingCacheRemoteIds(remoteIds: Collection<String>) {
+        listingCache?.removeRemoteIds(remoteIds)
     }
 
     private fun SyncMetaEntity.toModel() = SyncItemMeta(

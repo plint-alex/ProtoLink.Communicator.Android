@@ -13,9 +13,11 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import ru.protolink.communicator.BuildConfig
+import ru.protolink.communicator.data.CloudListingDiskCache
 import ru.protolink.communicator.data.SettingsStore
 import ru.protolink.communicator.data.TokenAuthenticator
 import ru.protolink.communicator.data.TokenStore
+import java.io.File
 import ru.protolink.communicator.data.api.ProtoLinkApi
 import ru.protolink.communicator.data.db.AppDatabase
 import ru.protolink.communicator.data.db.MIGRATION_1_2
@@ -44,8 +46,15 @@ object AppModule {
     @Provides fun tombstoneDao(db: AppDatabase): SyncTombstoneDao = db.syncTombstoneDao()
 
     @Provides @Singleton
-    fun metadataStore(dao: SyncMetaDao, tombstoneDao: SyncTombstoneDao): MetadataStore =
-        RoomMetadataStore(dao, tombstoneDao)
+    fun listingCache(@ApplicationContext ctx: Context): CloudListingDiskCache =
+        CloudListingDiskCache(File(ctx.filesDir, "cloud-listing-cache"))
+
+    @Provides @Singleton
+    fun metadataStore(
+        dao: SyncMetaDao,
+        tombstoneDao: SyncTombstoneDao,
+        listingCache: CloudListingDiskCache
+    ): MetadataStore = RoomMetadataStore(dao, tombstoneDao, listingCache)
 
     @Provides @Singleton
     fun okHttp(

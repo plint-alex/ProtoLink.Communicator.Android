@@ -65,6 +65,11 @@ internal object SyncMappedHidePrune {
             return
         }
 
+        val boundCount = store.getAll(mapping.id).count { it.remoteId.isNotBlank() }
+        // Empty/stub by-id that omits every bound kid must not mass-mark Agents no-resurrect.
+        if (stillVisible.isEmpty() && candidates.isNotEmpty() && candidates.size >= boundCount)
+            return
+
         for (meta in candidates) {
             if (meta.remoteId in stillVisible) continue
             val rebound = SyncMappedHiddenRemoteRebind.rebindIfHiddenLeftover(store, remote, mapping, meta)
@@ -83,6 +88,8 @@ internal object SyncMappedHidePrune {
         if (AgentsRoleQueuePaths.isUnderAgentsTree(meta.relativePath) ||
             AgentsRoleQueuePaths.isForcePruneProtected(meta.relativePath, null)
         ) {
+            // AT-NDR1-22: keep leftover local; persist no-resurrect, leftover LocalOnly, then drop the stale bind.
+            SyncEngineNdr1.persistAgentsLeftoverNoResurrect(store, fs, mapping, meta)
             return false
         }
         return try {

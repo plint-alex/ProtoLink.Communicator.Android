@@ -1342,6 +1342,9 @@ class MainViewModel @Inject constructor(
 
     /** Sync-meta Soft Ready rows for a mapped folder (empty when unmapped / meta cold). */
     private fun softReadyCloudItems(folderId: String): List<CloudItem> {
+        if (CloudInteractiveListing.isProvisionalLocalId(folderId)) {
+            return unionStoredLeftoverLocalOnly(folderId, emptyList())
+        }
         val mappings = mappingStore.load()
         val selfMap = mappings.firstOrNull {
             it.cloudFolderId.equals(folderId, ignoreCase = true)
@@ -1390,12 +1393,12 @@ class MainViewModel @Inject constructor(
                     }
                 // FSC1: all-deleted Soft Ready kids must fall through to CloudRoot mapping Soft Ready
                 // (do not return empty and skip BuildSoftReadyRowsFromMappings).
-                if (painted.isNotEmpty()) return painted
+                if (painted.isNotEmpty()) return unionStoredLeftoverLocalOnly(folderId, painted)
             }
         }
         // CloudRoot: sync-meta empty → paint mapped folders (Win BuildSoftReadyRowsFromMappings).
         // Without this, My Cloud stays 0 items + empty Folders tree while Locations strip shows maps.
-        return softReadyMappedRootCloudItems(folderId, mappings)
+        return unionStoredLeftoverLocalOnly(folderId, softReadyMappedRootCloudItems(folderId, mappings))
     }
 
     /**
@@ -1827,7 +1830,10 @@ class MainViewModel @Inject constructor(
                 }
             )
             // CML1: disk cache rows default Unknown — union so Local/Cloud looks keep mapped kids.
-            val painted = applyMappedLocalUnion(folderId, cachedItems).toMutableList()
+            val painted = unionStoredLeftoverLocalOnly(
+                folderId,
+                applyMappedLocalUnion(folderId, cachedItems)
+            ).toMutableList()
             // QSN1: Notes roots on disk Soft Ready paint before GetEntities.
             appendUnmappedLocalRootItems(folderId, painted)
             coalesceCombinedListingRows(folderId, painted)
@@ -1840,7 +1846,7 @@ class MainViewModel @Inject constructor(
             tryPaintFolderTreeAsap()
             return
         }
-        val soft = softReadyCloudItems(folderId).toMutableList()
+        val soft = unionStoredLeftoverLocalOnly(folderId, softReadyCloudItems(folderId)).toMutableList()
         // QSN1: Notes roots on Soft Ready paint before GetEntities / status.
         appendUnmappedLocalRootItems(folderId, soft)
         coalesceCombinedListingRows(folderId, soft)
@@ -2333,6 +2339,10 @@ class MainViewModel @Inject constructor(
             )
         }
         loadCloudFolder(lastOpen)
+        val leftoverPainted = unionStoredLeftoverLocalOnly(lastOpen, _state.value.cloudItems)
+        if (leftoverPainted.size != _state.value.cloudItems.size) {
+            _state.update { it.copy(cloudItems = leftoverPainted) }
+        }
         tryPaintFolderTreeAsap()
         Log.i(
             "ProtoLinkCloud",
@@ -3172,6 +3182,38 @@ class MainViewModel @Inject constructor(
             )
         }
         return rows
+    }
+
+    /** AT-NDR1-24…49: union stored leftover LocalOnly (unbound meta) without SAF scan. */
+    private fun unionStoredLeftoverLocalOnly(folderId: String, items: List<CloudItem>): List<CloudItem> {
+        val result = items.toMutableList()
+        val seenLeaves = result.map { it.name.trim().lowercase() }.filter { it.isNotEmpty() }.toHashSet()
+        val seenIds = result.map { it.id.replace("-", "").lowercase() }.filter { it.isNotEmpty() }.toHashSet()
+        for (meta in collectFxc1StoredMetaChildren(folderId)) {
+            if (!FolderTreeExpandCollapseRefreshLocalFxc1.isUnboundLocalOnly(meta.remoteId)) continue
+            val id = FolderTreeExpandCollapseRefreshLocalFxc1.storedLocalOnlyId(meta.relativePath, meta.remoteId)
+            if (id.isBlank()) continue
+            val idKey = id.replace("-", "").lowercase()
+            if (!seenIds.add(idKey)) continue
+            val leaf = CloudInteractiveListing.leafName(meta.relativePath)
+                .ifBlank { meta.relativePath }
+            val leafKey = leaf.trim().lowercase()
+            if (leafKey.isNotEmpty() && leafKey in seenLeaves) continue
+            if (leafKey.isNotEmpty()) seenLeaves.add(leafKey)
+            result.add(
+                CloudItem(
+                    id = id,
+                    name = leaf,
+                    isFolder = meta.isFolder,
+                    typeLabel = if (meta.isFolder) "Folder" else "File",
+                    presence = CloudInteractiveListing.CloudPresenceKind.LocalOnly,
+                    underSyncMap = true,
+                    isLocalProvisional = true,
+                    localRelativePath = meta.relativePath
+                )
+            )
+        }
+        return result
     }
 
     private fun resolveFxc1ParentRelativePath(folderId: String): String {
@@ -4392,15 +4434,32 @@ class MainViewModel @Inject constructor(
 
     private fun folderTreeMetaFolderKids(parentId: String): List<FolderTreeLocalStore.StoreKid> {
         val rows = ArrayList<Triple<String, String, Boolean>>()
+        val parentRel = resolveFxc1ParentRelativePath(parentId)
+        val parentProvisional = CloudInteractiveListing.isProvisionalLocalId(parentId)
         for (mapping in mappingStore.load()) {
             val mappingId = mapping.cloudFolderId.replace("-", "")
             val items = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
+            val parentIsThisMappingRoot = mapping.cloudFolderId.equals(parentId, ignoreCase = true)
+            val rel = if (parentIsThisMappingRoot) "" else parentRel
+            val knowParentPath = FolderTreeExpandCollapseRefreshLocalFxc1
+                .canMatchStoredChildrenByParentPath(parentIsThisMappingRoot, rel)
             for (item in items) {
-                if (!FolderTreeLocalStore.idsMatch(item.parentRemoteId, parentId)) continue
-                if (isDeletedRemoteId(item.remoteId)) continue
+                val byRemote = FolderTreeLocalStore.idsMatch(item.parentRemoteId, parentId)
+                val byPath = (parentProvisional || knowParentPath) &&
+                    FolderTreeExpandCollapseRefreshLocalFxc1
+                        .isDirectChildRelativePath(item.relativePath, rel)
+                if (!byRemote && !byPath) continue
+                if (item.remoteId.isNotBlank() && isDeletedRemoteId(item.remoteId)) continue
+                val unbound = FolderTreeExpandCollapseRefreshLocalFxc1.isUnboundLocalOnly(item.remoteId)
+                val id = if (unbound) {
+                    FolderTreeExpandCollapseRefreshLocalFxc1.storedLocalOnlyId(item.relativePath, item.remoteId)
+                } else {
+                    item.remoteId
+                }
+                if (id.isBlank()) continue
                 val name = CloudInteractiveListing.leafName(item.relativePath)
-                    .ifBlank { item.remoteId.take(8) }
-                rows.add(Triple(item.remoteId, name, item.isFolder))
+                    .ifBlank { id.take(8) }
+                rows.add(Triple(id, name, item.isFolder))
             }
         }
         return FolderTreeLocalStore.folderKidsFromListing(rows)
@@ -8422,6 +8481,8 @@ class MainViewModel @Inject constructor(
             }
             // Soft Ready paints sync-meta when GetEntities empty — purge all cascade ids (Win).
             runCatching { metadataStore.removeByRemoteIds(deletedIds) }
+            runCatching { metadataStore.dropListingCacheRemoteIds(deletedIds) }
+            runCatching { cloudListingDiskCache.removeRemoteIds(deletedIds) }
             if (wasMappedRoot) {
                 unmapFolderQuiet(id)
             } else if (mirror != null && mirror.relativePath.isNotBlank()) {

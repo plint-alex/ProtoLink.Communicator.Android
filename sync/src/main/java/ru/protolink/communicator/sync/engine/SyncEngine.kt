@@ -1843,6 +1843,11 @@ class SyncEngine(
             confirmIds
         }
 
+        val emptyMappedInventory = SyncEngineNdr1.isEmptyMappedInventory(
+            meta.count { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) },
+            allRemote.count { it.mappingId == mapping.id }
+        )
+
         var applied = 0
         for (c in changes) {
             coroutineContext.ensureActive()
@@ -1986,6 +1991,7 @@ class SyncEngine(
                 }
                 is RemoteChange.Removed -> {
                     if (c.meta.mappingId != mapping.id) continue
+                    if (emptyMappedInventory) continue
                     if (cross.any { it.entry.id == c.meta.remoteId }) continue
                     if (c.meta.remoteId in stillVisible) {
                         rematerializeMappedLocal(mapping, c.meta, dirty)
@@ -2533,7 +2539,17 @@ class SyncEngine(
                 if (!visitedIds.add(child.id)) continue
                 val name = if (useMetaNames) {
                     val known = metaByRemoteId[child.id]
-                    if (known != null) PathUtil.nameOf(known.relativePath) else child.name
+                    var resolved = if (known != null) PathUtil.nameOf(known.relativePath) else child.name
+                    // AT-NDR1-10: values-light Code/Name can still show a Cloud-first rename.
+                    val cloudName = child.name
+                    if (known != null &&
+                        cloudName.isNotEmpty() &&
+                        !isSyntheticCloudDisplayName(child.id, child.isFolder, cloudName) &&
+                        !cloudName.equals(resolved, ignoreCase = true)
+                    ) {
+                        resolved = cloudName
+                    }
+                    resolved
                 } else {
                     // IncludeValues listing: skip synthetic file-{id} (Win IsSyntheticCloudFileDisplayName).
                     if (!child.isFolder && isSyntheticCloudFileDisplayName(child.id, child.name)) continue

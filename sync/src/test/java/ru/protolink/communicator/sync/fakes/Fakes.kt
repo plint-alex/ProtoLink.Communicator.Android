@@ -19,6 +19,7 @@ class InMemoryMetadataStore : MetadataStore {
     private val items = ConcurrentHashMap<String, SyncItemMeta>() // key mappingId|path
     private val lastSync = ConcurrentHashMap<String, Instant>()
     override val tombstones: SyncTombstoneStore = InMemorySyncTombstoneStore()
+    val droppedListingCacheIds = mutableListOf<String>()
 
     private fun key(mappingId: String, path: String) = "$mappingId|${PathUtil.normalize(path)}"
 
@@ -73,6 +74,12 @@ class InMemoryMetadataStore : MetadataStore {
         items.entries.removeIf { it.value.mappingId == mappingId }
         lastSync.remove(mappingId)
         tombstones.clearMapping(mappingId)
+    }
+
+    override fun dropListingCacheRemoteIds(remoteIds: Collection<String>) {
+        for (id in remoteIds) {
+            if (id.isNotBlank()) droppedListingCacheIds.add(id)
+        }
     }
 }
 

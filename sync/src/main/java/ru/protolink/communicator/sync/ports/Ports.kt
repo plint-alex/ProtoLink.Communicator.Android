@@ -31,6 +31,8 @@ interface MetadataStore {
     fun clearMapping(mappingId: String)
     /** NDR1 durable tombstones. Present binds stay [getAll] / sync_meta. */
     val tombstones: SyncTombstoneStore
+    /** Drop omitted Cloud kids from listing-cache so leftover LocalOnly is not painted Both. */
+    fun dropListingCacheRemoteIds(remoteIds: Collection<String>) {}
 }
 
 /**
