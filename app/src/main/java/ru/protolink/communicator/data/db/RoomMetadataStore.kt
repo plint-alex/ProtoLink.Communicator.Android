@@ -30,7 +30,8 @@ data class SyncMetaEntity(
     val isFolder: Boolean,
     val sizeBytes: Long,
     val remoteUpdateTimeEpochMs: Long?,
-    val contentHash: String = ""
+    val contentHash: String = "",
+    val localUpdateTimeEpochMs: Long? = null
 )
 
 @Entity(tableName = "sync_root")
@@ -125,9 +126,15 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE sync_meta ADD COLUMN localUpdateTimeEpochMs INTEGER")
+    }
+}
+
 @Database(
     entities = [SyncMetaEntity::class, SyncRootEntity::class, SyncTombstoneEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -158,6 +165,14 @@ class RoomMetadataStore @Inject constructor(
 
     override fun upsert(item: SyncItemMeta) {
         kotlinx.coroutines.runBlocking {
+            val prior = if (item.localUpdateTime == null) {
+                dao.getAll(item.mappingId).firstOrNull {
+                    PathUtil.normalize(it.relativePath) == PathUtil.normalize(item.relativePath)
+                }
+            } else {
+                null
+            }
+            val localMs = item.localUpdateTime?.toEpochMilli() ?: prior?.localUpdateTimeEpochMs
             dao.upsert(
                 SyncMetaEntity(
                     key = key(item.mappingId, item.relativePath),
@@ -168,7 +183,8 @@ class RoomMetadataStore @Inject constructor(
                     isFolder = item.isFolder,
                     sizeBytes = item.sizeBytes,
                     remoteUpdateTimeEpochMs = item.remoteUpdateTime?.toEpochMilli(),
-                    contentHash = item.contentHash
+                    contentHash = item.contentHash,
+                    localUpdateTimeEpochMs = localMs
                 )
             )
         }
@@ -231,7 +247,8 @@ class RoomMetadataStore @Inject constructor(
         isFolder = isFolder,
         sizeBytes = sizeBytes,
         remoteUpdateTime = remoteUpdateTimeEpochMs?.let { Instant.ofEpochMilli(it) },
-        contentHash = contentHash
+        contentHash = contentHash,
+        localUpdateTime = localUpdateTimeEpochMs?.let { Instant.ofEpochMilli(it) }
     )
 }
 

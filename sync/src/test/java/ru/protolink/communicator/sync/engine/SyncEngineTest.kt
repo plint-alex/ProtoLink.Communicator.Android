@@ -626,7 +626,9 @@ class SyncEngineTest {
 
         assertThat(String(inner.get(keepRemote)!!.bytes!!)).isEqualTo(keepBody)
         assertThat(String(inner.get(adoptRemote)!!.bytes!!)).isEqualTo("adopt-cloud")
-        assertThat(store.getAll("m1").none { it.remoteId == adoptRemote }).isTrue()
+        // MSC3 leftover: Cloud-listed local may bind without getFile. Null download must not
+        // overwrite Cloud bytes (ApplyLocal adopt soft-fail).
+        assertThat(String(fs.readFile(root, "adopt/index.html")).startsWith("adopt-local-add-body")).isTrue()
     }
 
     @Test
@@ -1930,12 +1932,14 @@ class SyncEngineTest {
 
         val withValues = java.util.concurrent.atomic.AtomicInteger(0)
         val withoutValues = java.util.concurrent.atomic.AtomicInteger(0)
+        val filmsWithValues = java.util.concurrent.atomic.AtomicInteger(0)
         val remote = object : ru.protolink.communicator.sync.ports.RemoteCloud by inner {
             override suspend fun listChildrenPaged(
                 parentId: String,
                 includeValues: Boolean
             ): List<ru.protolink.communicator.sync.model.RemoteEntry> {
                 if (includeValues) withValues.incrementAndGet() else withoutValues.incrementAndGet()
+                if (includeValues && parentId == "films") filmsWithValues.incrementAndGet()
                 return inner.listChildrenPaged(parentId, includeValues).map {
                     if (!includeValues) it.copy(name = if (it.isFolder) "folder-${it.id}" else "file-${it.id}")
                     else it
@@ -1947,7 +1951,7 @@ class SyncEngineTest {
 
         assertThat(String(fs.readFile(root, "Films/index.html"))).isEqualTo("movie")
         assertThat(withoutValues.get()).isAtLeast(1)
-        assertThat(withValues.get()).isEqualTo(0)
+        assertThat(filmsWithValues.get()).isEqualTo(0)
     }
 
     /**

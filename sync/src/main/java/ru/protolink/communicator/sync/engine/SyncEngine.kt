@@ -208,6 +208,45 @@ class SyncEngine(
     )
 
     /**
+     * SYN1: local scan writes observed local facts and LocalUpdateTime.
+     * Last-sync SizeBytes / ContentHash stay the Compare baseline.
+     * Missing mapped path soft-fails and continues (NFR-SYNC-1).
+     */
+    private fun mappedRootPresent(mapping: SyncMapping): Boolean =
+        fs.exists(mapping.localRootPath, "")
+
+    private fun inventoryLocalIntoStore(mapping: SyncMapping) {
+        if (!mappedRootPresent(mapping)) {
+            SyncMissingLocalPath.log("InventoryLocalIntoStore", "", mapping.localRootPath)
+            return
+        }
+        val snap = try {
+            snapshotMappedFs(mapping, computeContentHashes = false)
+        } catch (e: Exception) {
+            if (!SyncMissingLocalPath.isMissing(e)) throw e
+            SyncMissingLocalPath.log("InventoryLocalIntoStore", mapping.localRootPath, mapping.cloudFolderId, e)
+            return
+        }
+        SyncEngineSyn1.inventoryLocalIntoStore(store, mapping, snap)
+    }
+
+    /** SYN1: after the local DB records a local delete, Cloud-follow before metadata. */
+    private suspend fun followLocalDeletesToRemote(mapping: SyncMapping) {
+        if (!mappedRootPresent(mapping)) {
+            SyncMissingLocalPath.log("FollowLocalDeletesToRemote", "", mapping.localRootPath)
+            return
+        }
+        val snap = try {
+            snapshotMappedFs(mapping, computeContentHashes = false)
+        } catch (e: Exception) {
+            if (!SyncMissingLocalPath.isMissing(e)) throw e
+            SyncMissingLocalPath.log("FollowLocalDeletesToRemote", mapping.localRootPath, mapping.cloudFolderId, e)
+            return
+        }
+        SyncEngineSyn1.followLocalDeletesToRemote(store, fs, remote, mapping, snap, localClassifier)
+    }
+
+    /**
      * AT-SLK1-2: empty dest restores cloud bytes. Do not upload 0 B over a non-empty remote.
      * Write lock still sleep-retries via MappedLockedRetryingFs.
      */
@@ -435,14 +474,39 @@ class SyncEngine(
         var remoteCount = 0
 
         val bootstrapOrder = orderMappingsUnfinishedFirst(mappings)
+        // SRC1 leftover cursor must be observed before SYN1 inventory beginRootCursor,
+        // otherwise a from-start pass looks unfinished and walk/apply interleaves per map.
+        val resumeUniverseAtStart = if (syncPassMappings.isNotEmpty()) syncPassMappings else mappings
+        val resumePass = resumeUniverseAtStart.any { resume.isUnsettled(it.id) }
+        // SYN1: from-start mapped pass scans local SAF and writes local facts +
+        // local change time, then Cloud-follows recorded local deletes, before
+        // Cloud metadata of that pass. SRC1 unfinished FileBytes resume stays.
+        for (mapping in bootstrapOrder) {
+            coroutineContext.ensureActive()
+            if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
+            try {
+                beginRootCursor(mapping)
+                if (!resume.resumeSkipsLocalInventory() && !resume.resumeSkipsCloudWalk()) {
+                    bindActivity(mapping, MappedSyncPipelineStep.LocalStore)
+                    inventoryLocalIntoStore(mapping)
+                    followLocalDeletesToRemote(mapping)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!SyncMissingLocalPath.isMissing(e)) throw e
+                SyncMissingLocalPath.log("ReconcileAll.LocalStore", mapping.localRootPath, mapping.cloudFolderId, e)
+            }
+        }
         for (mapping in bootstrapOrder) {
             coroutineContext.ensureActive()
             if (shouldDeferSiblingWhileFileBytesUnfinished(mapping, mappings)) continue
             try {
                 bindActivity(mapping, MappedSyncPipelineStep.CloudMeta)
-                val meta = store.getAll(mapping.id)
-                // Empty store OR folders-only (partial bootstrap died after mkdir) → pull remote files.
-                if (meta.isEmpty() || meta.none { !it.isFolder }) {
+                val bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
+                // Empty / folders-only bound inventory → pull remote files.
+                // SYN1 unbound LocalOnly scan rows are not a warm remote bind.
+                if (bound.isEmpty() || bound.none { !it.isFolder }) {
                     bootstrapFromRemote(mapping)
                 }
             } catch (e: CancellationException) {
@@ -459,8 +523,6 @@ class SyncEngine(
         val remoteLocated = mutableListOf<RemoteChangeClassifier.RemoteLocated>()
         val progressiveDirty = mutableSetOf<String>()
         val ordered = orderMappingsUnfinishedFirst(mappings)
-        val resumeUniverse = if (syncPassMappings.isNotEmpty()) syncPassMappings else mappings
-        val resumePass = resumeUniverse.any { resume.isUnsettled(it.id) }
         rematerializeSmallMapsMissingLocals(ordered)
         val byId = mappings.associateBy { it.id }
         // SRC1: per-mapping cursor. Completed passes walk every mapping first so cross-map
@@ -652,12 +714,12 @@ class SyncEngine(
         beginLockedIoPass()
         // Empty OR folders-only (partial mkdir bootstrap) → full reconcile before push.
         val needFull = mappings.filter {
-            val meta = store.getAll(it.id)
-            meta.isEmpty() || meta.none { m -> !m.isFolder }
+            val bound = store.getAll(it.id).filter { m -> SyncMetaRemoteIdUniqueness.isBound(m.remoteId) }
+            bound.isEmpty() || bound.none { m -> !m.isFolder }
         }
         val ready = mappings.filter {
-            val meta = store.getAll(it.id)
-            meta.isNotEmpty() && meta.any { m -> !m.isFolder }
+            val bound = store.getAll(it.id).filter { m -> SyncMetaRemoteIdUniqueness.isBound(m.remoteId) }
+            bound.isNotEmpty() && bound.any { m -> !m.isFolder }
         }
         if (needFull.isNotEmpty()) {
             reconcileAll(needFull)
@@ -1843,11 +1905,6 @@ class SyncEngine(
             confirmIds
         }
 
-        val emptyMappedInventory = SyncEngineNdr1.isEmptyMappedInventory(
-            meta.count { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) },
-            allRemote.count { it.mappingId == mapping.id }
-        )
-
         var applied = 0
         for (c in changes) {
             coroutineContext.ensureActive()
@@ -1991,7 +2048,6 @@ class SyncEngine(
                 }
                 is RemoteChange.Removed -> {
                     if (c.meta.mappingId != mapping.id) continue
-                    if (emptyMappedInventory) continue
                     if (cross.any { it.entry.id == c.meta.remoteId }) continue
                     if (c.meta.remoteId in stillVisible) {
                         rematerializeMappedLocal(mapping, c.meta, dirty)
@@ -2230,6 +2286,7 @@ class SyncEngine(
         val gate = Mutex()
         val throttle = Semaphore(WALK_REMOTE_CONCURRENCY)
         val metaByRemoteId = store.getAll(mapping.id)
+            .filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
             .groupBy { it.remoteId }
             .mapValues { (_, items) -> items.first() }
             .toMutableMap()

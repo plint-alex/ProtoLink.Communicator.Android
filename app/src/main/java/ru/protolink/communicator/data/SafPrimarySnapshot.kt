@@ -4,6 +4,7 @@ import ru.protolink.communicator.sync.engine.ContentHashUtil
 import ru.protolink.communicator.sync.engine.PathUtil
 import ru.protolink.communicator.sync.model.FsEntry
 import java.io.File
+import java.time.Instant
 
 /**
  * Win [SyncEngine.SnapshotFs] cost model for primary-external mapped roots.
@@ -48,16 +49,22 @@ object SafPrimarySnapshot {
             }
         }
 
+        fun lastWriteOf(file: File): Instant? {
+            val ms = file.lastModified()
+            return if (ms > 0L) Instant.ofEpochMilli(ms) else null
+        }
+
         fun addFile(childRel: String, child: File) {
             val len = child.length()
+            val lastWrite = lastWriteOf(child)
             if (computeContentHashes) {
                 val hash = ContentHashUtil.trySha256Hex { child.readBytes() }
                 // Hash/read can fail when File API is blind; still list the file so
                 // ApplyLocal can SAF-read and upload (MSC3 folders-only residual).
-                files.add(FsEntry(childRel, false, len, hash ?: ""))
+                files.add(FsEntry(childRel, false, len, hash ?: "", lastWrite))
                 rollSizeIntoAncestors(childRel, len)
             } else {
-                files.add(FsEntry(childRel, false, len, ""))
+                files.add(FsEntry(childRel, false, len, "", lastWrite))
                 rollSizeIntoAncestors(childRel, len)
             }
         }
@@ -95,7 +102,7 @@ object SafPrimarySnapshot {
         val out = ArrayList<FsEntry>(files.size + folderSizes.size)
         out.addAll(files)
         for ((rel, size) in folderSizes) {
-            out.add(FsEntry(rel, true, size))
+            out.add(FsEntry(rel, true, size, lastWrite = lastWriteOf(File(root, rel.replace('/', File.separatorChar)))))
         }
         return out
     }

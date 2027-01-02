@@ -71,4 +71,24 @@ class RoomMetadataStoreContentHashTest {
         assertThat(restarted.tombstones.contains("m1", "gone_test/folder", "rid-1")).isTrue()
         assertThat(restarted.getAll("m1").single().relativePath).isEqualTo("keep.txt")
     }
+
+    @Test
+    fun upsert_roundTripsLocalUpdateTime() {
+        val whenUtc = Instant.parse("2027-01-02T15:00:00Z")
+        store.upsert(
+            SyncItemMeta(
+                mappingId = "m1",
+                remoteId = "r1",
+                parentRemoteId = "root",
+                relativePath = "syn1.txt",
+                isFolder = false,
+                sizeBytes = 4,
+                localUpdateTime = whenUtc
+            )
+        )
+        val loaded = store.getAll("m1").single()
+        assertThat(loaded.localUpdateTime).isEqualTo(whenUtc)
+        store.upsert(loaded.copy(sizeBytes = 5, localUpdateTime = null))
+        assertThat(store.getAll("m1").single().localUpdateTime).isEqualTo(whenUtc)
+    }
 }

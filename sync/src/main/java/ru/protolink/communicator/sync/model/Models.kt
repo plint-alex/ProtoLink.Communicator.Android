@@ -23,14 +23,18 @@ data class SyncItemMeta(
      * CMS1 durable sync phase token ([CloudItemSyncStatus]).
      * Empty = legacy Synced (pre-CMS1 rows).
      */
-    val syncPhase: String = ""
+    val syncPhase: String = "",
+    /** SYN1: local last-write observed by the background scan. */
+    val localUpdateTime: Instant? = null
 )
 
 data class FsEntry(
     val relativePath: String,
     val isFolder: Boolean,
     val sizeBytes: Long,
-    val contentHash: String = ""
+    val contentHash: String = "",
+    /** SYN1: local last-write from File / SAF COLUMN_LAST_MODIFIED. */
+    val lastWrite: Instant? = null
 )
 
 data class RemoteEntry(

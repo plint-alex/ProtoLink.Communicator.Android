@@ -190,6 +190,9 @@ class FolderTreeExpandCollapseRefreshLocalFxc1Test {
         assertThat(open).contains("loadCloudFolder")
         val nav = extractFun(vm, "cloudNavigateTo")
         assertThat(nav).contains("loadCloudFolder")
+        val load = extractFun(vm, "loadCloudFolder")
+        assertThat(load).contains("isSyn1MappedFolderNav")
+        assertThat(load).contains("paintMappedFolderFromLocalDb")
     }
 
     @Test

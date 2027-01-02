@@ -15,7 +15,9 @@ object SafTreeLister {
         val isDirectory: Boolean,
         val uri: Uri,
         /** DocumentsContract COLUMN_SIZE when provider reports it; null for directories / missing. */
-        val sizeBytes: Long? = null
+        val sizeBytes: Long? = null,
+        /** DocumentsContract COLUMN_LAST_MODIFIED when provider reports it. */
+        val lastModifiedEpochMs: Long? = null
     )
 
     fun treeDocumentId(treeUri: Uri): String =
@@ -35,7 +37,8 @@ object SafTreeLister {
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                     DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    DocumentsContract.Document.COLUMN_SIZE
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
                 ),
                 null,
                 null,
@@ -45,6 +48,7 @@ object SafTreeLister {
                 val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modifiedIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(idIdx) ?: continue
                     val name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: continue
@@ -55,7 +59,12 @@ object SafTreeLister {
                     } else {
                         null
                     }
-                    out.add(Entry(id, name, isDir, documentUri(treeUri, id), size))
+                    val lastModified = if (modifiedIdx >= 0 && !cursor.isNull(modifiedIdx)) {
+                        cursor.getLong(modifiedIdx).takeIf { it > 0L }
+                    } else {
+                        null
+                    }
+                    out.add(Entry(id, name, isDir, documentUri(treeUri, id), size, lastModified))
                 }
             }
         } catch (e: Exception) {

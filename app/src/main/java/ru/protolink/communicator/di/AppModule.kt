@@ -22,6 +22,7 @@ import ru.protolink.communicator.data.api.ProtoLinkApi
 import ru.protolink.communicator.data.db.AppDatabase
 import ru.protolink.communicator.data.db.MIGRATION_1_2
 import ru.protolink.communicator.data.db.MIGRATION_2_3
+import ru.protolink.communicator.data.db.MIGRATION_3_4
 import ru.protolink.communicator.data.db.RoomMetadataStore
 import ru.protolink.communicator.data.db.SyncMetaDao
 import ru.protolink.communicator.data.db.SyncTombstoneDao
@@ -37,7 +38,7 @@ object AppModule {
     @Provides @Singleton
     fun db(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "protolink.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .fallbackToDestructiveMigration()
             .build()
 

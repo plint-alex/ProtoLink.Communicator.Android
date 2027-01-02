@@ -1537,6 +1537,8 @@ class MainViewModel @Inject constructor(
      */
     private suspend fun applyMappedLocalUnion(folderId: String, cloudRows: List<CloudItem>): List<CloudItem> {
         if (CloudVirtualNodes.isVirtual(folderId)) return cloudRows
+        // SYN1: mapped listing paints the local DB. Do not scan SAF on navigate / Refresh.
+        if (isSyn1MappedFolderNav(folderId)) return cloudRows
         val breadcrumb = _state.value.breadcrumb
         val mappings = mappingStore.load()
         // MLC1: tree-stamped mirror when breadcrumb lacks map ancestry (deep expand / provisional).
@@ -2415,6 +2417,11 @@ class MainViewModel @Inject constructor(
             ) {
                 ensurePhotosLibraryId()
             }
+            // SYN1: mapped name-open / breadcrumb / Back paint from the local DB only.
+            if (isSyn1MappedFolderNav(folderId)) {
+                paintMappedFolderFromLocalDb()
+                return@launch
+            }
             // LDS1 AT-LDS1-2: when listing-cache / sync meta already knows the folder,
             // paint that store and do not await GetEntities on the click/nav path.
             if (!CloudVirtualNodes.isVirtual(folderId) &&
@@ -3163,6 +3170,7 @@ class MainViewModel @Inject constructor(
 
         val parentRel = resolveFxc1ParentRelativePath(folderId)
         for (mapping in mappingStore.load()) {
+            if (isSyn1MappedFolderNav(folderId) && !mappingOwnsSyn1Folder(mapping, folderId)) continue
             val mappingId = mapping.cloudFolderId.replace("-", "")
             val items = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
             val parentIsThisMappingRoot = mapping.cloudFolderId.equals(folderId, ignoreCase = true)
@@ -3688,8 +3696,11 @@ class MainViewModel @Inject constructor(
             }
             val softNodes = softFolderKids.map { CloudFolderTree.Node(it.id, it.name) }
             val softLeafNames = softFolderKids.map { it.name }
-            val underKids =
+            val underKids = if (isSyn1MappedFolderNav(id)) {
+                mergeStoredMappedLocalOnlyTreeKids(id, softNodes)
+            } else {
                 applyMappedLocalUnionToFolderTreeKids(id, softNodes, softLeafNames)
+            }
             if (underKids.isEmpty()) {
                 folderTreeLoaded.removeAll { it.equals(id, ignoreCase = true) }
                 continue
@@ -4291,10 +4302,25 @@ class MainViewModel @Inject constructor(
         persistCloudListingDiskAsap(folderId, items)
         refreshFolderTree()
         Log.i("ProtoLinkCloud", "listing store-first nav id=$folderId count=${items.size} gen=$loadGen")
-        viewModelScope.launch {
-            fillListingFromLiveInBackground(folderId, loadGen, statusAfterLoad)
+        if (!isSyn1MappedFolderNav(folderId)) {
+            viewModelScope.launch {
+                fillListingFromLiveInBackground(folderId, loadGen, statusAfterLoad)
+            }
         }
         return true
+    }
+
+    /** SYN1: mapped folder tree / navigate reads the local DB, not SAF or remote. */
+    private fun isSyn1MappedFolderNav(folderId: String): Boolean =
+        folderId.isNotBlank() &&
+            !CloudVirtualNodes.isVirtual(folderId) &&
+            (isFolderSynced(folderId) ||
+                isFolderTreeParentUnderMap(folderId) ||
+                CloudInteractiveListing.isProvisionalLocalId(folderId))
+
+    /** SYN1: mapped paint uses FXC1 stored listing/tree from the local DB. */
+    private fun paintMappedFolderFromLocalDb() {
+        refreshCurrentFolderFromLocalDb()
     }
 
     /** LDS1: UI observes Sync store writes and paints without awaiting GetEntities. */
@@ -4511,7 +4537,11 @@ class MainViewModel @Inject constructor(
         )
         val metaKnown = isFolderTreeParentMetaKnown(parentId)
         val metaKids = folderTreeMetaFolderKids(parentId)
-        val diskKids = mappedSafFolderStoreKids(parentId)
+        val diskKids = if (isSyn1MappedFolderNav(parentId)) {
+            storedMappedLocalOnlyFolderKids(parentId)
+        } else {
+            mappedSafFolderStoreKids(parentId)
+        }
         val resolved = FolderTreeLocalStore.tryResolveFolderKids(
             listingCachePresent = listingPresent,
             listingKids = listingKids,
@@ -4572,7 +4602,11 @@ class MainViewModel @Inject constructor(
                 CloudInteractiveListing::isProvisionalLocalId
             )
         }
-        kept = applyMappedLocalUnionToFolderTreeKids(parentId, kept, cloudLeafNames)
+        kept = if (isSyn1MappedFolderNav(parentId)) {
+            mergeStoredMappedLocalOnlyTreeKids(parentId, kept)
+        } else {
+            applyMappedLocalUnionToFolderTreeKids(parentId, kept, cloudLeafNames)
+        }
         kept = coalesceCombinedFolderTreeKids(parentId, kept)
         val priorCount = priorReal?.size ?: 0
         folderTreeFolderCount =
@@ -4657,6 +4691,15 @@ class MainViewModel @Inject constructor(
 
         // LDS1: paint listing-cache / sync meta / SAF before GetEntities when the store knows kids.
         if (tryApplyFolderTreeChildrenFromLocalStore(parentId, priorKids)) {
+            return
+        }
+
+        // SYN1: mapped tree kids come from the local DB. Unknown kids wait for Refresh.
+        if (isSyn1MappedFolderNav(parentId)) {
+            folderTreeChildren[parentId] = priorKids
+                ?.filter { !CloudFolderTree.isStartupLoadingPlaceholder(it.id) }
+                ?: emptyList()
+            folderTreeLoaded.add(parentId)
             return
         }
 
@@ -4916,8 +4959,24 @@ class MainViewModel @Inject constructor(
         return result
     }
 
-    /** CTV1: expand a provisional local-only tree folder — nested local folders only. */
+    /** CTV1: expand a provisional local-only tree folder — nested stored kids only (SYN1). */
     private suspend fun buildMappedLocalOnlyFolderTreeKids(parentId: String): List<CloudFolderTree.Node> {
+        val stored = collectFxc1StoredMetaChildren(parentId)
+            .filter { it.isFolder }
+            .map { meta ->
+                val id = FolderTreeExpandCollapseRefreshLocalFxc1.storedLocalOnlyId(
+                    meta.relativePath,
+                    meta.remoteId
+                ).ifBlank { meta.remoteId }
+                val name = CloudInteractiveListing.leafName(meta.relativePath).ifBlank { meta.relativePath }
+                folderTreeNames[id] = name
+                folderTreeCodes.putIfAbsent(id.lowercase(), CloudCodes.CLOUD_FOLDER)
+                folderTreePresence[id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
+                folderTreeUnderMap.add(id)
+                folderTreeLocalRelPath[id] = meta.relativePath
+                CloudFolderTree.Node(id, name)
+            }
+        if (stored.isNotEmpty() || isSyn1MappedFolderNav(parentId)) return stored
         val mirror = resolveTreeFolderMirror(parentId) ?: return emptyList()
         val localKids = listMappedLocalDiskChildren(mirror.rootUri, mirror.relativePath)
         // UAM1: provisional LocalOnly tree has no cloud kids — any local file is file-debt.
@@ -4961,6 +5020,54 @@ class MainViewModel @Inject constructor(
             folderTreeCodes.putIfAbsent(kid.id.lowercase(), CloudCodes.CLOUD_FOLDER)
             folderTreePresence[kid.id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
             folderTreeUnderMap.removeAll { it.equals(kid.id, ignoreCase = true) }
+            result.add(CloudFolderTree.Node(kid.id, kid.name))
+        }
+        return result
+    }
+
+    private fun mappingOwnsSyn1Folder(
+        mapping: ru.protolink.communicator.data.CloudSyncMappingDto,
+        folderId: String
+    ): Boolean {
+        if (mapping.cloudFolderId.equals(folderId, ignoreCase = true)) return true
+        val compact = mapping.cloudFolderId.replace("-", "")
+        val self = runCatching { metadataStore.findByRemoteId(folderId) }.getOrNull()
+        if (self != null) {
+            return self.mappingId.replace("-", "").equals(compact, ignoreCase = true) ||
+                self.mappingId.equals(mapping.cloudFolderId, ignoreCase = true)
+        }
+        val mirror = resolveTreeFolderMirror(folderId) ?: return false
+        return mapping.localPath.isNotBlank() &&
+            mapping.localPath.equals(mirror.rootUri, ignoreCase = true)
+    }
+
+    private fun storedMappedLocalOnlyFolderKids(parentId: String): List<FolderTreeLocalStore.StoreKid> =
+        collectFxc1StoredMetaChildren(parentId)
+            .filter { it.isFolder && FolderTreeExpandCollapseRefreshLocalFxc1.isUnboundLocalOnly(it.remoteId) }
+            .map { meta ->
+                val id = FolderTreeExpandCollapseRefreshLocalFxc1.storedLocalOnlyId(
+                    meta.relativePath,
+                    meta.remoteId
+                )
+                val name = CloudInteractiveListing.leafName(meta.relativePath).ifBlank { meta.relativePath }
+                FolderTreeLocalStore.StoreKid(id, name, true)
+            }
+            .filter { it.id.isNotBlank() && it.name.isNotBlank() }
+
+    private fun mergeStoredMappedLocalOnlyTreeKids(
+        parentId: String,
+        cloudKids: List<CloudFolderTree.Node>
+    ): List<CloudFolderTree.Node> {
+        val result = cloudKids.toMutableList()
+        val seen = result.map { it.name.trim().lowercase() }.filter { it.isNotEmpty() }.toHashSet()
+        for (kid in storedMappedLocalOnlyFolderKids(parentId)) {
+            val leaf = kid.name.trim().lowercase()
+            if (leaf.isNotEmpty() && leaf in seen) continue
+            if (leaf.isNotEmpty()) seen.add(leaf)
+            folderTreeNames[kid.id] = kid.name
+            folderTreeCodes.putIfAbsent(kid.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+            folderTreePresence[kid.id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
+            folderTreeUnderMap.add(kid.id)
             result.add(CloudFolderTree.Node(kid.id, kid.name))
         }
         return result
@@ -5260,6 +5367,9 @@ class MainViewModel @Inject constructor(
     }
 
     private fun detectFolderTreeContentKind(folderId: String): CloudInteractiveListing.FolderContentKind {
+        if (isSyn1MappedFolderNav(folderId)) {
+            return detectMappedFolderTreeContentKindFromStore(folderId)
+        }
         val qslRef = localOnlyBrowseById.entries
             .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
             ?.value
@@ -5307,6 +5417,37 @@ class MainViewModel @Inject constructor(
         val mode = QuickStoreNotesPaneVisibility.decide(hasIndex, children)
         return CloudInteractiveListing.folderContentKindFromQuickStoreMode(mode)
     }
+
+    /** SYN1: mapped tree glyphs read stored local-DB kids, not SAF. */
+    private fun detectMappedFolderTreeContentKindFromStore(
+        folderId: String
+    ): CloudInteractiveListing.FolderContentKind {
+        val kids = collectFxc1StoredMetaChildren(folderId)
+        val hasIndex = kids.any {
+            !it.isFolder && CloudInteractiveListing.leafName(it.relativePath)
+                .let { n -> n.equals("index.html", true) || n.equals("index.htm", true) }
+        }
+        val children = kids.map { meta ->
+            val name = CloudInteractiveListing.leafName(meta.relativePath).ifBlank { meta.relativePath }
+            val childHasIndex = meta.isFolder && collectFxc1StoredMetaChildren(
+                if (SyncMetaRemoteIdBound(meta.remoteId)) meta.remoteId
+                else FolderTreeExpandCollapseRefreshLocalFxc1.storedLocalOnlyId(meta.relativePath, meta.remoteId)
+            ).any {
+                !it.isFolder && CloudInteractiveListing.leafName(it.relativePath)
+                    .let { n -> n.equals("index.html", true) || n.equals("index.htm", true) }
+            }
+            QuickStoreNotesChild(
+                name = name,
+                isDirectory = meta.isFolder,
+                hasIndex = childHasIndex
+            )
+        }
+        val mode = QuickStoreNotesPaneVisibility.decide(hasIndex, children)
+        return CloudInteractiveListing.folderContentKindFromQuickStoreMode(mode)
+    }
+
+    private fun SyncMetaRemoteIdBound(remoteId: String): Boolean =
+        ru.protolink.communicator.sync.engine.SyncMetaRemoteIdUniqueness.isBound(remoteId)
 
     private fun clearFolderTree() {
         if (_state.value.cloudFolderTree.isEmpty() && folderTreeRootId == null) return

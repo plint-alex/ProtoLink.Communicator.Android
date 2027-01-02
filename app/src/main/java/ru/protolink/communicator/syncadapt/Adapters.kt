@@ -359,6 +359,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         }
         // Non-primary / opaque SAF trees: DocumentsContract single-pass + File merge fallback.
         val folderSizes = linkedMapOf<String, Long>()
+        val folderLastWrites = linkedMapOf<String, java.time.Instant?>()
         val files = mutableListOf<FsEntry>()
         fun rememberFolder(rel: String) {
             if (rel.isNotEmpty()) folderSizes.putIfAbsent(rel, 0L)
@@ -389,7 +390,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                     if (skipRelativePath?.invoke(childRel) != true) {
                         val len = uriByteLength(indexUri, tree, childRel)
                         val hash = if (computeContentHashes) uriContentHash(indexUri, tree, childRel) else ""
-                        files.add(FsEntry(childRel, false, len, hash))
+                        files.add(FsEntry(childRel, false, len, hash, lastWriteOfEpoch(null)))
                         rollSizeIntoAncestors(childRel, len)
                     }
                     seenNames.add(name)
@@ -398,8 +399,10 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
             for (child in entries) {
                 val childRel = if (rel.isEmpty()) child.name.lowercase() else "$rel/${child.name.lowercase()}"
                 if (skipRelativePath?.invoke(childRel) == true) continue
+                val lastWrite = lastWriteOfEpoch(child.lastModifiedEpochMs)
                 if (child.isDirectory) {
                     rememberFolder(childRel)
+                    folderLastWrites[childRel] = lastWrite
                     walk(child.documentId, childRel)
                 } else {
                     // Size-only: COLUMN_SIZE / File.length — never open stream per file (Win FileInfo).
@@ -409,7 +412,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                     } else {
                         ""
                     }
-                    files.add(FsEntry(childRel, false, len, hash))
+                    files.add(FsEntry(childRel, false, len, hash, lastWrite))
                     rollSizeIntoAncestors(childRel, len)
                 }
             }
@@ -424,10 +427,13 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         val out = ArrayList<FsEntry>(files.size + folderSizes.size)
         out.addAll(files)
         for ((rel, size) in folderSizes) {
-            out.add(FsEntry(rel, true, size))
+            out.add(FsEntry(rel, true, size, lastWrite = folderLastWrites[rel]))
         }
         return out
     }
+
+    private fun lastWriteOfEpoch(ms: Long?): java.time.Instant? =
+        ms?.takeIf { it > 0L }?.let { java.time.Instant.ofEpochMilli(it) }
 
     /**
      * Append primary-tree children missing from DocumentsContract listing.
@@ -473,6 +479,7 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                     )
                 }
                 SafPrimaryPath.PrimaryChildKind.File -> {
+                    val lastWrite = lastWriteOfEpoch(f.lastModified().takeIf { it > 0L })
                     if (computeContentHashes) {
                         val bytes = runCatching { f.readBytes() }.getOrNull()
                         val len = bytes?.size?.toLong() ?: f.length()
@@ -481,13 +488,14 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                                 childRel,
                                 false,
                                 len,
-                                bytes?.let { ContentHashUtil.sha256Hex(it) } ?: ""
+                                bytes?.let { ContentHashUtil.sha256Hex(it) } ?: "",
+                                lastWrite
                             )
                         )
                         rollSize(childRel, len)
                     } else {
                         val len = f.length()
-                        files.add(FsEntry(childRel, false, len, ""))
+                        files.add(FsEntry(childRel, false, len, "", lastWrite))
                         rollSize(childRel, len)
                     }
                 }

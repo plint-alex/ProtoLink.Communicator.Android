@@ -32,7 +32,14 @@ class InMemoryMetadataStore : MetadataStore {
         items.values.firstOrNull { it.remoteId == remoteId }
 
     override fun upsert(item: SyncItemMeta) {
-        items[key(item.mappingId, item.relativePath)] = item.copy(relativePath = PathUtil.normalize(item.relativePath))
+        val n = item.copy(relativePath = PathUtil.normalize(item.relativePath))
+        val prior = items[key(n.mappingId, n.relativePath)]
+        val kept = if (n.localUpdateTime == null && prior?.localUpdateTime != null) {
+            n.copy(localUpdateTime = prior.localUpdateTime)
+        } else {
+            n
+        }
+        items[key(kept.mappingId, kept.relativePath)] = kept
     }
 
     override fun delete(mappingId: String, relativePath: String) {
@@ -87,6 +94,12 @@ class InMemoryMetadataStore : MetadataStore {
 class InMemoryFileSystem : LocalFileSystem {
     private val files = ConcurrentHashMap<String, ByteArray>() // root|rel -> bytes
     private val dirs = ConcurrentHashMap.newKeySet<String>() // root|rel
+    private val lastWrites = ConcurrentHashMap<String, Instant>()
+    private val roots = ConcurrentHashMap.newKeySet<String>()
+
+    private fun rememberRoot(rootPath: String) {
+        roots.add(rootPath.trimEnd('/', '\\'))
+    }
 
     private fun k(root: String, rel: String) = "${root.trimEnd('/', '\\')}|${PathUtil.normalize(rel)}"
 
@@ -103,6 +116,7 @@ class InMemoryFileSystem : LocalFileSystem {
         onVisitFolder: ((String) -> Unit)?
     ): List<FsEntry> {
         onVisitFolder?.invoke("")
+        rememberRoot(rootPath)
         val prefix = "${rootPath.trimEnd('/', '\\')}|"
         val fileRels = files.keys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
         val dirRels = dirs.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.filter { it.isNotEmpty() }
@@ -112,7 +126,7 @@ class InMemoryFileSystem : LocalFileSystem {
             if (skipRelativePath?.invoke(PathUtil.normalize(rel)) == true) continue
             val bytes = files.getValue(prefix + rel)
             val hash = if (computeContentHashes) ContentHashUtil.sha256Hex(bytes) else ""
-            result.add(FsEntry(rel, false, bytes.size.toLong(), hash))
+            result.add(FsEntry(rel, false, bytes.size.toLong(), hash, lastWrites[prefix + rel]))
         }
         for (rel in dirRels.sorted()) {
             if (skipRelativePath?.invoke(PathUtil.normalize(rel)) == true) continue
@@ -120,7 +134,7 @@ class InMemoryFileSystem : LocalFileSystem {
             val size = fileRels.filter { it == rel || it.startsWith("$rel/") }
                 .filter { skipRelativePath?.invoke(PathUtil.normalize(it)) != true }
                 .sumOf { files.getValue(prefix + it).size.toLong() }
-            result.add(FsEntry(rel, true, size))
+            result.add(FsEntry(rel, true, size, lastWrite = lastWrites[prefix + rel]))
         }
         return result
     }
@@ -135,10 +149,10 @@ class InMemoryFileSystem : LocalFileSystem {
         val out = mutableListOf<FsEntry>()
         for (rel in fileRels.filter(::isImmediate)) {
             val bytes = files.getValue(prefix + rel)
-            out.add(FsEntry(rel, false, bytes.size.toLong(), ""))
+            out.add(FsEntry(rel, false, bytes.size.toLong(), "", lastWrites[prefix + rel]))
         }
         for (rel in dirRels.filter(::isImmediate)) {
-            out.add(FsEntry(rel, true, 0))
+            out.add(FsEntry(rel, true, 0, lastWrite = lastWrites[prefix + rel]))
         }
         return out
     }
@@ -146,17 +160,22 @@ class InMemoryFileSystem : LocalFileSystem {
     override fun createDirectory(rootPath: String, relativePath: String) {
         val n = PathUtil.normalize(relativePath)
         if (n.isEmpty()) return
+        rememberRoot(rootPath)
         var acc = ""
         for (part in n.split('/')) {
             acc = if (acc.isEmpty()) part else "$acc/$part"
             dirs.add(k(rootPath, acc))
+            lastWrites[k(rootPath, acc)] = Instant.now()
         }
     }
 
     override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+        rememberRoot(rootPath)
         val parent = PathUtil.parentOf(relativePath)
         if (parent.isNotEmpty()) createDirectory(rootPath, parent)
-        files[k(rootPath, relativePath)] = bytes
+        val key = k(rootPath, relativePath)
+        files[key] = bytes
+        lastWrites[key] = Instant.now()
     }
 
     override fun readFile(rootPath: String, relativePath: String): ByteArray =
@@ -166,10 +185,17 @@ class InMemoryFileSystem : LocalFileSystem {
         val n = PathUtil.normalize(relativePath)
         val prefix = k(rootPath, n)
         if (isFolder) {
-            files.keys.filter { it == prefix || it.startsWith("$prefix/") }.forEach { files.remove(it) }
-            dirs.filter { it == prefix || it.startsWith("$prefix/") }.forEach { dirs.remove(it) }
+            files.keys.filter { it == prefix || it.startsWith("$prefix/") }.forEach {
+                files.remove(it)
+                lastWrites.remove(it)
+            }
+            dirs.filter { it == prefix || it.startsWith("$prefix/") }.forEach {
+                dirs.remove(it)
+                lastWrites.remove(it)
+            }
         } else {
             files.remove(prefix)
+            lastWrites.remove(prefix)
         }
     }
 
@@ -202,6 +228,14 @@ class InMemoryFileSystem : LocalFileSystem {
     }
 
     override fun exists(rootPath: String, relativePath: String): Boolean {
+        val n = PathUtil.normalize(relativePath)
+        if (n.isEmpty()) {
+            val root = rootPath.trimEnd('/', '\\')
+            val prefix = "$root|"
+            return roots.contains(root) ||
+                files.keys.any { it.startsWith(prefix) } ||
+                dirs.any { it.startsWith(prefix) }
+        }
         val key = k(rootPath, relativePath)
         return files.containsKey(key) || dirs.contains(key)
     }
@@ -213,7 +247,7 @@ class InMemoryFileSystem : LocalFileSystem {
     }
 
     fun seedRoot(rootPath: String) {
-        // root itself is implicit
+        rememberRoot(rootPath)
     }
 }
 
