@@ -22,7 +22,10 @@ class CloudListingDiskCache(
         val name: String,
         val isFolder: Boolean,
         val mimeType: String? = null,
-        val updateTimeUtcMillis: Long = 0L
+        val updateTimeUtcMillis: Long = 0L,
+        val presence: String? = null,
+        val isLocalProvisional: Boolean = false,
+        val localRelativePath: String? = null
     )
 
     /**
@@ -60,7 +63,10 @@ class CloudListingDiskCache(
                                 name = it.name,
                                 isFolder = it.isFolder,
                                 mimeType = it.mimeType,
-                                updateTimeUtcMillis = it.updateTimeUtcMillis
+                                updateTimeUtcMillis = it.updateTimeUtcMillis,
+                                presence = it.presence,
+                                isLocalProvisional = it.isLocalProvisional,
+                                localRelativePath = it.localRelativePath
                             )
                         }
                 )
@@ -85,7 +91,11 @@ class CloudListingDiskCache(
                         name = it.name.ifBlank { it.id },
                         isFolder = it.isFolder,
                         mimeType = it.mimeType,
-                        updateTimeUtcMillis = it.updateTimeUtcMillis
+                        updateTimeUtcMillis = it.updateTimeUtcMillis,
+                        presence = it.presence,
+                        isLocalProvisional = it.isLocalProvisional ||
+                            it.id.replace("-", "").lowercase().startsWith("c101"),
+                        localRelativePath = it.localRelativePath
                     )
                 }
         } catch (_: Exception) {
@@ -107,6 +117,9 @@ class CloudListingDiskCache(
         @SerializedName("name") val name: String = "",
         @SerializedName("isFolder") val isFolder: Boolean = false,
         @SerializedName("mimeType") val mimeType: String? = null,
-        @SerializedName("updateTimeUtcMillis") val updateTimeUtcMillis: Long = 0L
+        @SerializedName("updateTimeUtcMillis") val updateTimeUtcMillis: Long = 0L,
+        @SerializedName("presence") val presence: String? = null,
+        @SerializedName("isLocalProvisional") val isLocalProvisional: Boolean = false,
+        @SerializedName("localRelativePath") val localRelativePath: String? = null
     )
 }

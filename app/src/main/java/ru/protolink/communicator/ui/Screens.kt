@@ -1287,8 +1287,8 @@ fun CloudScreen(
                     Icon(Icons.Default.IosShare, contentDescription = ShareSheetStrings.shareButton(lang), tint = igAccent)
                 }
             }
-            // Listing reload only — full mapped sync stays on the app TopAppBar (no duplicate Sync chrome).
-            IconButton(onClick = { state.breadcrumb.lastOrNull()?.first?.let { vm.loadCloudFolder(it) } }) {
+            // FXC1: Refresh paints the current folder from local DB only. Sync stays on the TopAppBar.
+            IconButton(onClick = { vm.refreshCurrentFolderFromLocalDb() }) {
                 Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = igAccent)
             }
             if (canMutate) {

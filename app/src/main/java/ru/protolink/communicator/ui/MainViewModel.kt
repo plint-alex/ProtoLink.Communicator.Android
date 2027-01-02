@@ -63,6 +63,7 @@ import ru.protolink.communicator.util.CloudFileTypeCue
 import ru.protolink.communicator.util.CloudFolderDelete
 import ru.protolink.communicator.util.CloudFolderRename
 import ru.protolink.communicator.util.CloudFolderTree
+import ru.protolink.communicator.util.FolderTreeExpandCollapseRefreshLocalFxc1
 import ru.protolink.communicator.util.FolderTreeLocalStore
 import ru.protolink.communicator.util.UiLocalDbSyncLds1
 import ru.protolink.communicator.util.CombinedFolderDedupe
@@ -576,7 +577,6 @@ class MainViewModel @Inject constructor(
     /** Code by folder id for tree root pick (CloudRoot vs CloudFolder). */
     private val folderTreeCodes = mutableMapOf<String, String>()
     private var folderTreeRefreshJob: Job? = null
-    private var folderTreeExpandJob: Job? = null
     /** SMP1 Phase 2: serialize stamp+rebuildFolderTreeRows (cadenced status). */
     private val folderTreeStatusBusy = booleanArrayOf(false)
     private val folderTreeStatusQueued = booleanArrayOf(false)
@@ -1806,12 +1806,23 @@ class MainViewModel @Inject constructor(
                     } else {
                         it.name
                     }
+                    val provisional = it.isLocalProvisional ||
+                        CloudInteractiveListing.isProvisionalLocalId(it.id)
                     CloudItem(
                         id = it.id,
                         name = name,
                         isFolder = it.isFolder,
                         mimeType = it.mimeType,
-                        updateTimeMillis = it.updateTimeUtcMillis
+                        updateTimeMillis = it.updateTimeUtcMillis,
+                        presence = parseFxc1Presence(it.presence)
+                            ?: if (provisional) {
+                                CloudInteractiveListing.CloudPresenceKind.LocalOnly
+                            } else {
+                                CloudInteractiveListing.CloudPresenceKind.Unknown
+                            },
+                        underSyncMap = provisional,
+                        isLocalProvisional = provisional,
+                        localRelativePath = it.localRelativePath
                     )
                 }
             )
@@ -1853,13 +1864,15 @@ class MainViewModel @Inject constructor(
         if (!PreferOnlineUiCache.shouldWriteCacheAsap(onlineFetchSucceeded = true)) return
         // Write even empty listings (Win CloudListingDiskCache.SaveAsap parity) so
         // filesDir/cloud-listing-cache exists after online Cloud load — 1.0.92 skipped empty LastOpen.
+        // FXC1: listing persist keeps stored provisional LocalOnly records.
         cloudListingDiskCache.saveAsap(
             folderId,
             items
                 .filter {
-                    !it.isVirtualEntry && !it.isLocalProvisional &&
-                        !CloudInteractiveListing.isProvisionalLocalId(it.id) &&
-                        !QuickStoreLocalRootIds.isLocalBrowseId(it.id)
+                    FolderTreeExpandCollapseRefreshLocalFxc1.shouldPersistListingItem(
+                        it.isVirtualEntry,
+                        QuickStoreLocalRootIds.isLocalBrowseId(it.id)
+                    )
                 }
                 .map {
                     CloudListingDiskCache.CachedListingItem(
@@ -1867,7 +1880,10 @@ class MainViewModel @Inject constructor(
                         name = it.name,
                         isFolder = it.isFolder,
                         mimeType = it.mimeType,
-                        updateTimeUtcMillis = it.updateTimeMillis
+                        updateTimeUtcMillis = it.updateTimeMillis,
+                        presence = it.presence.name,
+                        isLocalProvisional = it.isLocalProvisional,
+                        localRelativePath = it.localRelativePath
                     )
                 }
         )
@@ -2970,7 +2986,7 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { tryOpenCloudEntity(folderId) }
     }
 
-    /** E9b expand/collapse affordance (AT-CE9…CE11); paints chrome before lazy load. */
+    /** E9b / FXC1: expand/collapse only show or hide already-known children. */
     fun toggleFolderTreeExpand(folderId: String) {
         if (folderId.isBlank()) return
         val row = _state.value.cloudFolderTree.firstOrNull { it.id.equals(folderId, ignoreCase = true) }
@@ -2983,30 +2999,262 @@ class MainViewModel @Inject constructor(
         }
         // FNE1: known leaves (incl. files-only / empty-of-folders) must not expand.
         if (!row.canExpand) return
-
-        folderTreeLoading.add(folderId)
+        // FXC1: expand only shows already-known in-memory children. Unknown kids wait for Refresh.
+        folderTreeExpanded.add(folderId)
         rebuildFolderTreeRows()
-        folderTreeExpandJob?.cancel()
-        folderTreeExpandJob = viewModelScope.launch {
-            try {
-                // Yield so Loading glyph paints before network (change-then-wait).
-                kotlinx.coroutines.yield()
-                // Force must not gate tree expand — soft-fail catch below (no Main FATAL on 504).
-                ensureFolderTreeChildrenLoaded(folderId)
-                val kids = folderTreeChildren.entries
-                    .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
-                    ?.value
-                if (kids != null && kids.isNotEmpty()) {
-                    folderTreeExpanded.add(folderId)
+    }
+
+    /**
+     * FXC1: Refresh paints the current folder listing and tree children from the local DB only.
+     * No Sync, no getEntities, no SAF scan, no live fill.
+     */
+    fun refreshCurrentFolderFromLocalDb() {
+        val folderId = currentFolderId
+            ?: _state.value.breadcrumb.lastOrNull()?.first
+            ?: return
+        if (folderId.isBlank() || CloudVirtualNodes.isVirtual(folderId)) return
+        try {
+            val listing = buildFxc1StoredListing(folderId)
+            val painted = listing.toMutableList()
+            appendUnmappedLocalRootItems(folderId, painted)
+            _state.update { cur ->
+                val proposed = CloudListingStatus.afterReload(null)
+                val status = ForceStatusGuard.statusOrNull(
+                    forceRunning = cur.forceRunning,
+                    forcePreferred = SyncFlight.forcePreferred.get(),
+                    proposed = proposed,
+                    syncing = cur.syncing
+                ) ?: cur.status
+                cur.copy(cloudItems = painted, status = status)
+            }
+            persistCloudListingDiskAsap(folderId, painted)
+            stampFxc1TreeChildrenFromStoredListing(folderId, painted)
+            rebuildFolderTreeRows()
+            Log.i("ProtoLinkCloud", "FXC1 Refresh local-DB paint id=$folderId count=${painted.size}")
+        } catch (e: Exception) {
+            // NFR-SYNC-1: missing mapped path soft-fails this Refresh item and continues.
+            Log.w("ProtoLinkCloud", "FXC1 Refresh local-DB soft-fail id=$folderId: ${e.message}")
+        }
+    }
+
+    private fun buildFxc1StoredListing(folderId: String): List<CloudItem> {
+        val listingCache = ArrayList<FolderTreeExpandCollapseRefreshLocalFxc1.StoredListingRow>()
+        try {
+            for (item in cloudListingDiskCache.tryLoad(folderId)) {
+                if (item.id.isNotBlank() && isDeletedRemoteId(item.id) &&
+                    !CloudInteractiveListing.isProvisionalLocalId(item.id)
+                ) {
+                    continue
                 }
-            } catch (e: Exception) {
-                // try/finally alone rethrows — HTTP 504 on Main FATAL (1.0.57 Force FAIL class).
-                Log.e("ProtoLinkCloud", "folderTreeExpand failed id=$folderId", e)
-            } finally {
-                folderTreeLoading.removeAll { it.equals(folderId, ignoreCase = true) }
-                rebuildFolderTreeRows()
+                val name = if (item.isFolder) {
+                    CloudInteractiveListing.sanitizeFolderUiName(item.id, item.name)
+                } else {
+                    item.name
+                }
+                listingCache.add(
+                    FolderTreeExpandCollapseRefreshLocalFxc1.StoredListingRow(
+                        id = item.id,
+                        name = name,
+                        isFolder = item.isFolder,
+                        presence = item.presence,
+                        isLocalProvisional = item.isLocalProvisional ||
+                            CloudInteractiveListing.isProvisionalLocalId(item.id),
+                        relativePath = item.localRelativePath,
+                        updateTimeUtcMillis = item.updateTimeUtcMillis,
+                        mimeType = item.mimeType
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.w("ProtoLinkCloud", "FXC1 listing-cache soft-fail id=$folderId: ${e.message}")
+        }
+
+        val bound = ArrayList<FolderTreeExpandCollapseRefreshLocalFxc1.StoredListingRow>()
+        val localOnly = ArrayList<FolderTreeExpandCollapseRefreshLocalFxc1.StoredListingRow>()
+        for (meta in collectFxc1StoredMetaChildren(folderId)) {
+            if (meta.remoteId.isNotBlank() && isDeletedRemoteId(meta.remoteId)) continue
+            val leaf = CloudInteractiveListing.leafName(meta.relativePath)
+                .ifBlank { meta.remoteId.replace("-", "").take(8).ifBlank { meta.relativePath } }
+            val utc = meta.remoteUpdateTime?.toEpochMilli() ?: 0L
+            if (FolderTreeExpandCollapseRefreshLocalFxc1.isUnboundLocalOnly(meta.remoteId)) {
+                val id = FolderTreeExpandCollapseRefreshLocalFxc1.storedLocalOnlyId(
+                    meta.relativePath,
+                    meta.remoteId
+                )
+                if (id.isBlank()) continue
+                localOnly.add(
+                    FolderTreeExpandCollapseRefreshLocalFxc1.StoredListingRow(
+                        id = id,
+                        name = leaf,
+                        isFolder = meta.isFolder,
+                        presence = CloudInteractiveListing.CloudPresenceKind.LocalOnly.name,
+                        isLocalProvisional = true,
+                        relativePath = meta.relativePath,
+                        updateTimeUtcMillis = utc
+                    )
+                )
+            } else {
+                bound.add(
+                    FolderTreeExpandCollapseRefreshLocalFxc1.StoredListingRow(
+                        id = meta.remoteId,
+                        name = leaf,
+                        isFolder = meta.isFolder,
+                        relativePath = meta.relativePath,
+                        updateTimeUtcMillis = utc
+                    )
+                )
             }
         }
+
+        val union = FolderTreeExpandCollapseRefreshLocalFxc1.unionStoredListing(
+            listingCache,
+            bound,
+            localOnly
+        )
+        return union.mapNotNull { row ->
+            try {
+                val provisional = row.isLocalProvisional ||
+                    CloudInteractiveListing.isProvisionalLocalId(row.id)
+                val presence = parseFxc1Presence(row.presence)
+                    ?: if (provisional) {
+                        CloudInteractiveListing.CloudPresenceKind.LocalOnly
+                    } else {
+                        CloudInteractiveListing.CloudPresenceKind.Unknown
+                    }
+                CloudItem(
+                    id = row.id,
+                    name = row.name,
+                    isFolder = row.isFolder,
+                    mimeType = row.mimeType,
+                    typeLabel = if (row.isFolder) "Folder" else row.mimeType,
+                    updateTimeMillis = row.updateTimeUtcMillis,
+                    presence = presence,
+                    underSyncMap = provisional || presence != CloudInteractiveListing.CloudPresenceKind.Unknown,
+                    isLocalProvisional = provisional,
+                    localRelativePath = row.relativePath
+                )
+            } catch (e: Exception) {
+                Log.w("ProtoLinkCloud", "FXC1 stored row soft-fail id=${row.id}: ${e.message}")
+                null
+            }
+        }
+    }
+
+    private fun collectFxc1StoredMetaChildren(folderId: String): List<ru.protolink.communicator.sync.model.SyncItemMeta> {
+        val rows = ArrayList<ru.protolink.communicator.sync.model.SyncItemMeta>()
+        val seen = HashSet<String>()
+
+        fun addRange(incoming: Iterable<ru.protolink.communicator.sync.model.SyncItemMeta>) {
+            for (row in incoming) {
+                val key = row.mappingId + "|" + row.relativePath.replace('\\', '/').lowercase()
+                if (seen.add(key)) rows.add(row)
+            }
+        }
+
+        val parentRel = resolveFxc1ParentRelativePath(folderId)
+        for (mapping in mappingStore.load()) {
+            val mappingId = mapping.cloudFolderId.replace("-", "")
+            val items = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
+            val parentIsThisMappingRoot = mapping.cloudFolderId.equals(folderId, ignoreCase = true)
+            val rel = if (parentIsThisMappingRoot) "" else parentRel
+            val knowParentPath = FolderTreeExpandCollapseRefreshLocalFxc1
+                .canMatchStoredChildrenByParentPath(parentIsThisMappingRoot, rel)
+            addRange(
+                items.filter { item ->
+                    val byRemote = folderId.isNotBlank() &&
+                        !CloudInteractiveListing.isProvisionalLocalId(folderId) &&
+                        FolderTreeLocalStore.idsMatch(item.parentRemoteId, folderId)
+                    val byPath = knowParentPath &&
+                        FolderTreeExpandCollapseRefreshLocalFxc1
+                            .isDirectChildRelativePath(item.relativePath, rel)
+                    byRemote || byPath
+                }
+            )
+        }
+        return rows
+    }
+
+    private fun resolveFxc1ParentRelativePath(folderId: String): String {
+        folderTreeLocalRelPath.entries
+            .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it.replace('\\', '/').trim('/') }
+        if (!CloudInteractiveListing.isProvisionalLocalId(folderId)) {
+            val self = runCatching { metadataStore.findByRemoteId(folderId) }.getOrNull()
+            if (self != null && self.relativePath.isNotBlank()) {
+                return self.relativePath.replace('\\', '/').trim('/')
+            }
+            val mappingRoot = mappingStore.load().firstOrNull {
+                it.cloudFolderId.equals(folderId, ignoreCase = true)
+            }
+            if (mappingRoot != null) return ""
+        }
+        folderTreeMirror.entries
+            .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+            ?.value
+            ?.relativePath
+            ?.replace('\\', '/')
+            ?.trim('/')
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        runCatching { cloudListingDiskCache.tryLoad(folderId) }.getOrDefault(emptyList())
+            .mapNotNull { it.localRelativePath?.takeIf { path -> path.isNotBlank() } }
+            .firstOrNull()
+            ?.let { return FolderTreeExpandCollapseRefreshLocalFxc1.parentRelativePath(it) }
+        if (CloudInteractiveListing.isProvisionalLocalId(folderId)) {
+            for (mapping in mappingStore.load()) {
+                val mappingId = mapping.cloudFolderId.replace("-", "")
+                val items = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
+                val hit = items.firstOrNull { item ->
+                    FolderTreeExpandCollapseRefreshLocalFxc1
+                        .storedLocalOnlyId(item.relativePath, item.remoteId)
+                        .equals(folderId, ignoreCase = true)
+                }
+                if (hit != null && hit.relativePath.isNotBlank()) {
+                    return hit.relativePath.replace('\\', '/').trim('/')
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun parseFxc1Presence(raw: String?): CloudInteractiveListing.CloudPresenceKind? {
+        if (raw.isNullOrBlank()) return null
+        return CloudInteractiveListing.CloudPresenceKind.entries
+            .firstOrNull { it.name.equals(raw, ignoreCase = true) }
+    }
+
+    private fun stampFxc1TreeChildrenFromStoredListing(folderId: String, listing: List<CloudItem>) {
+        val kids = listing
+            .filter { it.isFolder && !it.isVirtualEntry }
+            .map { CloudFolderTree.Node(it.id, it.name) }
+        val prior = folderTreeChildren.entries
+            .firstOrNull { it.key.equals(folderId, ignoreCase = true) }
+            ?.value
+        if (prior != null) {
+            folderTreeFolderCount = (folderTreeFolderCount - prior.size).coerceAtLeast(0)
+        }
+        for (item in listing.filter { it.isFolder && !it.isVirtualEntry }) {
+            folderTreeNames[item.id] = item.name
+            folderTreeCodes.putIfAbsent(item.id.lowercase(), CloudCodes.CLOUD_FOLDER)
+            if (item.isLocalProvisional ||
+                item.presence == CloudInteractiveListing.CloudPresenceKind.LocalOnly
+            ) {
+                folderTreePresence[item.id] = CloudInteractiveListing.CloudPresenceKind.LocalOnly
+                folderTreeUnderMap.add(item.id)
+            } else if (item.presence != CloudInteractiveListing.CloudPresenceKind.Unknown) {
+                folderTreePresence[item.id] = item.presence
+            }
+            if (!item.localRelativePath.isNullOrBlank()) {
+                folderTreeLocalRelPath[item.id] = item.localRelativePath
+            }
+        }
+        folderTreeFolderCount =
+            (folderTreeFolderCount + kids.size).coerceAtMost(CloudFolderTree.DEFAULT_MAX_FOLDERS)
+        folderTreeChildren[folderId] = kids
+        folderTreeLoaded.add(folderId)
+        folderTreeLoading.removeAll { it.equals(folderId, ignoreCase = true) }
     }
 
     private fun applyOptimisticFolderTreeSelection(folderId: String) {
@@ -3851,7 +4099,6 @@ class MainViewModel @Inject constructor(
 
     private fun refreshFolderTree() {
         folderTreeRefreshJob?.cancel()
-        folderTreeExpandJob?.cancel()
         folderTreeRefreshJob = viewModelScope.launch {
             val listed = currentFolderId
             if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) {
@@ -4099,14 +4346,25 @@ class MainViewModel @Inject constructor(
                 } else {
                     it.name
                 }
+                val provisional = it.isLocalProvisional ||
+                    CloudInteractiveListing.isProvisionalLocalId(it.id)
                 CloudItem(
                     id = it.id,
                     name = name,
                     isFolder = it.isFolder,
                     mimeType = it.mimeType,
-                    updateTimeMillis = it.updateTimeUtcMillis
+                    updateTimeMillis = it.updateTimeUtcMillis,
+                    presence = parseFxc1Presence(it.presence)
+                        ?: if (provisional) {
+                            CloudInteractiveListing.CloudPresenceKind.LocalOnly
+                        } else {
+                            CloudInteractiveListing.CloudPresenceKind.Unknown
+                        },
+                    underSyncMap = provisional,
+                    isLocalProvisional = provisional,
+                    localRelativePath = it.localRelativePath
                 )
-            }.filter { !isDeletedRemoteId(it.id) }
+            }.filter { !isDeletedRemoteId(it.id) || CloudInteractiveListing.isProvisionalLocalId(it.id) }
         } else {
             softReadyCloudItems(folderId)
         }
