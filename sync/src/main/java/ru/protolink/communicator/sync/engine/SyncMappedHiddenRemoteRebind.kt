@@ -1,8 +1,10 @@
 package ru.protolink.communicator.sync.engine
 
 import kotlinx.coroutines.CancellationException
+import ru.protolink.communicator.sync.model.CloudItemSyncStatus
 import ru.protolink.communicator.sync.model.SyncItemMeta
 import ru.protolink.communicator.sync.model.SyncMapping
+import ru.protolink.communicator.sync.ports.LocalFileSystem
 import ru.protolink.communicator.sync.ports.MetadataStore
 import ru.protolink.communicator.sync.ports.RemoteCloud
 
@@ -64,6 +66,28 @@ internal object SyncMappedHiddenRemoteRebind {
         )
         store.upsert(rebound)
         return rebound
+    }
+
+    /**
+     * Leftover hide-replant dest gone is first-materialize of the live kid, not NDR1
+     * same-remoteId delete of a previously landed file. Present dest Force rebind
+     * keeps the landed hash.
+     */
+    fun stampMissingDestAsLiveKidFirstMaterialize(
+        store: MetadataStore,
+        fs: LocalFileSystem,
+        mapping: SyncMapping,
+        before: SyncItemMeta,
+        after: SyncItemMeta
+    ): SyncItemMeta {
+        if (after.remoteId.equals(before.remoteId, ignoreCase = true)) return after
+        if (fs.exists(mapping.localRootPath, after.relativePath)) return after
+        val stamped = after.copy(
+            contentHash = "",
+            syncPhase = CloudItemSyncStatus.PhaseTransferring
+        )
+        store.upsert(stamped)
+        return stamped
     }
 
     private fun parentRemoteId(

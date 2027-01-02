@@ -7,6 +7,7 @@ import org.junit.Test
 import ru.protolink.communicator.sync.fakes.InMemoryFileSystem
 import ru.protolink.communicator.sync.fakes.InMemoryMetadataStore
 import ru.protolink.communicator.sync.fakes.InMemoryRemoteCloud
+import ru.protolink.communicator.sync.model.CloudItemSyncStatus
 import ru.protolink.communicator.sync.model.FsEntry
 import ru.protolink.communicator.sync.model.SyncItemMeta
 import ru.protolink.communicator.sync.model.SyncMapping
@@ -1026,6 +1027,125 @@ class SyncEngineSlk1Test {
             assertThat(store.getAll("m1").first { it.relativePath == "slk1-miss-path-test.bin" }.remoteId)
                 .isEqualTo("live-kid")
             assertThat(remote.get("live-kid")!!.bytes!!.size).isEqualTo(17)
+            assertThat(resumeStore.tryGetUnsettled(notes.id)?.step)
+                .isEqualTo(MappedSyncPipelineStep.FileBytes)
+            assertThat(notesReads).isAtLeast(1)
+            assertThat(slept).isNotEmpty()
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun pushLocal_landedMissingDest_hiddenLeftover_rematerializesLiveKidWithoutNdr1Skip() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        val planted = "planted-180-bytes".toByteArray()
+        val liveBytes = "cloud-180-bytes!!".toByteArray()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("leftover-hid", "cloud-root", "slk1-miss-path-test.bin", planted)
+        inner.writeFile(root, "slk1-miss-path-test.bin", planted)
+        store.upsert(
+            meta(
+                "leftover-hid",
+                "slk1-miss-path-test.bin",
+                ContentHashUtil.sha256Hex(planted),
+                planted.size.toLong()
+            ).copy(syncPhase = CloudItemSyncStatus.PhaseSynced)
+        )
+        remote.hide("leftover-hid")
+        remote.seedFile("live-kid", "cloud-root", "slk1-miss-path-test.bin", liveBytes)
+        inner.delete(root, "slk1-miss-path-test.bin", false)
+        try {
+            SyncEngine(store, inner, remote).pushLocalChanges(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-miss-path-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(slept).isEmpty()
+            assertThat(store.getAll("m1").first { it.relativePath == "slk1-miss-path-test.bin" }.remoteId)
+                .isEqualTo("live-kid")
+            assertThat(store.tombstones.contains("m1", "slk1-miss-path-test.bin", "live-kid")).isFalse()
+            assertThat(remote.get("live-kid")!!.bytes!!.contentEquals(liveBytes)).isTrue()
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
+    fun pushLocal_landedMissingDest_hiddenLeftover_siblingFileBytesUnfinished_rematerializesLiveKid() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val notesRoot = "/local/notes"
+        val notes = SyncMapping("m-notes", "cloud-notes", notesRoot, "ProtoLinkNotes")
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-notes", "user", "ProtoLinkNotes")
+        remote.seedFile("notes-lock", "cloud-notes", "notes-lock.html", "notes-v1".toByteArray())
+        inner.writeFile(notesRoot, "notes-lock.html", "notes-v2-longer".toByteArray())
+        store.upsert(
+            SyncItemMeta(
+                mappingId = notes.id,
+                remoteId = "notes-lock",
+                parentRemoteId = "cloud-notes",
+                relativePath = "notes-lock.html",
+                isFolder = false,
+                sizeBytes = 16,
+                contentHash = ContentHashUtil.sha256Hex("notes-v2-longer".toByteArray()),
+                remoteUpdateTime = Instant.parse("2026-12-31T15:49:14Z")
+            )
+        )
+        val planted = "planted-180-bytes".toByteArray()
+        val liveBytes = "cloud-180-bytes!!".toByteArray()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("leftover-hid", "cloud-root", "slk1-miss-path-test.bin", planted)
+        inner.writeFile(root, "slk1-miss-path-test.bin", planted)
+        store.upsert(
+            meta(
+                "leftover-hid",
+                "slk1-miss-path-test.bin",
+                ContentHashUtil.sha256Hex(planted),
+                planted.size.toLong()
+            ).copy(syncPhase = CloudItemSyncStatus.PhaseSynced)
+        )
+        remote.hide("leftover-hid")
+        remote.seedFile("live-kid", "cloud-root", "slk1-miss-path-test.bin", liveBytes)
+        inner.delete(root, "slk1-miss-path-test.bin", false)
+        val resumeStore = MappedSyncResumeCursorStore.memory()
+        resumeStore.save(
+            MappedSyncResumeCursor(
+                mappingId = notes.id,
+                step = MappedSyncPipelineStep.FileBytes,
+                complete = false
+            )
+        )
+        var notesReads = 0
+        val lockingNotes = object : LocalFileSystem by inner {
+            override fun readFile(rootPath: String, relativePath: String): ByteArray {
+                if (rootPath == notesRoot && relativePath == "notes-lock.html") {
+                    notesReads++
+                    throw IOException("file busy")
+                }
+                return inner.readFile(rootPath, relativePath)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+        }
+        try {
+            SyncEngine(store, lockingNotes, remote, resumeStore = resumeStore)
+                .pushLocalChanges(listOf(mapping, notes))
+            assertThat(String(inner.readFile(root, "slk1-miss-path-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(store.getAll("m1").first { it.relativePath == "slk1-miss-path-test.bin" }.remoteId)
+                .isEqualTo("live-kid")
+            assertThat(store.tombstones.contains("m1", "slk1-miss-path-test.bin", "live-kid")).isFalse()
             assertThat(resumeStore.tryGetUnsettled(notes.id)?.step)
                 .isEqualTo(MappedSyncPipelineStep.FileBytes)
             assertThat(notesReads).isAtLeast(1)

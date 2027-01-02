@@ -826,7 +826,12 @@ class SyncEngine(
             var bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
             if (bound.size > AUTOPUSH_MATERIALIZE_MAX_BOUND_ITEMS) continue
             for (row in bound) {
-                SyncMappedHiddenRemoteRebind.rebindIfHiddenLeftover(store, remote, mapping, row)
+                val rebound = SyncMappedHiddenRemoteRebind.rebindIfHiddenLeftover(
+                    store, remote, mapping, row
+                )
+                SyncMappedHiddenRemoteRebind.stampMissingDestAsLiveKidFirstMaterialize(
+                    store, fs, mapping, row, rebound
+                )
             }
             bound = store.getAll(mapping.id).filter { SyncMetaRemoteIdUniqueness.isBound(it.remoteId) }
             val missing = bound.filter { row ->
@@ -2107,10 +2112,18 @@ class SyncEngine(
         stillVisible: Set<String>,
         dirty: MutableSet<String>
     ) {
-        for (row in store.getAll(mapping.id)) {
+        for (stored in store.getAll(mapping.id)) {
+            val rebound = SyncMappedHiddenRemoteRebind.rebindIfHiddenLeftover(
+                store, remote, mapping, stored
+            )
+            val row = SyncMappedHiddenRemoteRebind.stampMissingDestAsLiveKidFirstMaterialize(
+                store, fs, mapping, stored, rebound
+            )
             if (fs.exists(mapping.localRootPath, row.relativePath)) continue
             val listedByWalk = cross.any { it.mappingId == mapping.id && it.entry.id == row.remoteId }
-            val listed = listedByWalk || row.remoteId in stillVisible
+            val listed = listedByWalk ||
+                row.remoteId in stillVisible ||
+                !row.remoteId.equals(stored.remoteId, ignoreCase = true)
             if (!listed) continue
             if (SyncEngineNdr1.isDurableTombstoned(store, mapping, row.relativePath, row.remoteId)) {
                 if (!(SyncEngineNdr1.allowsStillVisibleRematerialize(
