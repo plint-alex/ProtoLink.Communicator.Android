@@ -862,6 +862,58 @@ class SyncEngineSlk1Test {
     }
 
     @Test
+    fun pushLocal_missingDest_writeEexist_rematerializesWithoutLockSleep() = runTest {
+        val slept = mutableListOf<Long>()
+        MappedLockedFileRetry.sleepMs = { slept.add(it) }
+        val prevLag = SyncEngine.mapRootRelistLagMs
+        SyncEngine.mapRootRelistLagMs = 0L
+        val store = InMemoryMetadataStore()
+        val inner = InMemoryFileSystem()
+        val remote = InMemoryRemoteCloud()
+        remote.seedFolder("cloud-root", "user", "User_Test_1")
+        remote.seedFile("gone", "cloud-root", "slk1-miss-path-test.bin", "cloud-180-bytes!!".toByteArray())
+        store.upsert(
+            meta(
+                "gone",
+                "slk1-miss-path-test.bin",
+                "",
+                17
+            ).copy(syncPhase = ru.protolink.communicator.sync.model.CloudItemSyncStatus.PhaseTransferring)
+        )
+        var missWrites = 0
+        val missingThenEexist = object : LocalFileSystem by inner {
+            override fun exists(rootPath: String, relativePath: String): Boolean =
+                inner.exists(rootPath, relativePath)
+
+            override fun writeFile(rootPath: String, relativePath: String, bytes: ByteArray) {
+                if (relativePath == "slk1-miss-path-test.bin" &&
+                    !inner.exists(rootPath, relativePath)
+                ) {
+                    missWrites++
+                    if (missWrites == 1) {
+                        throw FileNotFoundException(
+                            "/map/slk1-miss-path-test.bin: open failed: EEXIST (File exists)"
+                        )
+                    }
+                }
+                inner.writeFile(rootPath, relativePath, bytes)
+            }
+
+            override fun fileLengthBytes(rootPath: String, relativePath: String): Long? =
+                inner.fileLengthBytes(rootPath, relativePath)
+        }
+        try {
+            SyncEngine(store, missingThenEexist, remote).pushLocalChanges(listOf(mapping))
+            assertThat(String(inner.readFile(root, "slk1-miss-path-test.bin")))
+                .isEqualTo("cloud-180-bytes!!")
+            assertThat(slept).isEmpty()
+            assertThat(remote.get("gone")!!.bytes!!.size).isEqualTo(17)
+        } finally {
+            SyncEngine.mapRootRelistLagMs = prevLag
+        }
+    }
+
+    @Test
     fun pushLocal_missingDest_hiddenLeftoverRemote_rematerializesLiveKidWithoutLockSleep() = runTest {
         val slept = mutableListOf<Long>()
         MappedLockedFileRetry.sleepMs = { slept.add(it) }

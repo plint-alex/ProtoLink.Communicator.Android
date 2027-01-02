@@ -13,6 +13,7 @@ import java.nio.file.NoSuchFileException
 object SyncMissingLocalPath {
     fun isMissing(ex: Throwable): Boolean {
         if (looksLikeAccessDenied(ex)) return false
+        if (looksLikeAlreadyExists(ex)) return false
         return when (ex) {
             is FileNotFoundException, is NoSuchFileException -> true
             is IllegalStateException -> {
@@ -32,6 +33,20 @@ object SyncMissingLocalPath {
                 m.contains("EPERM", ignoreCase = true) ||
                 m.contains("Access is denied", ignoreCase = true) ||
                 m.contains("operation not permitted", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    fun looksLikeAlreadyExists(ex: Throwable): Boolean {
+        var cur: Throwable? = ex
+        while (cur != null) {
+            val m = cur.message.orEmpty()
+            if (m.contains("EEXIST", ignoreCase = true) ||
+                m.contains("File exists", ignoreCase = true)
             ) {
                 return true
             }

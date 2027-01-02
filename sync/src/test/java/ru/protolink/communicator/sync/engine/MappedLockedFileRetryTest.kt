@@ -27,6 +27,7 @@ class MappedLockedFileRetryTest {
         assertThat(SyncMissingLocalPath.isMissing(perm)).isFalse()
         assertThat(SyncLockedFile.isLocked(perm)).isTrue()
         assertThat(SyncMissingLocalPath.isMissing(FileNotFoundException("open failed: ENOENT (No such file or directory)"))).isTrue()
+        assertThat(SyncMissingLocalPath.isMissing(FileNotFoundException("open failed: EEXIST (File exists)"))).isFalse()
     }
 
     @Test

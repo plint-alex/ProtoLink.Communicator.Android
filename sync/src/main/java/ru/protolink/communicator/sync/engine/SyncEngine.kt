@@ -2207,10 +2207,14 @@ class SyncEngine(
                         fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
-                        // Media-absent dest stays missing-path even when open reports EACCES.
-                        if (SyncLockedFile.isLocked(e) &&
+                        // Media-absent dest stays missing-path even when open reports EACCES
+                        // or MediaProvider EEXIST after FUSE-first rm.
+                        val destStillMissing =
                             fs.exists(mapping.localRootPath, meta.relativePath).not() &&
-                            fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)
+                                fs.canReadMappedFile(mapping.localRootPath, meta.relativePath)
+                        if (destStillMissing &&
+                            (SyncLockedFile.isLocked(e) ||
+                                SyncMissingLocalPath.looksLikeAlreadyExists(e))
                         ) {
                             fs.writeFile(mapping.localRootPath, meta.relativePath, bytes)
                         } else {

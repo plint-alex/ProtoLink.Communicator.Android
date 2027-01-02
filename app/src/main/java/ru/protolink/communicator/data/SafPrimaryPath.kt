@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.util.Log
 import java.io.File
 import java.nio.file.Files
@@ -134,9 +135,16 @@ object SafPrimaryPath {
     /**
      * Primary mapped write after a shell rm can hit MediaProvider EEXIST while File is
      * already gone. Overwrite or recreate — rematerialize must land Cloud bytes, not
-     * fall through to DeleteEntity.
+     * fall through to DeleteEntity. A second EEXIST on the recovery create is the same class.
      */
-    fun writeBytesOverwrite(file: File, bytes: ByteArray) {
+    fun writeBytesOverwrite(
+        file: File,
+        bytes: ByteArray,
+        context: Context? = null,
+        treeUri: Uri? = null,
+        relativePath: String = "",
+        writer: (File, ByteArray) -> Unit = { dest, payload -> dest.writeBytes(payload) }
+    ) {
         file.parentFile?.mkdirs()
         if (mappedDestUnreadableLock(file)) {
             throw java.io.FileNotFoundException(
@@ -144,60 +152,187 @@ object SafPrimaryPath {
             )
         }
         try {
-            file.writeBytes(bytes)
+            writer(file, bytes)
             return
         } catch (e: Exception) {
             if (isAccessDenied(e) && mappedDestUnreadableLock(file)) throw e
-            if (isAccessDenied(e) && mappedDestPresent(file)) {
-                rematerializeAfterDeniedWrite(file, bytes)
-                return
-            }
-            if (isAccessDenied(e) && !mappedDestPresent(file)) {
-                rematerializeAfterDeniedWrite(file, bytes)
+            if (isAccessDenied(e)) {
+                rematerializeAfterDeniedWrite(file, bytes, writer)
                 return
             }
             if (!isAlreadyExists(e)) throw e
         }
-        if (destPresentForWrite(file)) {
-            try {
-                file.outputStream().use { out ->
-                    out.write(bytes)
-                    out.flush()
-                }
-                return
-            } catch (e: Exception) {
-                if (!isAccessDenied(e)) throw e
-                rematerializeAfterDeniedWrite(file, bytes)
-                return
-            }
-        }
-        runCatching { file.delete() }
-        file.parentFile?.mkdirs()
-        file.outputStream().use { out ->
-            out.write(bytes)
-            out.flush()
-        }
+        landAfterAlreadyExists(file, bytes, context, treeUri, relativePath, writer)
     }
 
     /**
      * Existing dest can stay MediaProvider-denied after chmod lift. True-missing rematerialize
      * works because the leaf is gone — delete then create the same way.
      */
-    private fun rematerializeAfterDeniedWrite(file: File, bytes: ByteArray) {
-        runCatching { file.delete() }
-        if (destPresentForWrite(file)) {
-            runCatching {
-                val os = Class.forName("android.system.Os")
-                os.getMethod("remove", String::class.java).invoke(null, file.absolutePath)
-            }
-        }
+    private fun rematerializeAfterDeniedWrite(
+        file: File,
+        bytes: ByteArray,
+        writer: (File, ByteArray) -> Unit = { dest, payload -> dest.writeBytes(payload) }
+    ) {
+        unlinkMappedDest(file)
         if (destPresentForWrite(file)) {
             throw java.io.FileNotFoundException(
                 "${file.absolutePath}: open failed: EACCES (Permission denied)"
             )
         }
         file.parentFile?.mkdirs()
-        file.writeBytes(bytes)
+        writer(file, bytes)
+    }
+
+    /**
+     * MediaProvider EEXIST after FUSE-first rm: File and listing can both be absent
+     * while create still reports File exists. Retry after unlink; then clear the
+     * MediaProvider ghost and write through the guessed SAF document.
+     */
+    private fun landAfterAlreadyExists(
+        file: File,
+        bytes: ByteArray,
+        context: Context?,
+        treeUri: Uri?,
+        relativePath: String,
+        writer: (File, ByteArray) -> Unit
+    ) {
+        if (destPresentForWrite(file)) {
+            try {
+                writer(file, bytes)
+                return
+            } catch (e: Exception) {
+                if (isAccessDenied(e) && mappedDestUnreadableLock(file)) throw e
+                if (isAccessDenied(e)) {
+                    rematerializeAfterDeniedWrite(file, bytes, writer)
+                    return
+                }
+                if (!isAlreadyExists(e)) throw e
+            }
+        }
+        repeat(2) {
+            unlinkMappedDest(file)
+            file.parentFile?.mkdirs()
+            try {
+                writer(file, bytes)
+                return
+            } catch (e: Exception) {
+                if (isAccessDenied(e) && mappedDestUnreadableLock(file)) throw e
+                if (isAccessDenied(e) && !mappedDestPresent(file)) {
+                    rematerializeAfterDeniedWrite(file, bytes, writer)
+                    return
+                }
+                if (!isAlreadyExists(e) && !isAccessDenied(e)) throw e
+            }
+        }
+        clearMappedDestGhost(file, context, treeUri, relativePath)
+        unlinkMappedDest(file)
+        file.parentFile?.mkdirs()
+        try {
+            writer(file, bytes)
+            return
+        } catch (e: Exception) {
+            if (isAccessDenied(e) && mappedDestUnreadableLock(file)) throw e
+            if (!isAlreadyExists(e) && !isAccessDenied(e)) throw e
+        }
+        if (context != null && treeUri != null &&
+            writeViaGuessedSafDocument(context, treeUri, relativePath, file, bytes)
+        ) {
+            return
+        }
+        unlinkMappedDest(file)
+        file.parentFile?.mkdirs()
+        writer(file, bytes)
+    }
+
+    private fun unlinkMappedDest(file: File) {
+        runCatching { file.delete() }
+        runCatching {
+            val os = Class.forName("android.system.Os")
+            os.getMethod("remove", String::class.java).invoke(null, file.absolutePath)
+        }
+    }
+
+    private fun clearMappedDestGhost(
+        file: File,
+        context: Context?,
+        treeUri: Uri?,
+        relativePath: String
+    ) {
+        unlinkMappedDest(file)
+        if (context == null) return
+        runCatching {
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(file.absolutePath),
+                null,
+                null
+            )
+        }
+        val path = file.absolutePath
+        runCatching {
+            context.contentResolver.delete(
+                MediaStore.Files.getContentUri("external"),
+                "${MediaStore.MediaColumns.DATA}=?",
+                arrayOf(path)
+            )
+        }
+        if (treeUri == null) return
+        val n = relativePath.replace('\\', '/').trim('/').ifEmpty { file.name }
+        runCatching {
+            DocumentsContract.deleteDocument(
+                context.contentResolver,
+                SafTreeLister.documentUri(treeUri, NotesTreeBuilder.folderDocumentId(treeUri, n))
+            )
+        }
+    }
+
+    private fun writeViaGuessedSafDocument(
+        context: Context,
+        treeUri: Uri,
+        relativePath: String,
+        file: File,
+        bytes: ByteArray
+    ): Boolean {
+        val n = relativePath.replace('\\', '/').trim('/').ifEmpty { file.name }
+        val docUri = SafTreeLister.documentUri(
+            treeUri,
+            NotesTreeBuilder.folderDocumentId(treeUri, n)
+        )
+        if (writeSafUri(context, docUri, bytes)) return true
+        runCatching {
+            DocumentsContract.deleteDocument(context.contentResolver, docUri)
+        }
+        val parent = n.substringBeforeLast('/', missingDelimiterValue = "")
+        val name = n.substringAfterLast('/')
+        val parentId = NotesTreeBuilder.folderDocumentId(treeUri, parent)
+        val parentUri = SafTreeLister.documentUri(treeUri, parentId)
+        val created = runCatching {
+            DocumentsContract.createDocument(
+                context.contentResolver,
+                parentUri,
+                mimeForMappedName(name),
+                name
+            )
+        }.getOrNull()
+        val target = created ?: docUri
+        return writeSafUri(context, target, bytes)
+    }
+
+    private fun writeSafUri(context: Context, uri: Uri, bytes: ByteArray): Boolean =
+        runCatching {
+            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: return false
+            true
+        }.getOrDefault(false)
+
+    private fun mimeForMappedName(name: String): String = when {
+        name.endsWith(".html", true) || name.endsWith(".htm", true) -> "text/html"
+        name.endsWith(".md", true) -> "text/markdown"
+        name.endsWith(".txt", true) -> "text/plain"
+        else -> "application/octet-stream"
     }
 
     fun isAccessDenied(error: Throwable): Boolean {

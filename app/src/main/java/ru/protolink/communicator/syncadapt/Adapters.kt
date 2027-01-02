@@ -659,17 +659,38 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
         val primary = SafPrimaryPath.tryResolve(tree, n)
         if (primary != null) {
             try {
-                SafPrimaryPath.writeBytesOverwrite(primary, bytes)
+                SafPrimaryPath.writeBytesOverwrite(
+                    primary, bytes, context, tree, n
+                )
             } catch (e: Exception) {
+                if (SafPrimaryPath.isAlreadyExists(e) &&
+                    !SafPrimaryPath.mappedDestUnreadableLock(primary)
+                ) {
+                    SafPrimaryPath.writeBytesOverwrite(
+                        primary, bytes, context, tree, n
+                    )
+                    SafPrimaryPath.flushListing(
+                        context, tree, parent, waitMs = SafPrimaryPath.FLUSH_WAIT_NESTED_MS
+                    )
+                    return
+                }
                 if (!SafPrimaryPath.isAccessDenied(e)) throw e
                 if (SafPrimaryPath.mappedDestUnreadableLock(primary)) throw e
                 if (!SafPrimaryPath.mappedDestPresent(primary)) {
                     // Media-absent dest: rematerialize create; leftover EACCES is not lock.
                     try {
-                        SafPrimaryPath.writeBytesOverwrite(primary, bytes)
+                        SafPrimaryPath.writeBytesOverwrite(
+                            primary, bytes, context, tree, n
+                        )
                     } catch (missingWrite: Exception) {
-                        if (!SafPrimaryPath.isAccessDenied(missingWrite)) throw missingWrite
-                        throw java.io.FileNotFoundException("Missing $relativePath")
+                        if (SafPrimaryPath.isAlreadyExists(missingWrite)) {
+                            SafPrimaryPath.writeBytesOverwrite(
+                                primary, bytes, context, tree, n
+                            )
+                        } else {
+                            if (!SafPrimaryPath.isAccessDenied(missingWrite)) throw missingWrite
+                            throw java.io.FileNotFoundException("Missing $relativePath")
+                        }
                     }
                     SafPrimaryPath.flushListing(
                         context, tree, parent, waitMs = SafPrimaryPath.FLUSH_WAIT_NESTED_MS
@@ -678,7 +699,9 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
                 }
                 // File.delete rematerialize can leave a MediaProvider-denied dest listed.
                 delete(rootPath, relativePath, false)
-                SafPrimaryPath.writeBytesOverwrite(primary, bytes)
+                SafPrimaryPath.writeBytesOverwrite(
+                    primary, bytes, context, tree, n
+                )
             }
             SafPrimaryPath.flushListing(
                 context, tree, parent, waitMs = SafPrimaryPath.FLUSH_WAIT_NESTED_MS

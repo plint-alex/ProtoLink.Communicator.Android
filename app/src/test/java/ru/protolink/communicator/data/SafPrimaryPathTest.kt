@@ -130,6 +130,52 @@ class SafPrimaryPathTest {
     }
 
     @Test
+    fun isAlreadyExists_eexistAndFileExists() {
+        assertThat(
+            SafPrimaryPath.isAlreadyExists(
+                java.io.FileNotFoundException("open failed: EEXIST (File exists)")
+            )
+        ).isTrue()
+        assertThat(SafPrimaryPath.isAlreadyExists(java.io.IOException("disk full"))).isFalse()
+    }
+
+    @Test
+    fun writeBytesOverwrite_eexistWhenDestGone_landsBytesOnRecoveryCreate() {
+        // AT-SLK1-5: first MediaProvider EEXIST after FUSE-first rm must not leak.
+        val file = java.io.File(tmp.root, "slk1-miss-path-test.bin")
+        var writes = 0
+        SafPrimaryPath.writeBytesOverwrite(file, "cloud-180-bytes!!".toByteArray()) { dest, bytes ->
+            writes++
+            if (writes == 1) {
+                throw java.io.FileNotFoundException(
+                    "${dest.absolutePath}: open failed: EEXIST (File exists)"
+                )
+            }
+            dest.writeBytes(bytes)
+        }
+        assertThat(file.readText()).isEqualTo("cloud-180-bytes!!")
+        assertThat(writes).isAtLeast(2)
+    }
+
+    @Test
+    fun writeBytesOverwrite_secondEexistOnRecoveryCreate_stillLandsBytes() {
+        // Live 1.2.96: recovery create after first EEXIST can throw EEXIST again.
+        val file = java.io.File(tmp.root, "slk1-miss-path-test.bin")
+        var writes = 0
+        SafPrimaryPath.writeBytesOverwrite(file, "cloud-180-bytes!!".toByteArray()) { dest, bytes ->
+            writes++
+            if (writes <= 2) {
+                throw java.io.FileNotFoundException(
+                    "${dest.absolutePath}: open failed: EEXIST (File exists)"
+                )
+            }
+            dest.writeBytes(bytes)
+        }
+        assertThat(file.readText()).isEqualTo("cloud-180-bytes!!")
+        assertThat(writes).isAtLeast(3)
+    }
+
+    @Test
     fun flushListing_nonPrimary_isNoOp() {
         val tree = Uri.parse("content://com.android.externalstorage.documents/tree/ABCD-EFGH%3ANotes")
         SafPrimaryPath.flushListing(RuntimeEnvironment.getApplication(), tree)
