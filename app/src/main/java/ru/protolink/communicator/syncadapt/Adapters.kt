@@ -499,6 +499,17 @@ class SafLocalFileSystem(private val context: Context) : LocalFileSystem {
     }
 
     override fun listImmediate(rootPath: String, relativePath: String): List<FsEntry> {
+        return try {
+            listImmediateOrThrow(rootPath, relativePath)
+        } catch (e: Exception) {
+            // NFR-SYNC-1: missing path soft-fails empty kids. EACCES stays SLK1 lock class.
+            if (!SyncMissingLocalPath.isMissing(e)) throw e
+            android.util.Log.w("ProtoLinkNotes", "listImmediate soft-fail $relativePath: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun listImmediateOrThrow(rootPath: String, relativePath: String): List<FsEntry> {
         val tree = treeUri(rootPath)
         val parentNorm = relativePath.replace('\\', '/').trim('/')
         // Single-dir list: short root-style wait only at mapped root; nested = fire-and-forget.

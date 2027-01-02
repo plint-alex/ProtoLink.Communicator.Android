@@ -70,6 +70,7 @@ import ru.protolink.communicator.util.CloudInteractiveListing
 import ru.protolink.communicator.util.CloudLookFilter
 import ru.protolink.communicator.util.FolderLookMode
 import ru.protolink.communicator.util.FolderTreeRowPatch
+import ru.protolink.communicator.util.MappedSafUiListing
 import ru.protolink.communicator.util.FolderTreeStatusCadence
 import ru.protolink.communicator.util.CloudListingStatus
 import ru.protolink.communicator.util.CloudMainParent
@@ -598,6 +599,7 @@ class MainViewModel @Inject constructor(
     /** RSC1: cached content kind for Folders-tree leading glyph. */
     private val folderTreeContentKind =
         mutableMapOf<String, CloudInteractiveListing.FolderContentKind>()
+    private val folderTreeContentKindInFlight = ConcurrentHashMap.newKeySet<String>()
     private val folderTreeExpanded = mutableSetOf<String>()
     private val folderTreeLoaded = mutableSetOf<String>()
     private val folderTreeLoading = mutableSetOf<String>()
@@ -1530,7 +1532,7 @@ class MainViewModel @Inject constructor(
      * CML1: when listed folder is under a mapping, union Api/Soft Ready kids with local
      * SAF/File children (match by leaf name). Unmapped → unchanged (E8).
      */
-    private fun applyMappedLocalUnion(folderId: String, cloudRows: List<CloudItem>): List<CloudItem> {
+    private suspend fun applyMappedLocalUnion(folderId: String, cloudRows: List<CloudItem>): List<CloudItem> {
         if (CloudVirtualNodes.isVirtual(folderId)) return cloudRows
         val breadcrumb = _state.value.breadcrumb
         val mappings = mappingStore.load()
@@ -1561,19 +1563,7 @@ class MainViewModel @Inject constructor(
             }
         }
 
-        val localKids = runCatching {
-            localFs.listImmediate(mirror.rootUri, mirror.relativePath)
-                .map {
-                    CloudInteractiveListing.LocalDiskChild(
-                        leafName = it.relativePath.substringAfterLast('/').ifBlank {
-                            it.relativePath
-                        },
-                        isFolder = it.isFolder,
-                        lastWriteEpochMs = 0L
-                    )
-                }
-                .filter { it.leafName.isNotBlank() }
-        }.getOrDefault(emptyList())
+        val localKids = listMappedLocalDiskChildren(mirror.rootUri, mirror.relativePath)
 
         val inventoryRows = fillMappedCloudInventoryRows(folderId, cloudRows)
         if (localKids.isEmpty() && inventoryRows.isEmpty()) return inventoryRows
@@ -1801,7 +1791,7 @@ class MainViewModel @Inject constructor(
      * when present (#comm-win-sick-connection); else Soft Ready / clear hub chrome so mapped
      * browse never lasts hub siblings as kids while GetEntities is in flight.
      */
-    private fun beginFolderListingLoad(folderId: String) {
+    private suspend fun beginFolderListingLoad(folderId: String) {
         if (CloudVirtualNodes.isVirtual(folderId)) {
             _state.update { it.copy(cloudItems = emptyList()) }
             return
@@ -2071,7 +2061,7 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    private fun applyCloudListingItems(items: List<CloudItem>, statusAfterLoad: String?) {
+    private suspend fun applyCloudListingItems(items: List<CloudItem>, statusAfterLoad: String?) {
         _state.update { cur ->
             val proposed = CloudListingStatus.afterReload(statusAfterLoad)
             val status = ForceStatusGuard.statusOrNull(
@@ -2300,7 +2290,7 @@ class MainViewModel @Inject constructor(
      * LDS1 AT-LDS1-2: open LastOpen from listing-cache without awaiting CloudRoot resolve.
      * Does not crown LastOpen as canonical My Cloud (Win CTS1 / AT-MAP-2).
      */
-    private fun tryOpenLastOpenFromListingDisk(): Boolean {
+    private suspend fun tryOpenLastOpenFromListingDisk(): Boolean {
         val lastOpen = settingsStore.load().lastOpenCloudEntityId?.trim().orEmpty()
         if (lastOpen.isBlank() || CloudVirtualNodes.isVirtual(lastOpen)) return false
         val cached = cloudListingDiskCache.tryLoad(lastOpen)
@@ -3294,7 +3284,7 @@ class MainViewModel @Inject constructor(
      * FSC1 Soft Ready Soft Only: pin My Cloud Soft Ready from SyncMappings when nested LastOpen
      * would leave Folders tree empty — lasting Mapped/Local tint before Ensure* (AT-FSC1-2/4).
      */
-    private fun tryPaintFolderTreeAsap() {
+    private suspend fun tryPaintFolderTreeAsap() {
         val listed = currentFolderId
         if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) return
         ensureFolderTreeChromeForSeed()
@@ -3342,7 +3332,7 @@ class MainViewModel @Inject constructor(
      * Soft Only remint2: when Notes-first ASAP already painted, still Soft Ready Soft Only merge
      * SyncMapping + Local browse so lasting Y+G / Folder · a11y paint before Ensure*.
      */
-    private fun softReadyMergeMappedRootsIntoExistingTree(
+    private suspend fun softReadyMergeMappedRootsIntoExistingTree(
         root: String,
         maps: List<ru.protolink.communicator.data.CloudSyncMappingDto>
     ) {
@@ -3375,7 +3365,7 @@ class MainViewModel @Inject constructor(
      * tree cache (no visual expand, no Loaded) so expand honesty + lasting colors settle
      * without click.
      */
-    private fun softReadyStampMappedRootsUnderMapKids(seed: List<CloudFolderTree.Node>) {
+    private suspend fun softReadyStampMappedRootsUnderMapKids(seed: List<CloudFolderTree.Node>) {
         if (seed.isEmpty()) return
         val queue = ArrayDeque<String>()
         val enqueued = linkedSetOf<String>()
@@ -3440,7 +3430,7 @@ class MainViewModel @Inject constructor(
      * FPI1: Notes-only ASAP must still merge cloud folder kids when listing has them.
      * CTV1: stamp CML1 presence from listing rows.
      */
-    private fun seedFolderTreeFromSoftReadyItems(listedFolderId: String, items: List<CloudItem>) {
+    private suspend fun seedFolderTreeFromSoftReadyItems(listedFolderId: String, items: List<CloudItem>) {
         ensureFolderTreeChromeForSeed()
         val root = folderTreeRootId ?: return
         var fromItems = if (listedFolderId.equals(root, ignoreCase = true)) {
@@ -3997,7 +3987,7 @@ class MainViewModel @Inject constructor(
      * LDS1: when the local store already has the folder, settle listing from that store
      * and fill live in background. Returns true when click/nav must not await GetEntities.
      */
-    private fun tryCompleteStoreFirstNav(
+    private suspend fun tryCompleteStoreFirstNav(
         folderId: String,
         loadGen: Int,
         statusAfterLoad: String?
@@ -4019,7 +4009,7 @@ class MainViewModel @Inject constructor(
     }
 
     /** LDS1: UI observes Sync store writes and paints without awaiting GetEntities. */
-    private fun paintListedFolderFromStore() {
+    private suspend fun paintListedFolderFromStore() {
         val folderId = currentFolderId ?: return
         if (CloudVirtualNodes.isVirtual(folderId)) return
         beginFolderListingLoad(folderId)
@@ -4098,7 +4088,7 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    private fun listingItemsFromLocalStore(
+    private suspend fun listingItemsFromLocalStore(
         folderId: String,
         listingPresent: Boolean
     ): List<CloudItem> {
@@ -4158,21 +4148,26 @@ class MainViewModel @Inject constructor(
         return FolderTreeLocalStore.folderKidsFromListing(rows)
     }
 
+    /** FTI1 / NFR-SYNC-1: mapped SAF listing off Main; missing path returns empty kids. */
+    private suspend fun listMappedLocalDiskChildren(
+        rootUri: String,
+        relativePath: String
+    ): List<CloudInteractiveListing.LocalDiskChild> =
+        MappedSafUiListing.listImmediateSoft(localFs, rootUri, relativePath)
+            .map {
+                CloudInteractiveListing.LocalDiskChild(
+                    leafName = it.relativePath.substringAfterLast('/').ifBlank { it.relativePath },
+                    isFolder = it.isFolder,
+                    lastWriteEpochMs = 0L
+                )
+            }
+            .filter { it.leafName.isNotBlank() }
+
     /** NFR-SYNC-1: missing SAF path soft-fails empty kids and continues. */
-    private fun mappedSafFolderStoreKids(parentId: String): List<FolderTreeLocalStore.StoreKid>? {
+    private suspend fun mappedSafFolderStoreKids(parentId: String): List<FolderTreeLocalStore.StoreKid>? {
         if (!isFolderTreeParentUnderMap(parentId)) return null
         val mirror = resolveTreeFolderMirror(parentId) ?: return emptyList()
-        val localKids = runCatching {
-            localFs.listImmediate(mirror.rootUri, mirror.relativePath)
-                .map {
-                    CloudInteractiveListing.LocalDiskChild(
-                        leafName = it.relativePath.substringAfterLast('/').ifBlank { it.relativePath },
-                        isFolder = it.isFolder,
-                        lastWriteEpochMs = 0L
-                    )
-                }
-                .filter { it.leafName.isNotBlank() }
-        }.getOrDefault(emptyList())
+        val localKids = listMappedLocalDiskChildren(mirror.rootUri, mirror.relativePath)
         val union = CloudInteractiveListing.mergeMappedLocalFolderTreeKids(
             cloudFolderKids = emptyList(),
             localChildren = localKids,
@@ -4185,7 +4180,7 @@ class MainViewModel @Inject constructor(
      * LDS1: stamp folder kids from listing-cache + sync metadata + SAF.
      * Returns true when the store knows this parent (including known-empty).
      */
-    private fun tryApplyFolderTreeChildrenFromLocalStore(
+    private suspend fun tryApplyFolderTreeChildrenFromLocalStore(
         parentId: String,
         priorKids: List<CloudFolderTree.Node>?
     ): Boolean {
@@ -4530,7 +4525,7 @@ class MainViewModel @Inject constructor(
      * Unmapped Api kids → CloudOnly tree chrome (FPI1). Missing path / SAF soft-fails empty local (NFR-SYNC-1).
      * UAM1: stamp parent file-debt from LocalOnly files vs [cloudLeafNames].
      */
-    private fun applyMappedLocalUnionToFolderTreeKids(
+    private suspend fun applyMappedLocalUnionToFolderTreeKids(
         parentId: String,
         cloudKids: List<CloudFolderTree.Node>,
         cloudLeafNames: List<String>? = null
@@ -4546,19 +4541,7 @@ class MainViewModel @Inject constructor(
             return cloudKids
         }
 
-        val localKids = runCatching {
-            localFs.listImmediate(mirror.rootUri, mirror.relativePath)
-                .map {
-                    CloudInteractiveListing.LocalDiskChild(
-                        leafName = it.relativePath.substringAfterLast('/').ifBlank {
-                            it.relativePath
-                        },
-                        isFolder = it.isFolder,
-                        lastWriteEpochMs = 0L
-                    )
-                }
-                .filter { it.leafName.isNotBlank() }
-        }.getOrDefault(emptyList())
+        val localKids = listMappedLocalDiskChildren(mirror.rootUri, mirror.relativePath)
 
         stampFolderTreeFileDebt(
             parentId,
@@ -4617,21 +4600,9 @@ class MainViewModel @Inject constructor(
     }
 
     /** CTV1: expand a provisional local-only tree folder — nested local folders only. */
-    private fun buildMappedLocalOnlyFolderTreeKids(parentId: String): List<CloudFolderTree.Node> {
+    private suspend fun buildMappedLocalOnlyFolderTreeKids(parentId: String): List<CloudFolderTree.Node> {
         val mirror = resolveTreeFolderMirror(parentId) ?: return emptyList()
-        val localKids = runCatching {
-            localFs.listImmediate(mirror.rootUri, mirror.relativePath)
-                .map {
-                    CloudInteractiveListing.LocalDiskChild(
-                        leafName = it.relativePath.substringAfterLast('/').ifBlank {
-                            it.relativePath
-                        },
-                        isFolder = it.isFolder,
-                        lastWriteEpochMs = 0L
-                    )
-                }
-                .filter { it.leafName.isNotBlank() }
-        }.getOrDefault(emptyList())
+        val localKids = listMappedLocalDiskChildren(mirror.rootUri, mirror.relativePath)
         // UAM1: provisional LocalOnly tree has no cloud kids — any local file is file-debt.
         stampFolderTreeFileDebt(parentId, localKids, emptyList())
         val mapRelPrefix = mirror.relativePath.replace('\\', '/').trim('/')
@@ -4663,7 +4634,7 @@ class MainViewModel @Inject constructor(
     }
 
     /** QSL1/FPI1: expand unmapped Notes SAF tree — nested folders stamp Local chrome. */
-    private fun buildQuickStoreLocalOnlyFolderTreeKids(parentId: String): List<CloudFolderTree.Node> {
+    private suspend fun buildQuickStoreLocalOnlyFolderTreeKids(parentId: String): List<CloudFolderTree.Node> {
         val ref = localOnlyBrowseById[parentId] ?: return emptyList()
         val kids = listLocalOnlyChildren(ref.treeUri, ref.documentId, rootUri = ref.treeUri)
         val result = ArrayList<CloudFolderTree.Node>()
@@ -4930,6 +4901,7 @@ class MainViewModel @Inject constructor(
         folderTreeMirror.clear()
         folderTreeLocalRelPath.clear()
         folderTreeContentKind.clear()
+        folderTreeContentKindInFlight.clear()
         folderTreeExpanded.clear()
         folderTreeLoaded.clear()
         folderTreeLoading.clear()
@@ -4949,14 +4921,25 @@ class MainViewModel @Inject constructor(
             ?.value
             ?.let { return it }
 
-        val kind = try {
-            detectFolderTreeContentKind(folderId)
-        } catch (e: Exception) {
-            Log.w("ProtoLinkCloud", "RSC1 content soft-fail for $folderId: ${e.message}")
-            CloudInteractiveListing.FolderContentKind.Plain
+        // FTI1: do not list SAF on Main during rebuild; slightly stale Plain until IO detect.
+        prefetchFolderTreeContentKind(folderId)
+        return CloudInteractiveListing.FolderContentKind.Plain
+    }
+
+    private fun prefetchFolderTreeContentKind(folderId: String) {
+        val key = folderId.lowercase()
+        if (!folderTreeContentKindInFlight.add(key)) return
+        viewModelScope.launch {
+            val kind = try {
+                withContext(Dispatchers.IO) { detectFolderTreeContentKind(folderId) }
+            } catch (e: Exception) {
+                Log.w("ProtoLinkCloud", "RSC1 content soft-fail for $folderId: ${e.message}")
+                CloudInteractiveListing.FolderContentKind.Plain
+            }
+            folderTreeContentKind[folderId] = kind
+            folderTreeContentKindInFlight.remove(key)
+            rebuildFolderTreeRows()
         }
-        folderTreeContentKind[folderId] = kind
-        return kind
     }
 
     private fun detectFolderTreeContentKind(folderId: String): CloudInteractiveListing.FolderContentKind {
@@ -10699,83 +10682,84 @@ class MainViewModel @Inject constructor(
             return
         }
         if (runCatching { Uri.parse(norm) }.getOrNull() == null) return
-        val name = MapLocalFolderStrings.suggestedFolderNameFromUri(norm)
-        val rootId = QuickStoreLocalRootIds.rootId(norm)
-        localOnlyBrowseById[rootId] = LocalOnlyBrowseRef(norm, null)
-        val hubId = cloudRootId?.takeIf { it.isNotBlank() } ?: QuickStoreLocalRootIds.BROWSE_HUB_ID
-        val hubName = when {
-            !cloudRootId.isNullOrBlank() && hubId.equals(cloudRootId, ignoreCase = true) ->
-                folderTreeNames.entries.firstOrNull { it.key.equals(hubId, ignoreCase = true) }?.value
-                    ?: "My Cloud"
-            else -> "Quick store"
-        }
-        folderTreeNames[hubId] = hubName
-        val crumbs = listOf(hubId to hubName, rootId to name)
-        val items = listLocalOnlyChildren(norm, parentDocumentId = null, rootUri = norm)
-        _state.update {
-            it.copy(
-                breadcrumb = crumbs,
-                cloudItems = items,
-                cloudOpenFile = null,
-                status = MapLocalFolderStrings.addLocalOnlyStatus(uiLang(), name),
-                preferCloudTabNonce = it.preferCloudTabNonce + 1
-            )
-        }
-        // QSR1: seed Folders tree from browse hub so all configured Notes roots paint as siblings.
-        ensureFolderTreeChromeForSeed()
-        val hubKids = buildConfiguredLocalRootItems()
-            .map { CloudFolderTree.Node(it.id, it.name) }
-        if (hubKids.isNotEmpty()) {
-            folderTreeChildren[hubId] = hubKids
-            folderTreeLoaded.add(hubId)
-            folderTreeExpanded.add(hubId)
-            for (n in hubKids) {
-                folderTreeNames[n.id] = n.name
-                // QSE1: do not auto-expand stacked Notes roots.
+        viewModelScope.launch {
+            val name = MapLocalFolderStrings.suggestedFolderNameFromUri(norm)
+            val rootId = QuickStoreLocalRootIds.rootId(norm)
+            localOnlyBrowseById[rootId] = LocalOnlyBrowseRef(norm, null)
+            val hubId = cloudRootId?.takeIf { it.isNotBlank() } ?: QuickStoreLocalRootIds.BROWSE_HUB_ID
+            val hubName = when {
+                !cloudRootId.isNullOrBlank() && hubId.equals(cloudRootId, ignoreCase = true) ->
+                    folderTreeNames.entries.firstOrNull { it.key.equals(hubId, ignoreCase = true) }?.value
+                        ?: "My Cloud"
+                else -> "Quick store"
             }
-            rebuildFolderTreeRows()
+            folderTreeNames[hubId] = hubName
+            val crumbs = listOf(hubId to hubName, rootId to name)
+            val items = listLocalOnlyChildren(norm, parentDocumentId = null, rootUri = norm)
+            _state.update {
+                it.copy(
+                    breadcrumb = crumbs,
+                    cloudItems = items,
+                    cloudOpenFile = null,
+                    status = MapLocalFolderStrings.addLocalOnlyStatus(uiLang(), name),
+                    preferCloudTabNonce = it.preferCloudTabNonce + 1
+                )
+            }
+            // QSR1: seed Folders tree from browse hub so all configured Notes roots paint as siblings.
+            ensureFolderTreeChromeForSeed()
+            val hubKids = buildConfiguredLocalRootItems()
+                .map { CloudFolderTree.Node(it.id, it.name) }
+            if (hubKids.isNotEmpty()) {
+                folderTreeChildren[hubId] = hubKids
+                folderTreeLoaded.add(hubId)
+                folderTreeExpanded.add(hubId)
+                for (n in hubKids) {
+                    folderTreeNames[n.id] = n.name
+                    // QSE1: do not auto-expand stacked Notes roots.
+                }
+                rebuildFolderTreeRows()
+            }
+            refreshQuickStoreNotesPane()
         }
-        refreshQuickStoreNotesPane()
     }
 
     fun openLocalOnlyBrowse(folderId: String, name: String) {
         val ref = localOnlyBrowseById[folderId] ?: return
-        val items = listLocalOnlyChildren(ref.treeUri, ref.documentId, rootUri = ref.treeUri)
-        val leafName = name.ifBlank {
-            MapLocalFolderStrings.suggestedFolderNameFromUri(ref.treeUri)
-        }
-        _state.update { st ->
-            val crumbs = st.breadcrumb.toMutableList()
-            if (crumbs.none { it.first.equals(folderId, ignoreCase = true) }) {
-                crumbs.add(folderId to leafName)
-            } else {
-                // Truncate to this folder when navigating within local-only trail.
-                val idx = crumbs.indexOfFirst { it.first.equals(folderId, ignoreCase = true) }
-                if (idx >= 0) {
-                    while (crumbs.size > idx + 1) crumbs.removeAt(crumbs.lastIndex)
-                }
+        viewModelScope.launch {
+            val items = listLocalOnlyChildren(ref.treeUri, ref.documentId, rootUri = ref.treeUri)
+            val leafName = name.ifBlank {
+                MapLocalFolderStrings.suggestedFolderNameFromUri(ref.treeUri)
             }
-            st.copy(
-                breadcrumb = crumbs,
-                cloudItems = items,
-                cloudOpenFile = null,
-                status = "Ready"
-            )
+            _state.update { st ->
+                val crumbs = st.breadcrumb.toMutableList()
+                if (crumbs.none { it.first.equals(folderId, ignoreCase = true) }) {
+                    crumbs.add(folderId to leafName)
+                } else {
+                    // Truncate to this folder when navigating within local-only trail.
+                    val idx = crumbs.indexOfFirst { it.first.equals(folderId, ignoreCase = true) }
+                    if (idx >= 0) {
+                        while (crumbs.size > idx + 1) crumbs.removeAt(crumbs.lastIndex)
+                    }
+                }
+                st.copy(
+                    breadcrumb = crumbs,
+                    cloudItems = items,
+                    cloudOpenFile = null,
+                    status = "Ready"
+                )
+            }
+            refreshQuickStoreNotesPane()
         }
-        refreshQuickStoreNotesPane()
     }
 
-    private fun listLocalOnlyChildren(
+    private suspend fun listLocalOnlyChildren(
         treeUriStr: String,
         parentDocumentId: String?,
         rootUri: String
     ): List<CloudItem> {
         val treeUri = runCatching { Uri.parse(treeUriStr) }.getOrNull() ?: return emptyList()
-        val entries = try {
+        val entries = MappedSafUiListing.listChildrenSoft {
             SafTreeLister.listChildren(appContext, treeUri, parentDocumentId)
-        } catch (e: Exception) {
-            Log.w("ProtoLinkCloud", "QSL1 listLocalOnly soft-fail: ${e.message}")
-            emptyList()
         }
         return entries.map { entry ->
             val id = QuickStoreLocalRootIds.childId(rootUri, entry.documentId)

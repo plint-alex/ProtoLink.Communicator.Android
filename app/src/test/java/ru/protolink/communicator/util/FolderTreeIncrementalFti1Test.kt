@@ -102,6 +102,44 @@ class FolderTreeIncrementalFti1Test {
         assertThat(pane).contains("state.cloudFolderTree.none")
     }
 
+    @Test
+    fun mappedSafListing_fti1_runsOffMainAndSoftFailsMissingPath() {
+        val vm = readRepoFile("ui", "MainViewModel.kt")
+        val listing = readRepoFile("util", "MappedSafUiListing.kt")
+        assertThat(listing).contains("Dispatchers.IO")
+        assertThat(listing).contains("SyncMissingLocalPath.isMissing")
+        assertThat(listing).contains("throw e")
+        for (name in listOf(
+            "applyMappedLocalUnion",
+            "mappedSafFolderStoreKids",
+            "applyMappedLocalUnionToFolderTreeKids",
+            "buildMappedLocalOnlyFolderTreeKids",
+            "listLocalOnlyChildren"
+        )) {
+            val body = extractFun(vm, name)
+            assertThat(body.contains("MappedSafUiListing") || body.contains("listMappedLocalDiskChildren")).isTrue()
+            assertThat(body).doesNotContain("localFs.listImmediate")
+            if (name == "listLocalOnlyChildren") {
+                assertThat(body).contains("MappedSafUiListing.listChildrenSoft")
+            } else {
+                assertThat(body).doesNotContain("SafTreeLister.listChildren")
+            }
+        }
+        val diskKids = extractFun(vm, "listMappedLocalDiskChildren")
+        assertThat(diskKids).contains("MappedSafUiListing.listImmediateSoft")
+        val resolveKind = extractFun(vm, "resolveFolderTreeContentKind")
+        assertThat(resolveKind).contains("prefetchFolderTreeContentKind")
+        assertThat(resolveKind).doesNotContain("detectFolderTreeContentKind")
+        val prefetchKind = extractFun(vm, "prefetchFolderTreeContentKind")
+        assertThat(prefetchKind).contains("Dispatchers.IO")
+        assertThat(vm).doesNotContain("runBlocking")
+
+        val adapters = readRepoFile("syncadapt", "Adapters.kt")
+        val listImmediate = extractFun(adapters, "listImmediate")
+        assertThat(listImmediate).contains("SyncMissingLocalPath.isMissing")
+        assertThat(listImmediate).contains("throw e")
+    }
+
     private fun readRepoFile(vararg parts: String): String {
         val rel = parts.joinToString(File.separator)
         val candidates = listOf(
