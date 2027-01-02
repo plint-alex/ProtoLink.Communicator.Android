@@ -1582,7 +1582,7 @@ fun CloudScreen(
                             ) {
                                 Box(
                                     Modifier
-                                        .size(22.dp)
+                                        .size(40.dp)
                                         .clickable(
                                             enabled = row.canExpand || row.isLoading || row.isExpanded
                                         ) { vm.toggleFolderTreeExpand(row.id) },

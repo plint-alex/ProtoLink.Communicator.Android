@@ -99,4 +99,42 @@ object FolderTreeExpandCollapseRefreshLocalFxc1 {
         isMappingRoot: Boolean,
         parentRelativePath: String
     ): Boolean = isMappingRoot || parentRelativePath.isNotBlank()
+
+    /** AT-FXC1-2: a listed real folder must not LastOpen / CloudRoot yank on listing-size change. */
+    fun shouldSkipQuickStoreNavYank(currentFolderId: String?, currentIsVirtual: Boolean): Boolean =
+        !currentFolderId.isNullOrBlank() && !currentIsVirtual
+
+    fun mappingOwnsProvisionalLocalOnly(
+        folderId: String,
+        storedLocalOnlyIds: Iterable<String>
+    ): Boolean {
+        if (folderId.isBlank()) return false
+        return storedLocalOnlyIds.any { it.equals(folderId, ignoreCase = true) }
+    }
+
+    /**
+     * LocalOnly / nested Refresh must not list sibling mapped roots such as ProtoLinkNotes.
+     * My Cloud listing keeps those mapped roots.
+     */
+    fun dropSiblingMappedRootKids(
+        currentFolderId: String,
+        listingIds: Iterable<String>,
+        mappedRootIds: Iterable<String>,
+        myCloudRootId: String?
+    ): List<String> {
+        if (currentFolderId.isBlank()) return listingIds.toList()
+        if (!myCloudRootId.isNullOrBlank() &&
+            currentFolderId.equals(myCloudRootId, ignoreCase = true)
+        ) {
+            return listingIds.toList()
+        }
+        val roots = mappedRootIds
+            .map { it.replace("-", "").lowercase() }
+            .filter { it.isNotEmpty() }
+            .toHashSet()
+        return listingIds.filter { id ->
+            val key = id.replace("-", "").lowercase()
+            key !in roots || id.equals(currentFolderId, ignoreCase = true)
+        }
+    }
 }

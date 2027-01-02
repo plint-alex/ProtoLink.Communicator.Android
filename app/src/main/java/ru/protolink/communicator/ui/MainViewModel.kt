@@ -645,6 +645,7 @@ class MainViewModel @Inject constructor(
     /** User-parented CloudRoot ids from last ensure pass (multi-root guard). */
     private val knownCloudRootIds = linkedSetOf<String>()
     private var currentFolderId: String? = null
+    @Volatile private var fxc1RefreshPaintActive = false
     private data class LocalOnlyBrowseRef(val treeUri: String, val documentId: String?)
     private val localOnlyBrowseById = mutableMapOf<String, LocalOnlyBrowseRef>()
 
@@ -2018,13 +2019,20 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             // LDS1 AT-LDS1-2: cold QS paints LastOpen listing-cache before CloudRoot GetEntities.
             // Only when no real folder is listed yet — later size changes must not yank nav back.
-            if (currentFolderId.isNullOrBlank() ||
-                CloudVirtualNodes.isVirtual(currentFolderId.orEmpty())
+            // FXC1: Refresh listing-size change must not yank LastOpen or CloudRoot resolve.
+            if (!FolderTreeExpandCollapseRefreshLocalFxc1.shouldSkipQuickStoreNavYank(
+                    currentFolderId,
+                    CloudVirtualNodes.isVirtual(currentFolderId.orEmpty())
+                )
             ) {
-                tryOpenLastOpenFromListingDisk()
-            }
-            if (cloudRootId.isNullOrBlank()) {
-                runCatching { ensureCloudRoot() }
+                if (currentFolderId.isNullOrBlank() ||
+                    CloudVirtualNodes.isVirtual(currentFolderId.orEmpty())
+                ) {
+                    tryOpenLastOpenFromListingDisk()
+                }
+                if (cloudRootId.isNullOrBlank()) {
+                    runCatching { ensureCloudRoot() }
+                }
             }
             var listed = currentFolderId
             if (listed.isNullOrBlank() || CloudVirtualNodes.isVirtual(listed)) {
@@ -2399,6 +2407,7 @@ class MainViewModel @Inject constructor(
         val loadGen = listingLoadGeneration.incrementAndGet()
         // Supersede any in-flight values hydrate so Refresh cannot stack IncludeValues Take.
         listingHydrateGeneration.incrementAndGet()
+        fxc1RefreshPaintActive = false
         currentFolderId = folderId
         clearCloudFileOpen()
         // FVS1: list/open → expand ancestors so Folders tree can select the same folder (AT-FVS1-1/2).
@@ -3030,10 +3039,19 @@ class MainViewModel @Inject constructor(
             ?: _state.value.breadcrumb.lastOrNull()?.first
             ?: return
         if (folderId.isBlank() || CloudVirtualNodes.isVirtual(folderId)) return
+        currentFolderId = folderId
+        fxc1RefreshPaintActive = true
         try {
             val listing = buildFxc1StoredListing(folderId)
             val painted = listing.toMutableList()
             appendUnmappedLocalRootItems(folderId, painted)
+            val keepIds = FolderTreeExpandCollapseRefreshLocalFxc1.dropSiblingMappedRootKids(
+                currentFolderId = folderId,
+                listingIds = painted.map { it.id },
+                mappedRootIds = mappingStore.load().map { it.cloudFolderId },
+                myCloudRootId = cloudRootId
+            ).map { it.lowercase() }.toHashSet()
+            painted.removeAll { it.id.lowercase() !in keepIds }
             _state.update { cur ->
                 val proposed = CloudListingStatus.afterReload(null)
                 val status = ForceStatusGuard.statusOrNull(
@@ -4461,8 +4479,8 @@ class MainViewModel @Inject constructor(
     private fun folderTreeMetaFolderKids(parentId: String): List<FolderTreeLocalStore.StoreKid> {
         val rows = ArrayList<Triple<String, String, Boolean>>()
         val parentRel = resolveFxc1ParentRelativePath(parentId)
-        val parentProvisional = CloudInteractiveListing.isProvisionalLocalId(parentId)
         for (mapping in mappingStore.load()) {
+            if (isSyn1MappedFolderNav(parentId) && !mappingOwnsSyn1Folder(mapping, parentId)) continue
             val mappingId = mapping.cloudFolderId.replace("-", "")
             val items = runCatching { metadataStore.getAll(mappingId) }.getOrDefault(emptyList())
             val parentIsThisMappingRoot = mapping.cloudFolderId.equals(parentId, ignoreCase = true)
@@ -4471,7 +4489,7 @@ class MainViewModel @Inject constructor(
                 .canMatchStoredChildrenByParentPath(parentIsThisMappingRoot, rel)
             for (item in items) {
                 val byRemote = FolderTreeLocalStore.idsMatch(item.parentRemoteId, parentId)
-                val byPath = (parentProvisional || knowParentPath) &&
+                val byPath = knowParentPath &&
                     FolderTreeExpandCollapseRefreshLocalFxc1
                         .isDirectChildRelativePath(item.relativePath, rel)
                 if (!byRemote && !byPath) continue
@@ -5031,6 +5049,22 @@ class MainViewModel @Inject constructor(
     ): Boolean {
         if (mapping.cloudFolderId.equals(folderId, ignoreCase = true)) return true
         val compact = mapping.cloudFolderId.replace("-", "")
+        if (CloudInteractiveListing.isProvisionalLocalId(folderId)) {
+            val storedIds = runCatching { metadataStore.getAll(compact) }.getOrDefault(emptyList())
+                .map {
+                    FolderTreeExpandCollapseRefreshLocalFxc1.storedLocalOnlyId(
+                        it.relativePath,
+                        it.remoteId
+                    )
+                }
+            if (FolderTreeExpandCollapseRefreshLocalFxc1.mappingOwnsProvisionalLocalOnly(
+                    folderId,
+                    storedIds
+                )
+            ) {
+                return true
+            }
+        }
         val self = runCatching { metadataStore.findByRemoteId(folderId) }.getOrNull()
         if (self != null) {
             return self.mappingId.replace("-", "").equals(compact, ignoreCase = true) ||
@@ -5345,6 +5379,13 @@ class MainViewModel @Inject constructor(
             ?.value
             ?.let { return it }
 
+        // FXC1 Refresh: glyphs from stored local-DB kids only. No SAF detect.
+        if (fxc1RefreshPaintActive) {
+            val kind = detectMappedFolderTreeContentKindFromStore(folderId)
+            folderTreeContentKind[folderId] = kind
+            return kind
+        }
+
         // FTI1: do not list SAF on Main during rebuild; slightly stale Plain until IO detect.
         prefetchFolderTreeContentKind(folderId)
         return CloudInteractiveListing.FolderContentKind.Plain
@@ -5355,7 +5396,11 @@ class MainViewModel @Inject constructor(
         if (!folderTreeContentKindInFlight.add(key)) return
         viewModelScope.launch {
             val kind = try {
-                withContext(Dispatchers.IO) { detectFolderTreeContentKind(folderId) }
+                if (fxc1RefreshPaintActive) {
+                    detectMappedFolderTreeContentKindFromStore(folderId)
+                } else {
+                    withContext(Dispatchers.IO) { detectFolderTreeContentKind(folderId) }
+                }
             } catch (e: Exception) {
                 Log.w("ProtoLinkCloud", "RSC1 content soft-fail for $folderId: ${e.message}")
                 CloudInteractiveListing.FolderContentKind.Plain

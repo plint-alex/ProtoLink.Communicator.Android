@@ -184,6 +184,67 @@ class FolderTreeExpandCollapseRefreshLocalFxc1Test {
     }
 
     @Test
+    fun refresh_doesNotYankNavOrSafAfterLocalDbPaint() {
+        val vm = readRepoFile("ui", "MainViewModel.kt")
+        val paint = extractFun(vm, "refreshCurrentFolderFromLocalDb")
+        assertThat(paint).contains("currentFolderId = folderId")
+        assertThat(paint).contains("dropSiblingMappedRootKids")
+        assertThat(paint).doesNotContain("ensureQuickStoreFolderTree")
+        assertThat(paint).doesNotContain("tryOpenLastOpenFromListingDisk")
+        assertThat(paint).doesNotContain("ensureCloudRoot")
+        assertThat(paint).doesNotContain("detectFolderTreeContentKind")
+
+        val ensure = extractFun(vm, "ensureQuickStoreFolderTree")
+        assertThat(ensure).contains("shouldSkipQuickStoreNavYank")
+        val skipAt = ensure.indexOf("shouldSkipQuickStoreNavYank")
+        val lastOpenAt = ensure.indexOf("tryOpenLastOpenFromListingDisk")
+        val cloudRootAt = ensure.indexOf("ensureCloudRoot")
+        assertThat(skipAt).isAtLeast(0)
+        assertThat(lastOpenAt).isGreaterThan(skipAt)
+        assertThat(cloudRootAt).isGreaterThan(skipAt)
+
+        val prefetch = extractFun(vm, "prefetchFolderTreeContentKind")
+        assertThat(prefetch).contains("fxc1RefreshPaintActive")
+        assertThat(prefetch).contains("detectMappedFolderTreeContentKindFromStore")
+
+        val owns = extractFun(vm, "mappingOwnsSyn1Folder")
+        assertThat(owns).contains("isProvisionalLocalId")
+        assertThat(owns).contains("storedLocalOnlyId")
+
+        val treeKids = extractFun(vm, "folderTreeMetaFolderKids")
+        assertThat(treeKids).doesNotContain("parentProvisional || knowParentPath")
+        assertThat(treeKids).contains("knowParentPath")
+    }
+
+    @Test
+    fun localOnlyRefresh_dropsSiblingMappedRootKids() {
+        val localOnly = CloudInteractiveListing.provisionalLocalId("fxc1_storeonly_folder_test")
+        val nested = CloudInteractiveListing.provisionalLocalId(
+            "fxc1_storeonly_folder_test/fxc1_nested_file_test.txt"
+        )
+        val siblingMap = "a0378af2-0fea-4c4e-8810-bccba579512f"
+        val kept = FolderTreeExpandCollapseRefreshLocalFxc1.dropSiblingMappedRootKids(
+            currentFolderId = localOnly,
+            listingIds = listOf(nested, siblingMap, "atmap-root"),
+            mappedRootIds = listOf(siblingMap, "atmap-root"),
+            myCloudRootId = "my-cloud"
+        )
+        assertThat(kept).containsExactlyElementsIn(listOf(nested))
+        assertThat(
+            FolderTreeExpandCollapseRefreshLocalFxc1.shouldSkipQuickStoreNavYank(localOnly, false)
+        ).isTrue()
+        assertThat(
+            FolderTreeExpandCollapseRefreshLocalFxc1.shouldSkipQuickStoreNavYank(null, false)
+        ).isFalse()
+        assertThat(
+            FolderTreeExpandCollapseRefreshLocalFxc1.mappingOwnsProvisionalLocalOnly(
+                folderId = localOnly,
+                storedLocalOnlyIds = listOf(localOnly)
+            )
+        ).isTrue()
+    }
+
+    @Test
     fun nameOpen_staysLoadCloudFolder() {
         val vm = readRepoFile("ui", "MainViewModel.kt")
         val open = extractFun(vm, "openCloudFolderTreeRow")
